@@ -1,0 +1,84 @@
+"""Run one cron job in its own process, under a profile's JANUS_HOME.
+
+The scheduler starts this module for jobs pinned to another profile (see
+``cron.scheduler.run_job``). It passes the job as JSON on stdin and the path
+of a result file as the only argument, with ``JANUS_HOME`` set to the
+profile's home. The job then loads that profile's ``.env`` and
+``config.yaml`` here, so they never reach the scheduler's own process: the
+gateway or desktop backend, where other cron jobs and live chats run.
+
+The result file holds the ``(success, output, final_response, error)`` that
+``_run_job_impl`` returned, or the exception it raised. Anything the job
+prints goes to stdout, which the scheduler keeps only for error reports.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+from pathlib import Path
+
+
+def _write_result(path: Path, result: dict) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(result), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 1:
+        print("usage: cron.profile_job RESULT_PATH < job.json", file=sys.stderr)
+        return 2
+    result_path = Path(argv[0])
+    job = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+
+    # Log to this profile's logs/, like `janus -p <profile>` would.
+    try:
+        from janus_logging import setup_logging
+
+        setup_logging(mode="cron")
+    except Exception:
+        pass
+
+    from cron.scheduler import _run_job_impl
+
+    try:
+        success, output, final_response, error = _run_job_impl(job)
+    except Exception as exc:
+        _write_result(result_path, {"exception": f"{type(exc).__name__}: {exc}"})
+        return 0
+    _write_result(
+        result_path,
+        {
+            "success": bool(success),
+            "output": output,
+            "final_response": final_response,
+            "error": error,
+        },
+    )
+    return 0
+
+
+# Seconds the process may spend shutting down once the job is done.
+EXIT_GRACE_SECONDS = 30.0
+
+
+def run(argv: list[str] | None = None) -> None:
+    """Process entry point: run the job, then make sure the process ends.
+
+    A tool or API call stuck past the inactivity timeout leaves a non-daemon
+    worker thread behind. In the scheduler's process that thread just leaked;
+    here it would keep the process alive at exit, and the scheduler waiting
+    on it, so the process exits anyway after EXIT_GRACE_SECONDS.
+    """
+    code = main(sys.argv[1:] if argv is None else argv)
+    timer = threading.Timer(EXIT_GRACE_SECONDS, os._exit, args=(code,))
+    timer.daemon = True
+    timer.start()
+    sys.exit(code)
+
+
+if __name__ == "__main__":
+    run()

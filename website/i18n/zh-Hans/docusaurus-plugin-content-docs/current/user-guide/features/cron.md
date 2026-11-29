@@ -123,7 +123,7 @@ cronjob(
 
 ## 在指定 profile 中运行 cron 任务
 
-默认情况下，cron 任务继承创建它的 gateway/CLI 所属的 Janus profile。传入 `--profile <name>`（CLI）或 `profile=`（cronjob 工具）可将任务重定向到不同的 profile——调度器会解析该 profile 的 `JANUS_HOME`，在运行期间临时切换到该 profile，加载其 `.env` 和 `config.yaml`，并在其中执行任务：
+默认情况下，cron 任务继承创建它的 gateway/CLI 所属的 Janus profile。传入 `--profile <name>`（CLI）或 `profile=`（cronjob 工具）可将任务重定向到不同的 profile——调度器会解析该 profile 的 `JANUS_HOME`，并在该目录下用一个独立进程运行任务。任务在那里加载该 profile 的 `.env` 和 `config.yaml`，因此它们不会进入调度器所在的进程（运行其他任务和你的聊天的 gateway 或桌面应用）：
 
 ```bash
 # 将任务固定到 `night-ops` profile，无论在哪里调度
@@ -146,8 +146,8 @@ cronjob(
 
 如果固定的 profile 后来被删除，调度器会记录警告并回退到在当前 profile 中运行该任务，而不是崩溃——因此过期的 `profile` 引用不会卡住任务。
 
-:::note 串行化
-设置了 `profile` 的任务也串行运行，原因与 `workdir` 固定任务相同：切换 `JANUS_HOME` 是进程全局变更，两个 profile 固定任务并行运行会产生竞争。未固定的任务仍在正常并行池中运行。
+:::note 独立进程
+固定到其他 profile 的任务在单独的 Python 进程中运行，与 kanban worker 的做法相同。调度器仍负责保存输出、投递结果并记录运行状态。profile 固定任务与 `workdir` 固定任务一起串行运行：任务进程启动时会复制调度器的环境变量，因此不能在某个 `workdir` 任务修改了那里的工作目录时启动。未固定的任务仍在正常并行池中运行。固定到调度器当前所在 profile 的任务仍在进程内运行。
 :::
 
 ## 编辑任务

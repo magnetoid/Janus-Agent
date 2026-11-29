@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import pytest
 
@@ -152,8 +153,8 @@ class TestCronjobToolProfile:
         desc = CRONJOB_SCHEMA["parameters"]["properties"]["profile"]["description"]
         desc_lower = desc.lower()
         assert "janus profile" in desc_lower
-        assert "context-local" in desc_lower
-        assert "subprocess" in desc_lower
+        assert "subprocess of its own" in desc_lower
+        assert "context-local" not in desc_lower
         assert "temporarily sets janus_home" not in desc_lower
 
 
@@ -230,81 +231,10 @@ class TestRunJobProfileContext:
 
         monkeypatch.setattr(dotenv, "load_dotenv", fake_load_dotenv)
 
-    def test_run_job_sets_and_restores_profile_home(
-        self, isolated_cron_profile_home, monkeypatch
-    ):
-        import cron.scheduler as sched
-
-        root, profile_home = isolated_cron_profile_home
-        observed: dict = {}
-        self._install_agent_stubs(monkeypatch, observed)
-
-        job = {
-            "id": "abc",
-            "name": "profile-job",
-            "profile": "support",
-            "schedule_display": "manual",
-        }
-
-        success, _output, response, error = sched.run_job(job)
-
-        assert success is True, f"run_job failed: error={error!r} response={response!r}"
-        assert observed["dotenv_paths"] == [str(profile_home / ".env")]
-        assert observed["env_home_during_init"] == str(root)
-        assert observed["env_home_during_run"] == str(root)
-        assert observed["janus_home_during_init"] == str(profile_home.resolve())
-        assert observed["janus_home_during_run"] == str(profile_home.resolve())
-        assert observed["scheduler_home_during_init"] == str(profile_home.resolve())
-        assert observed["scheduler_home_during_run"] == str(profile_home.resolve())
-        assert observed["skip_context_files"] is True
-        assert os.environ["JANUS_HOME"] == str(root)
-        assert sched._get_janus_home() == root
-
-    def test_profile_dotenv_environment_is_restored(
-        self, isolated_cron_profile_home, monkeypatch
-    ):
-        import dotenv
-        import cron.scheduler as sched
-
-        root, profile_home = isolated_cron_profile_home
-        observed: dict = {}
-        self._install_agent_stubs(monkeypatch, observed)
-        monkeypatch.setenv("JANUS_PROFILE_TEST_SHARED", "outer")
-        monkeypatch.delenv("JANUS_PROFILE_TEST_ONLY", raising=False)
-
-        def fake_load_dotenv(path, *_a, **_kw):
-            observed.setdefault("dotenv_paths", []).append(str(path))
-            os.environ["JANUS_PROFILE_TEST_SHARED"] = "profile-value"
-            os.environ["JANUS_PROFILE_TEST_ONLY"] = "profile-only"
-            os.environ["JANUS_CRON_TIMEOUT"] = "123"
-            return True
-
-        monkeypatch.setattr(dotenv, "load_dotenv", fake_load_dotenv)
-
-        job = {
-            "id": "env-profile",
-            "name": "profile-env-job",
-            "profile": "support",
-            "schedule_display": "manual",
-        }
-
-        success, _output, _response, error = sched.run_job(job)
-
-        assert success is True, error
-        assert observed["dotenv_paths"] == [str(profile_home / ".env")]
-        assert observed["profile_env_only_during_init"] == "profile-only"
-        assert observed["profile_env_shared_during_init"] == "profile-value"
-        assert observed["profile_env_only_during_run"] == "profile-only"
-        assert observed["profile_env_shared_during_run"] == "profile-value"
-        assert os.environ["JANUS_PROFILE_TEST_SHARED"] == "outer"
-        assert "JANUS_PROFILE_TEST_ONLY" not in os.environ
-        assert os.environ["JANUS_CRON_TIMEOUT"] == "0"
-        assert os.environ["JANUS_HOME"] == str(root)
-        assert sched._get_janus_home() == root
-
     def test_no_agent_profile_uses_profile_scripts_dir_and_restores_env(
         self, isolated_cron_profile_home, monkeypatch
     ):
+        """Runs the real job process (python -P -c ... cron.profile_job)."""
         import cron.scheduler as sched
 
         root, profile_home = isolated_cron_profile_home
@@ -330,6 +260,38 @@ class TestRunJobProfileContext:
         assert response.strip() == str(profile_home.resolve())
         assert os.environ["JANUS_HOME"] == str(root)
         assert sched._get_janus_home() == root
+
+    def test_job_process_ignores_modules_in_the_working_directory(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """The scheduler's cwd is wherever the gateway was started. A file
+        there named like a module the job imports must not replace it."""
+        import cron.scheduler as sched
+
+        _root, profile_home = isolated_cron_profile_home
+        scripts_dir = profile_home / "scripts"
+        scripts_dir.mkdir(parents=True)
+        (scripts_dir / "hello.py").write_text("print('hello')\n", encoding="utf-8")
+        project = tmp_path / "some-project"
+        project.mkdir()
+        (project / "json.py").write_text(
+            "raise ImportError('json.py from the working directory')\n",
+            encoding="utf-8",
+        )
+        monkeypatch.chdir(project)
+        monkeypatch.setattr(sched, "_janus_home", None)
+
+        job = {
+            "id": "cwdmods",
+            "name": "cwd-modules",
+            "profile": "support",
+            "script": "hello.py",
+            "no_agent": True,
+        }
+        success, _doc, response, error = sched.run_job(job)
+
+        assert success is True, error
+        assert response.strip() == "hello"
 
     def test_run_job_without_profile_leaves_janus_home_untouched(
         self, isolated_cron_profile_home, monkeypatch
@@ -379,33 +341,6 @@ class TestRunJobProfileContext:
 
 
 class TestTickProfilePartition:
-    def test_profile_and_workdir_combined(self, isolated_cron_profile_home, monkeypatch):
-        """Both profile and workdir set — verify both are applied and restored."""
-        import cron.scheduler as sched
-
-        root, profile_home = isolated_cron_profile_home
-        observed: dict = {}
-        TestRunJobProfileContext._install_agent_stubs(monkeypatch, observed)
-        fake_workdir = str(root / "myproject")
-        (root / "myproject").mkdir()
-
-        job = {
-            "id": "combo",
-            "name": "combo-job",
-            "profile": "support",
-            "workdir": fake_workdir,
-            "schedule_display": "manual",
-        }
-
-        success, _output, _response, error = sched.run_job(job)
-
-        assert success is True, error
-        assert observed["janus_home_during_init"] == str(profile_home.resolve())
-        assert os.environ.get("TERMINAL_CWD", "") != fake_workdir, \
-            "TERMINAL_CWD should be restored after job"
-        assert os.environ["JANUS_HOME"] == str(root)
-        assert sched._get_janus_home() == root
-
     def test_profile_jobs_run_sequentially(self, isolated_cron_profile_home, monkeypatch):
         import threading
         import cron.scheduler as sched
@@ -448,23 +383,85 @@ class TestTickProfilePartition:
         par_thread = next(t for job_id, t in calls if job_id == "c")
         assert par_thread.startswith("cron-parallel"), par_thread
 
+    def test_job_process_never_inherits_a_workdir_jobs_cwd(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """A job process starts with a copy of this process's os.environ, so it
+        must not start while a workdir job has TERMINAL_CWD pointed at its own
+        project. Both kinds share the single-thread pool for that reason."""
+        import threading
+        import time
+        import cron.scheduler as sched
+
+        root, _profile_home = isolated_cron_profile_home
+        other_project = root / "other-project"
+        other_project.mkdir()
+        monkeypatch.setenv("TERMINAL_CWD", str(root))
+
+        workdir_job = {"id": "w", "name": "W", "workdir": str(other_project)}
+        profile_job = {"id": "p", "name": "P", "profile": "support"}
+        monkeypatch.setattr(sched, "get_due_jobs", lambda: [workdir_job, profile_job])
+        monkeypatch.setattr(sched, "advance_next_run", lambda *_a, **_kw: None)
+        monkeypatch.setattr(sched, "save_job_output", lambda _jid, _o: None)
+        monkeypatch.setattr(sched, "mark_job_run", lambda *_a, **_kw: None)
+        monkeypatch.setattr(sched, "_deliver_result", lambda *_a, **_kw: None)
+        monkeypatch.setattr(
+            "agent.outbound_webhooks.emit_cron_complete", lambda **_kw: None
+        )
+
+        observed = _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            "import cron.scheduler as sched\n"
+            "def _impl(job):\n"
+            "    _record('run')\n"
+            "    return True, 'doc', 'ok', None\n"
+            "sched._run_job_impl = _impl\n",
+        )
+        real_profile_home = sched._job_profile_home
+        cwd_moved = threading.Event()
+
+        def profile_home_once_the_cwd_moved(job_id, profile):
+            # Makes the overlap deterministic if the two jobs ever run together.
+            if profile:
+                cwd_moved.wait(timeout=5)
+            return real_profile_home(job_id, profile)
+
+        monkeypatch.setattr(sched, "_job_profile_home", profile_home_once_the_cwd_moved)
+
+        def workdir_impl(job):
+            # What _run_job_impl does for a workdir job, holding it for a while.
+            prior = os.environ["TERMINAL_CWD"]
+            os.environ["TERMINAL_CWD"] = job["workdir"]
+            cwd_moved.set()
+            deadline = time.monotonic() + 3
+            while not observed.exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            os.environ["TERMINAL_CWD"] = prior
+            return True, "doc", "ok", None
+
+        monkeypatch.setattr(sched, "_run_job_impl", workdir_impl)
+
+        sched.tick(verbose=False)
+
+        child = _read_observed(observed)
+        assert child["run"]["terminal_cwd"] == str(root)
+
 
 class TestProfileJobDoesNotLeakIntoConcurrentJobs:
-    """A profile job's home must stay inside that job's context.
+    """A profile job's home must stay inside that job.
 
-    tick() runs a profile job on the single-thread cron-seq pool while the
-    other due jobs run on the cron-parallel pool, each under its own
-    ``copy_context()``. While the profile job is inside its context, every
-    other job (and the ticker itself, whose context those jobs copy) must
+    While a profile job runs (in its own process), every other due job in
+    the scheduler, and the ticker those jobs copy their context from, must
     still resolve the scheduler's own home: its .env, config.yaml, scripts
     dir, JANUS_HOME for pre-run scripts and tick lock.
     """
 
     @pytest.mark.parametrize("module_hook", ["unset", "scheduler-root"])
     def test_concurrent_default_job_keeps_scheduler_home(
-        self, isolated_cron_profile_home, monkeypatch, module_hook
+        self, isolated_cron_profile_home, monkeypatch, tmp_path, module_hook
     ):
-        import threading
+        import time
         import cron.scheduler as sched
 
         root, profile_home = isolated_cron_profile_home
@@ -498,30 +495,49 @@ class TestProfileJobDoesNotLeakIntoConcurrentJobs:
             "agent.outbound_webhooks.emit_cron_complete", lambda **_kw: None
         )
 
-        profile_inside = threading.Event()
-        default_looked = threading.Event()
+        # The two jobs meet through files: one runs in another process.
+        sync = tmp_path / "sync"
+        sync.mkdir()
+        monkeypatch.setenv("JANUS_TEST_SYNC_DIR", str(sync))
+        _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            "import time\n"
+            "from pathlib import Path\n"
+            "import cron.scheduler as sched\n"
+            "SYNC = Path(os.environ['JANUS_TEST_SYNC_DIR'])\n"
+            "def _impl(job):\n"
+            "    ok, out = sched._run_job_script('which_home.py')\n"
+            "    view = {\n"
+            "        'home': str(sched._get_janus_home()),\n"
+            "        'lock_file': str(sched._get_lock_paths()[1]),\n"
+            "        'script': out.strip() if ok else 'FAILED: ' + out,\n"
+            "    }\n"
+            "    (SYNC / 'profile_view.json').write_text(json.dumps(view), encoding='utf-8')\n"
+            "    (SYNC / 'profile_inside').touch()\n"
+            "    deadline = time.monotonic() + 30\n"
+            "    while not (SYNC / 'default_looked').exists() and time.monotonic() < deadline:\n"
+            "        time.sleep(0.05)\n"
+            "    return True, 'doc', 'ok', None\n"
+            "sched._run_job_impl = _impl\n",
+        )
+
         seen: dict = {}
 
-        def _view() -> dict:
-            ok, script_out = sched._run_job_script("which_home.py")
-            return {
-                "thread": threading.current_thread().name,
-                "home": sched._get_janus_home(),
-                "lock_file": sched._get_lock_paths()[1],
-                "script": script_out.strip() if ok else f"FAILED: {script_out}",
-            }
-
         def fake_run_job_impl(job):
-            # Runs inside run_job(), i.e. inside _job_profile_context().
-            if job["id"] == "prof":
-                seen["profile"] = _view()
-                profile_inside.set()
-                # Hold the profile context open until the other job has looked.
-                default_looked.wait(timeout=20)
-            else:
-                if profile_inside.wait(timeout=20):
-                    seen["default"] = _view()
-                default_looked.set()
+            # Only the default job gets here; the profile job is in its process.
+            deadline = time.monotonic() + 30
+            while not (sync / "profile_inside").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if (sync / "profile_inside").exists():
+                ok, script_out = sched._run_job_script("which_home.py")
+                seen["default"] = {
+                    "job": job["id"],
+                    "home": sched._get_janus_home(),
+                    "lock_file": sched._get_lock_paths()[1],
+                    "script": script_out.strip() if ok else f"FAILED: {script_out}",
+                }
+            (sync / "default_looked").touch()
             return True, "doc", "ok", None
 
         monkeypatch.setattr(sched, "_run_job_impl", fake_run_job_impl)
@@ -529,9 +545,7 @@ class TestProfileJobDoesNotLeakIntoConcurrentJobs:
         sched.tick(verbose=False)
 
         assert "default" in seen, "default job never overlapped the profile job"
-        # The scenario is the real one: two pools, running at the same time.
-        assert seen["profile"]["thread"].startswith("cron-seq"), seen["profile"]
-        assert seen["default"]["thread"].startswith("cron-parallel"), seen["default"]
+        assert seen["default"]["job"] == "dflt"
 
         # The concurrent default job keeps the scheduler's own home.
         assert seen["default"]["home"] == root
@@ -539,9 +553,282 @@ class TestProfileJobDoesNotLeakIntoConcurrentJobs:
         assert seen["default"]["script"] == f"root:{root}"
 
         # Guard: the profile job itself still runs under its profile.
-        assert seen["profile"]["home"] == profile_home
-        assert seen["profile"]["script"] == f"support:{profile_home}"
+        profile_view = json.loads((sync / "profile_view.json").read_text(encoding="utf-8"))
+        assert profile_view["home"] == str(profile_home)
+        assert profile_view["lock_file"] == str(profile_home / "cron" / ".tick.lock")
+        assert profile_view["script"] == f"support:{profile_home}"
 
         # And nothing is left pointing at the profile afterwards.
         assert sched._get_janus_home() == root
         assert sched._get_lock_paths()[1] == root / "cron" / ".tick.lock"
+
+
+# ---------------------------------------------------------------------------
+# Profile jobs run in their own process
+# ---------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# Stand-in for the job process: cron/profile_job.py's real entry point, with
+# whatever the test puts in __BODY__ swapped in first. ``_record(stage)``
+# writes what the job sees from inside its own process to the file named by
+# JANUS_TEST_CHILD_OBSERVED, which the child inherits from the scheduler.
+_FAKE_CHILD = """
+import json, os, sys
+sys.path.insert(0, __REPO__)
+
+def _record(stage):
+    import cron.scheduler as sched
+    from janus_constants import get_janus_home
+    path = os.environ["JANUS_TEST_CHILD_OBSERVED"]
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except FileNotFoundError:
+        data = {}
+    data[stage] = {
+        "pid": os.getpid(),
+        "env_home": os.environ.get("JANUS_HOME"),
+        "only": os.environ.get("JANUS_PROFILE_TEST_ONLY"),
+        "shared": os.environ.get("JANUS_PROFILE_TEST_SHARED"),
+        "terminal_cwd": os.environ.get("TERMINAL_CWD"),
+        "janus_home": str(get_janus_home()),
+        "scheduler_home": str(sched._get_janus_home()),
+    }
+    with open(path, "w", encoding="utf-8") as fh:
+        json.dump(data, fh)
+
+__BODY__
+
+from cron.profile_job import run
+run()
+"""
+
+# The agent and provider replaced inside the job process. Everything else in
+# _run_job_impl is real, including the profile .env load.
+_CHILD_AGENT_STUBS = """
+import cron.scheduler as sched
+from janus_cli import runtime_provider
+
+class FakeAgent:
+    def __init__(self, **kwargs):
+        _record("init")
+
+    def run_conversation(self, *_a, **_kw):
+        _record("run")
+        return {"final_response": "done", "messages": []}
+
+    def get_activity_summary(self):
+        return {"seconds_since_activity": 0.0}
+
+    def close(self):
+        pass
+
+fake_mod = type(sys)("run_agent")
+fake_mod.AIAgent = FakeAgent
+sys.modules["run_agent"] = fake_mod
+runtime_provider.resolve_runtime_provider = lambda **_kw: {
+    "provider": "test",
+    "api_key": "test-key",
+    "base_url": "http://test.local",
+    "api_mode": "chat_completions",
+}
+sched._build_job_prompt = lambda job, prerun_script=None: "hi"
+sched._resolve_origin = lambda job: None
+sched._resolve_delivery_target = lambda job: None
+sched._resolve_cron_enabled_toolsets = lambda job, cfg: None
+os.environ["JANUS_CRON_TIMEOUT"] = "0"
+"""
+
+
+def _use_fake_child(monkeypatch, tmp_path, body: str) -> Path:
+    """Point the scheduler's job-process command at a fake child script.
+
+    Returns the file the child writes its observations to.
+    """
+    import sys
+    import cron.scheduler as sched
+
+    script = tmp_path / "fake_child.py"
+    script.write_text(
+        _FAKE_CHILD.replace("__REPO__", repr(str(_REPO_ROOT))).replace("__BODY__", body),
+        encoding="utf-8",
+    )
+    observed = tmp_path / "child_observed.json"
+    monkeypatch.setenv("JANUS_TEST_CHILD_OBSERVED", str(observed))
+    monkeypatch.setattr(
+        sched, "_profile_job_argv", lambda: [sys.executable, str(script)], raising=False
+    )
+    return observed
+
+
+def _read_observed(path: Path) -> dict:
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+class TestProfileJobRunsInItsOwnProcess:
+    """A profile job's .env, home and cwd stay inside a process of its own.
+
+    The scheduler runs inside the gateway and the desktop backend, next to
+    other cron jobs and live chats. os.environ is process-wide, so a profile's
+    .env loaded there would be visible to all of them for the whole run.
+    """
+
+    def test_profile_env_stays_in_the_job_process(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        import cron.scheduler as sched
+
+        root, profile_home = isolated_cron_profile_home
+        (profile_home / ".env").write_text(
+            "JANUS_PROFILE_TEST_ONLY=profile-only\n"
+            "JANUS_PROFILE_TEST_SHARED=profile-value\n",
+            encoding="utf-8",
+        )
+        here: dict = {}
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, here)
+        monkeypatch.setenv("JANUS_PROFILE_TEST_SHARED", "outer")
+        monkeypatch.delenv("JANUS_PROFILE_TEST_ONLY", raising=False)
+        observed = _use_fake_child(monkeypatch, tmp_path, _CHILD_AGENT_STUBS)
+
+        job = {"id": "envjob", "name": "profile-env-job", "profile": "support"}
+        success, _output, response, error = sched.run_job(job)
+
+        assert success is True, error
+        assert response == "done"
+        assert "env_home_during_init" not in here, (
+            "the profile job's agent ran inside the scheduler process"
+        )
+        child = _read_observed(observed)
+        assert set(child) == {"init", "run"}, child
+        for stage in ("init", "run"):
+            seen = child[stage]
+            assert seen["pid"] != os.getpid()
+            assert seen["only"] == "profile-only"
+            assert seen["shared"] == "profile-value"
+            assert seen["env_home"] == str(profile_home.resolve())
+            assert seen["janus_home"] == str(profile_home.resolve())
+            assert seen["scheduler_home"] == str(profile_home.resolve())
+        assert os.environ["JANUS_PROFILE_TEST_SHARED"] == "outer"
+        assert "JANUS_PROFILE_TEST_ONLY" not in os.environ
+        assert os.environ["JANUS_HOME"] == str(root)
+        assert sched._get_janus_home() == root
+
+    def test_workdir_applies_in_the_job_process_only(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        import cron.scheduler as sched
+
+        root, profile_home = isolated_cron_profile_home
+        workdir = root / "myproject"
+        workdir.mkdir()
+        here: dict = {}
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, here)
+        monkeypatch.delenv("TERMINAL_CWD", raising=False)
+        observed = _use_fake_child(monkeypatch, tmp_path, _CHILD_AGENT_STUBS)
+
+        job = {
+            "id": "combo",
+            "name": "combo-job",
+            "profile": "support",
+            "workdir": str(workdir),
+        }
+        success, _output, _response, error = sched.run_job(job)
+
+        assert success is True, error
+        assert "env_home_during_init" not in here
+        child = _read_observed(observed)
+        assert child["run"]["terminal_cwd"] == str(workdir)
+        assert child["run"]["janus_home"] == str(profile_home.resolve())
+        assert "TERMINAL_CWD" not in os.environ
+
+    def test_exception_in_the_job_process_is_raised_here(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """Same contract as an in-process job: tick() marks it failed and
+        delivers nothing, instead of delivering an error document."""
+        import cron.scheduler as sched
+
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, {})
+        _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            "import cron.scheduler as sched\n"
+            "def _boom(job):\n"
+            "    raise ValueError('boom')\n"
+            "sched._run_job_impl = _boom\n",
+        )
+
+        job = {"id": "raises", "name": "raises", "profile": "support"}
+        with pytest.raises(RuntimeError, match="ValueError: boom"):
+            sched.run_job(job)
+
+    def test_job_process_that_dies_without_a_result_fails_the_job(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        import cron.scheduler as sched
+
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, {})
+        _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            "print('kaboom: the import failed')\nsys.exit(3)\n",
+        )
+
+        job = {"id": "dies", "name": "dies", "profile": "support"}
+        with pytest.raises(RuntimeError) as excinfo:
+            sched.run_job(job)
+
+        message = str(excinfo.value)
+        assert "3" in message
+        assert "kaboom: the import failed" in message
+
+    def test_job_process_exits_even_if_a_worker_thread_hangs(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """In-process, a tool call stuck past the inactivity timeout just
+        leaks a thread. A job process must not stay alive for it, or the
+        scheduler would wait on that job forever."""
+        import time
+        import cron.scheduler as sched
+
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, {})
+        _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            "import threading, time\n"
+            "import cron.scheduler as sched\n"
+            "import cron.profile_job\n"
+            "cron.profile_job.EXIT_GRACE_SECONDS = 0.5\n"
+            "def _impl(job):\n"
+            "    threading.Thread(target=time.sleep, args=(30,)).start()\n"
+            "    _record('run')\n"
+            "    return True, 'doc', 'finished', None\n"
+            "sched._run_job_impl = _impl\n",
+        )
+
+        job = {"id": "hangs", "name": "hangs", "profile": "support"}
+        started = time.monotonic()
+        success, _output, response, error = sched.run_job(job)
+        elapsed = time.monotonic() - started
+
+        assert (success, response, error) == (True, "finished", None)
+        assert elapsed < 20, f"job process lived on for {elapsed:.0f}s"
+
+    def test_profile_that_is_the_scheduler_home_runs_in_process(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """Pinning the scheduler's own profile needs no second process."""
+        import cron.scheduler as sched
+
+        root, _profile_home = isolated_cron_profile_home
+        here: dict = {}
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, here)
+        observed = _use_fake_child(monkeypatch, tmp_path, _CHILD_AGENT_STUBS)
+
+        job = {"id": "dflt", "name": "default-pinned", "profile": "default"}
+        success, *_ = sched.run_job(job)
+
+        assert success is True
+        assert here["janus_home_during_init"] == str(root)
+        assert _read_observed(observed) == {}
