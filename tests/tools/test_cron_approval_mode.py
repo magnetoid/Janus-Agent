@@ -362,3 +362,95 @@ class TestCronWithGatewayOrigin:
                 assert result.get("status") != "approval_required"
         finally:
             clear_session_vars(tokens)
+
+
+# ---------------------------------------------------------------------------
+# Cron jobs hosted by the gateway or the desktop backend
+# ---------------------------------------------------------------------------
+
+# The process-wide flags each host sets for its own live sessions.
+_HOST_SURFACES = {
+    "gateway": {"JANUS_EXEC_ASK": "1"},
+    "desktop": {"JANUS_INTERACTIVE": "1"},
+}
+
+
+@pytest.fixture()
+def cron_job_in_host(monkeypatch, request):
+    """A cron job running inside a gateway or desktop process.
+
+    The scheduler marks the job with a contextvar (gateway.session_context),
+    not os.environ, so the host's own process-wide flags stay set around it.
+    """
+    from gateway.session_context import _VAR_MAP
+
+    for name in ("JANUS_CRON_SESSION", "JANUS_GATEWAY_SESSION", "JANUS_YOLO_MODE",
+                 "JANUS_EXEC_ASK", "JANUS_INTERACTIVE"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in _HOST_SURFACES[request.param].items():
+        monkeypatch.setenv(name, value)
+
+    def _no_human(*_a, **_kw):
+        raise AssertionError("a cron job asked a human to approve a command")
+
+    monkeypatch.setattr(approval_module, "prompt_dangerous_approval", _no_human)
+    token = _VAR_MAP["JANUS_CRON_SESSION"].set("1")
+    yield request.param
+    _VAR_MAP["JANUS_CRON_SESSION"].reset(token)
+
+
+_GUARDS = {
+    "check_dangerous_command": lambda cmd: check_dangerous_command(cmd, "local"),
+    "check_all_command_guards": lambda cmd: check_all_command_guards(cmd, "local"),
+}
+
+
+@pytest.mark.parametrize("cron_job_in_host", sorted(_HOST_SURFACES), indirect=True)
+@pytest.mark.parametrize("guard", sorted(_GUARDS))
+class TestCronModeInsideTheHostProcess:
+    """approvals.cron_mode decides for a cron job wherever the scheduler runs.
+
+    Nobody answers an approval for a cron job: in the gateway the request
+    has no listener and the command ends up pending, and in the desktop
+    backend it goes to a prompt meant for the chat on screen.
+    """
+
+    def test_deny_blocks_the_command(self, cron_job_in_host, guard):
+        from unittest.mock import patch as mock_patch
+
+        with mock_patch("tools.approval._get_cron_approval_mode", return_value="deny"):
+            result = _GUARDS[guard]("rm -rf /tmp/stuff")
+
+        assert not result["approved"]
+        assert "BLOCKED" in result["message"]
+        assert "cron_mode" in result["message"]
+        assert result.get("status") != "approval_required"
+
+    def test_approve_runs_the_command(self, cron_job_in_host, guard):
+        from unittest.mock import patch as mock_patch
+
+        with mock_patch("tools.approval._get_cron_approval_mode", return_value="approve"):
+            result = _GUARDS[guard]("rm -rf /tmp/stuff")
+
+        assert result["approved"]
+        assert result.get("status") != "approval_required"
+
+    def test_safe_command_runs_under_deny(self, cron_job_in_host, guard):
+        from unittest.mock import patch as mock_patch
+
+        with mock_patch("tools.approval._get_cron_approval_mode", return_value="deny"):
+            result = _GUARDS[guard]("ls -la /tmp")
+
+        assert result["approved"]
+
+
+@pytest.mark.parametrize("cron_job_in_host", sorted(_HOST_SURFACES), indirect=True)
+def test_credential_fill_is_blocked_for_a_cron_job_in_the_host(cron_job_in_host):
+    """No one is there to approve typing a saved password into a page."""
+    from tools.approval import check_credential_fill_guard
+
+    result = check_credential_fill_guard("example.com")
+
+    assert result["approved"] is False
+    assert result["outcome"] == "blocked"
+    assert "nobody is present" in result["message"]
