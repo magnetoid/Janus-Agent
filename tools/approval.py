@@ -1153,26 +1153,29 @@ def check_dangerous_command(command: str, env_type: str,
     is_cli = env_var_enabled("JANUS_INTERACTIVE")
     is_gateway = _is_gateway_approval_context()
 
-    if not is_cli and not is_gateway:
-        # Cron sessions: respect cron_mode config
-        if _is_cron_session():
-            if _get_cron_approval_mode() == "deny":
-                return {
-                    "approved": False,
-                    "message": (
-                        f"BLOCKED: Command flagged as dangerous ({description}) "
-                        "but cron jobs run without a user present to approve it. "
-                        "Find an alternative approach that avoids this command. "
-                        "To allow dangerous commands in cron jobs, set "
-                        "approvals.cron_mode: approve in config.yaml."
-                    ),
-                }
-            logger.warning(
-                "AUTO-APPROVED dangerous command in cron context "
-                "(pattern: %s): %s", description, command[:200]
-            )
-            return {"approved": True, "message": None}
+    # Cron sessions: respect cron_mode config. Checked before the interactive
+    # flags: the gateway and the desktop backend run cron jobs in-process and
+    # set JANUS_EXEC_ASK / JANUS_INTERACTIVE process-wide for their own live
+    # sessions, while nobody is there to answer an approval for a cron job.
+    if _is_cron_session():
+        if _get_cron_approval_mode() == "deny":
+            return {
+                "approved": False,
+                "message": (
+                    f"BLOCKED: Command flagged as dangerous ({description}) "
+                    "but cron jobs run without a user present to approve it. "
+                    "Find an alternative approach that avoids this command. "
+                    "To allow dangerous commands in cron jobs, set "
+                    "approvals.cron_mode: approve in config.yaml."
+                ),
+            }
+        logger.warning(
+            "AUTO-APPROVED dangerous command in cron context "
+            "(pattern: %s): %s", description, command[:200]
+        )
+        return {"approved": True, "message": None}
 
+    if not is_cli and not is_gateway:
         # Headless contexts (non-interactive, non-gateway, non-cron):
         # Respect headless_mode config.
         headless_mode = _get_headless_approval_mode()
@@ -1425,25 +1428,30 @@ def check_all_command_guards(command: str, env_type: str,
     is_gateway = _is_gateway_approval_context()
     is_ask = env_var_enabled("JANUS_EXEC_ASK")
 
+    # Cron sessions: respect cron_mode config. Checked before the interactive
+    # flags: the gateway and the desktop backend run cron jobs in-process and
+    # set JANUS_EXEC_ASK / JANUS_INTERACTIVE process-wide for their own live
+    # sessions, while nobody is there to answer an approval for a cron job.
+    if _is_cron_session():
+        if _get_cron_approval_mode() == "deny":
+            # Run detection to get a description for the block message
+            is_dangerous, _pk, description = detect_dangerous_command(command)
+            if is_dangerous:
+                return {
+                    "approved": False,
+                    "message": (
+                        f"BLOCKED: Command flagged as dangerous ({description}) "
+                        "but cron jobs run without a user present to approve it. "
+                        "Find an alternative approach that avoids this command. "
+                        "To allow dangerous commands in cron jobs, set "
+                        "approvals.cron_mode: approve in config.yaml."
+                    ),
+                }
+        return {"approved": True, "message": None}
+
     # Preserve the existing non-interactive behavior: outside CLI/gateway/ask
     # flows, we do not block on approvals and we skip external guard work.
     if not is_cli and not is_gateway and not is_ask:
-        # Cron sessions: respect cron_mode config
-        if _is_cron_session():
-            if _get_cron_approval_mode() == "deny":
-                # Run detection to get a description for the block message
-                is_dangerous, _pk, description = detect_dangerous_command(command)
-                if is_dangerous:
-                    return {
-                        "approved": False,
-                        "message": (
-                            f"BLOCKED: Command flagged as dangerous ({description}) "
-                            "but cron jobs run without a user present to approve it. "
-                            "Find an alternative approach that avoids this command. "
-                            "To allow dangerous commands in cron jobs, set "
-                            "approvals.cron_mode: approve in config.yaml."
-                        ),
-                    }
         return {"approved": True, "message": None}
 
     # --- Phase 1: Gather findings from both checks ---
@@ -1921,7 +1929,7 @@ def check_credential_fill_guard(host: str, allowed_sites=()) -> dict:
     is_ask = env_var_enabled("JANUS_EXEC_ASK")
     is_cli = env_var_enabled("JANUS_INTERACTIVE")
 
-    if env_var_enabled("JANUS_CRON_SESSION") or not (is_gateway or is_ask or is_cli):
+    if _is_cron_session() or not (is_gateway or is_ask or is_cli):
         return _blocked(
             f"BLOCKED: filling a saved login on {site} needs the user's approval and "
             "nobody is present to give it. Add the site to "
