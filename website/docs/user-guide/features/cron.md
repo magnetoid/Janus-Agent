@@ -123,7 +123,7 @@ Jobs with a `workdir` run sequentially on the scheduler tick, not in the paralle
 
 ## Running cron jobs in a specific profile
 
-By default a cron job inherits whichever Janus profile owned the gateway / CLI that created it. Pass `--profile <name>` (CLI) or `profile=` (cronjob tool) to re-target the job at a different profile — the scheduler resolves that profile's `JANUS_HOME`, temporarily switches into it for the duration of the run, loads its `.env` + `config.yaml`, and executes the job there:
+By default a cron job inherits whichever Janus profile owned the gateway / CLI that created it. Pass `--profile <name>` (CLI) or `profile=` (cronjob tool) to re-target the job at a different profile — the scheduler resolves that profile's `JANUS_HOME` and runs the job in a process of its own under that home. The job loads that profile's `.env` and `config.yaml` there, so they never reach the scheduler's process (the gateway or desktop app, where other jobs and your chats run):
 
 ```bash
 # Pin a job to the `night-ops` profile regardless of where it was scheduled
@@ -146,8 +146,8 @@ Use `--profile default` to explicitly pin to the root Janus profile. The named p
 
 If the pinned profile is later deleted, the scheduler logs a warning and falls back to running the job in its current profile rather than crashing — so a stale `profile` reference never wedges a job.
 
-:::note Serialization
-Jobs with a `profile` set also run sequentially, for the same reason as `workdir`-pinned jobs: switching `JANUS_HOME` is a process-global mutation, so two profile-pinned jobs running in parallel would race each other. Unpinned jobs still run in the normal parallel pool.
+:::note Separate process
+A job pinned to another profile runs in a separate Python process, the way kanban workers do. The scheduler still saves its output, delivers the result and records the run. Profile-pinned jobs run sequentially, together with `workdir`-pinned jobs: the job's process starts with a copy of the scheduler's environment, so it must not start while a `workdir` job has changed the working directory there. Unpinned jobs still run in the normal parallel pool. A job pinned to the profile the scheduler already runs in stays in-process.
 :::
 
 ## Editing jobs

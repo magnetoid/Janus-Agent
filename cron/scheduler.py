@@ -18,8 +18,8 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import threading
-from contextlib import contextmanager
 
 # fcntl is Unix-only; on Windows use msvcrt for file locking
 try:
@@ -38,7 +38,7 @@ from typing import Any, List, Optional
 # the module) fail with ModuleNotFoundError for janus_time et al.
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
-from janus_constants import get_janus_home, get_janus_home_override
+from janus_constants import get_janus_home
 from janus_cli._subprocess_compat import windows_hide_flags
 from janus_cli.config import load_config, _expand_env_vars
 from janus_time import now as _janus_now
@@ -168,10 +168,11 @@ _parallel_pool_max_workers: Optional[int] = None
 _running_job_ids: set = set()
 _running_lock = threading.Lock()
 
-# Sequential (env/context-mutating) cron jobs — workdir/profile jobs that touch
-# process-global runtime state — must run one at a time, but must NOT block the
-# ticker thread.  A persistent single-thread executor preserves ordering across
-# ticks while keeping dispatch fire-and-forget, the same as the parallel pool.
+# Sequential cron jobs — workdir jobs, which set TERMINAL_CWD in os.environ, and
+# profile jobs, whose process starts with a copy of it — must run one at a
+# time, but must NOT block the ticker thread.  A persistent single-thread
+# executor preserves ordering across ticks while keeping dispatch
+# fire-and-forget, the same as the parallel pool.
 _sequential_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
 
@@ -192,10 +193,10 @@ def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadP
 def _get_sequential_pool() -> concurrent.futures.ThreadPoolExecutor:
     """Return (or create) the persistent single-thread sequential pool.
 
-    A single worker guarantees env/context-mutating jobs never overlap, even
+    A single worker guarantees workdir and profile jobs never overlap, even
     across ticks: a job queued by a newer tick waits for the previous tick's
-    sequential jobs to finish rather than corrupting their os.environ /
-    profile state.
+    sequential jobs to finish rather than corrupting or copying their
+    TERMINAL_CWD.
     """
     global _sequential_pool
     if _sequential_pool is None:
@@ -223,19 +224,13 @@ atexit.register(_shutdown_parallel_pool)
 
 # Backward-compatible module override used by tests and emergency monkeypatches.
 # The scheduler never assigns it per job: it is process-wide, so a per-job value
-# here would reach every job running at the same time (see _job_profile_context).
+# here would reach every job running at the same time. A job pinned to another
+# profile runs in its own process instead (see _run_job_in_profile_process).
 _janus_home: Path | None = None
 
 
 def _get_janus_home() -> Path:
-    """Resolve Janus home for the calling job's context.
-
-    A per-job profile (the context-local override set by _job_profile_context)
-    wins over the module hook, which wins over the ambient get_janus_home().
-    """
-    override = get_janus_home_override()
-    if override:
-        return Path(override)
+    """Resolve Janus home: the module hook if set, else get_janus_home()."""
     return _janus_home or get_janus_home()
 
 
@@ -246,36 +241,18 @@ def _get_lock_paths() -> tuple[Path, Path]:
     return lock_dir, lock_dir / ".tick.lock"
 
 
-@contextmanager
-def _job_profile_context(job_id: str, profile: Optional[str]):
-    """Temporarily run a job under a specific Janus profile.
+def _job_profile_home(job_id: str, profile: Optional[str]) -> Optional[Path]:
+    """Return the home a profile-pinned job must run under, or None.
 
-    Cron jobs are stored and scheduled by the profile running the scheduler, but
-    an individual job can opt into a different runtime profile. While active, a
-    context-local Janus home override points at the resolved profile directory
-    so _get_janus_home() (.env/config loading, script resolution, prefill),
-    AIAgent construction, and downstream get_janus_home() callers agree on the
-    same home. tick() runs each job in its own copy_context(), so the override
-    stays with this job: other jobs and the ticker (tick lock) keep the
-    scheduler's home. Never mirror it into a module global, which every
-    thread would see.
-
-    Some existing provider/config paths still load profile .env values through
-    os.environ, so profile jobs also snapshot and restore the process
-    environment on exit. os.environ is process-wide: tick() runs profile jobs
-    sequentially, which keeps them from overlapping each other, but jobs on the
-    parallel pool and gateway chat turns share that environment while a profile
-    job runs.
+    None means the job runs in this process: it has no profile, its profile
+    is the scheduler's own, or the profile no longer resolves (logged, and
+    the job falls back to the scheduler's profile rather than failing).
     """
     raw_profile = str(profile or "").strip()
     if not raw_profile:
-        yield None
-        return
-
-    env_snapshot = os.environ.copy()
+        return None
 
     from janus_cli.profiles import normalize_profile_name, resolve_profile_env
-    from janus_constants import reset_janus_home_override, set_janus_home_override
 
     normalized_profile = normalize_profile_name(raw_profile)
     try:
@@ -286,30 +263,93 @@ def _job_profile_context(job_id: str, profile: Optional[str]):
             "falling back to scheduler default",
             job_id, raw_profile, exc,
         )
-        yield None
-        return
+        return None
+    if profile_home == _get_janus_home().resolve():
+        return None
+    logger.info(
+        "Job '%s': using Janus profile '%s' (%s), in its own process",
+        job_id,
+        normalized_profile,
+        profile_home,
+    )
+    return profile_home
 
-    override_token = None
-    try:
-        override_token = set_janus_home_override(profile_home)
-        logger.info(
-            "Job '%s': using Janus profile '%s' (%s)",
-            job_id,
-            normalized_profile,
-            profile_home,
+
+def _profile_job_argv() -> list[str]:
+    """Command that starts a job process (cron/profile_job.py).
+
+    ``-P`` keeps the scheduler's working directory (wherever the gateway was
+    started) off the child's ``sys.path``, where a file such as ``json.py``
+    would shadow the module the job imports. The bootstrap puts the directory
+    this package was loaded from first, so the child runs the same code as
+    the scheduler.
+    """
+    package_root = str(Path(__file__).resolve().parent.parent)
+    bootstrap = (
+        "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "from cron.profile_job import run; run()"
+    )
+    return [sys.executable, "-P", "-c", bootstrap, package_root]
+
+
+# How much of a failed job process's output goes into the job's error.
+_PROFILE_JOB_OUTPUT_TAIL = 2000
+
+
+def _run_job_in_profile_process(
+    job: dict, profile_home: Path
+) -> tuple[bool, str, str, Optional[str]]:
+    """Run one job in a child process whose JANUS_HOME is the profile's home.
+
+    The profile's .env goes into os.environ wherever the job runs, and
+    os.environ is shared by the whole process. In the gateway or the desktop
+    backend that process also runs other cron jobs and live chats, so the
+    job gets a process of its own (as kanban workers do). Saving the output,
+    delivery and marking the run stay here, in the scheduler, and the child
+    keeps using this scheduler's cron storage: the job's previous runs,
+    context_from sources and jobs.json are the scheduler's, not the profile's.
+    """
+    from cron.jobs import cron_storage_home
+
+    env = dict(os.environ)
+    env["JANUS_HOME"] = str(profile_home)
+    popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
+    with tempfile.TemporaryDirectory(prefix="janus-cron-") as tmp:
+        result_path = Path(tmp) / "result.json"
+        proc = subprocess.run(
+            [*_profile_job_argv(), str(result_path)],
+            input=json.dumps(
+                {"job": job, "cron_home": str(cron_storage_home())}, default=str
+            ),
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            **popen_kwargs,
         )
-        yield normalized_profile
-    finally:
-        if override_token is not None:
-            reset_janus_home_override(override_token)
-        # Delta-based restore: remove added keys, restore changed keys.
-        # Avoids a brief window where other threads see an empty env.
-        added = set(os.environ.keys()) - set(env_snapshot.keys())
-        for k in added:
-            os.environ.pop(k, None)
-        for k, v in env_snapshot.items():
-            if os.environ.get(k) != v:
-                os.environ[k] = v
+        try:
+            result = json.loads(result_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            result = None
+
+    output_tail = (proc.stdout or "").strip()[-_PROFILE_JOB_OUTPUT_TAIL:]
+    if not isinstance(result, dict):
+        detail = f":\n{output_tail}" if output_tail else ""
+        raise RuntimeError(
+            f"job process exited with code {proc.returncode} without a result{detail}"
+        )
+    if output_tail:
+        logger.debug("Job '%s': job process output:\n%s", job["id"], output_tail)
+    if "exception" in result:
+        raise RuntimeError(str(result["exception"]))
+    return (
+        bool(result.get("success")),
+        str(result.get("output") or ""),
+        str(result.get("final_response") or ""),
+        result.get("error"),
+    )
 
 
 def _resolve_origin(job: dict) -> Optional[dict]:
@@ -1426,10 +1466,11 @@ def _scan_assembled_cron_prompt(assembled: str, job: dict, *, has_skills: bool =
 
 
 def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
-    """Execute a single cron job, applying any per-job profile override."""
-    job_id = job["id"]
-    with _job_profile_context(job_id, job.get("profile")):
+    """Execute a single cron job; one pinned to another profile runs in its own process."""
+    profile_home = _job_profile_home(job["id"], job.get("profile"))
+    if profile_home is None:
         return _run_job_impl(job)
+    return _run_job_in_profile_process(job, profile_home)
 
 
 def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
@@ -1684,9 +1725,9 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     #     .cursorrules from the job's project dir, AND
     #   - the terminal, file, and code-exec tools run commands from there.
     #
-    # tick() serializes jobs that mutate process-global runtime state (workdir
-    # and/or profile jobs) outside the parallel pool, so mutating
-    # os.environ["TERMINAL_CWD"] here is safe for those jobs. For workdir-less
+    # tick() runs workdir jobs one at a time outside the parallel pool, so
+    # mutating os.environ["TERMINAL_CWD"] here is safe between those jobs (a
+    # profile job with a workdir does this in its own process). For workdir-less
     # jobs we leave TERMINAL_CWD untouched — preserves the original behaviour
     # (skip_context_files=True, tools use whatever cwd the scheduler has).
     _job_workdir = (job.get("workdir") or "").strip() or None
@@ -2278,14 +2319,13 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                     logger.debug("cron outbound webhook emit failed", exc_info=True)
                 return False
 
-        # Partition due jobs: jobs with a per-job workdir and/or profile touch
-        # process-global runtime state inside run_job. Workdir jobs temporarily
-        # set os.environ["TERMINAL_CWD"]; profile jobs use a context-local
-        # Janus home override (per job, never shared) and a temporary profile
-        # .env load into os.environ with snapshot/restore. They MUST run
-        # sequentially to avoid corrupting each other's os.environ. That does
-        # not shield the parallel jobs, which share os.environ with them. Jobs
-        # without either field stay parallel-safe.
+        # Partition due jobs. A job with a per-job workdir sets
+        # os.environ["TERMINAL_CWD"] inside run_job. A job pinned to another
+        # profile runs in its own process, which starts with a copy of
+        # os.environ, so it must not start while a workdir job has moved
+        # TERMINAL_CWD. Both kinds run one at a time on the sequential pool.
+        # That does not shield the parallel jobs, which share os.environ with
+        # workdir jobs. Jobs with neither field stay parallel.
         sequential_jobs = [
             j for j in due_jobs
             if (j.get("workdir") or "").strip() or (j.get("profile") or "").strip()
@@ -2322,7 +2362,7 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
 
             return pool.submit(_run_and_release)
 
-        # Sequential pass for env/context-mutating (workdir/profile) jobs.
+        # Sequential pass for workdir and profile jobs (see the partition).
         # Queued to a persistent single-thread pool so they run one at a time
         # WITHOUT blocking the ticker thread — a long workdir/profile job no
         # longer starves the rest of the schedule (same fix as the parallel

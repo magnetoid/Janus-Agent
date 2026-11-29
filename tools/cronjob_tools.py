@@ -835,7 +835,7 @@ Important safety rule: cron-run sessions should not recursively schedule more cr
             },
             "profile": {
                 "type": "string",
-                "description": "Optional Janus profile to run the job under ('default' = root profile; named profiles must exist). The run uses that profile's config/.env through a context-local home override that subprocesses inherit. Unset keeps the scheduler's profile; empty string clears on update. Jobs with a profile run sequentially."
+                "description": "Optional Janus profile to run the job under ('default' = root profile; named profiles must exist). A job pinned to another profile runs in a subprocess of its own with that profile's JANUS_HOME, so its config/.env never reach the scheduler's process. Unset keeps the scheduler's profile; empty string clears on update. Jobs with a profile run sequentially."
             },
             "skip_memory": {
                 "type": "boolean",
