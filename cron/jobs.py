@@ -78,6 +78,16 @@ def _cron_dir() -> Path:
     return CRON_DIR if home is None else home / "cron"
 
 
+def cron_storage_home() -> Path:
+    """The home whose ``cron/`` holds this context's jobs and outputs.
+
+    A job pinned to another profile runs in a child process under that
+    profile's JANUS_HOME; the scheduler passes this to it so the job still
+    reads and writes the scheduler's cron storage (see cron/profile_job.py).
+    """
+    return _cron_dir().parent
+
+
 def _jobs_file() -> Path:
     home = _CRON_HOME_OVERRIDE.get()
     return JOBS_FILE if home is None else home / "cron" / "jobs.json"

@@ -305,8 +305,12 @@ def _run_job_in_profile_process(
     os.environ is shared by the whole process. In the gateway or the desktop
     backend that process also runs other cron jobs and live chats, so the
     job gets a process of its own (as kanban workers do). Saving the output,
-    delivery and marking the run stay here, in the scheduler.
+    delivery and marking the run stay here, in the scheduler, and the child
+    keeps using this scheduler's cron storage: the job's previous runs,
+    context_from sources and jobs.json are the scheduler's, not the profile's.
     """
+    from cron.jobs import cron_storage_home
+
     env = dict(os.environ)
     env["JANUS_HOME"] = str(profile_home)
     popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
@@ -314,7 +318,9 @@ def _run_job_in_profile_process(
         result_path = Path(tmp) / "result.json"
         proc = subprocess.run(
             [*_profile_job_argv(), str(result_path)],
-            input=json.dumps(job, default=str),
+            input=json.dumps(
+                {"job": job, "cron_home": str(cron_storage_home())}, default=str
+            ),
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

@@ -714,6 +714,57 @@ class TestProfileJobRunsInItsOwnProcess:
         assert os.environ["JANUS_HOME"] == str(root)
         assert sched._get_janus_home() == root
 
+    def test_job_process_reads_cron_storage_from_the_scheduler(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """Outputs are saved by the scheduler under its own home, so the job's
+        previous run and its context_from sources must be read from there,
+        not from the profile's cron/ folder."""
+        import cron.jobs as cron_jobs
+        import cron.scheduler as sched
+
+        root, profile_home = isolated_cron_profile_home
+        cron_jobs.save_job_output("aaaaaaaaaaaa", "SOURCE JOB OUTPUT")
+        cron_jobs.save_job_output("bbbbbbbbbbbb", "PREVIOUS RUN OUTPUT")
+        # A stale copy in the profile's cron/ must not be what the job sees.
+        stale = profile_home / "cron" / "output" / "bbbbbbbbbbbb"
+        stale.mkdir(parents=True)
+        (stale / "2020-01-01_00-00-00.md").write_text("PROFILE COPY", encoding="utf-8")
+
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, {})
+        observed = _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            "import cron.jobs\n"
+            "import cron.scheduler as sched\n"
+            "def _impl(job):\n"
+            "    seen = {\n"
+            "        'prompt': sched._build_job_prompt(job),\n"
+            "        'jobs_file': str(cron.jobs._jobs_file()),\n"
+            "    }\n"
+            "    with open(os.environ['JANUS_TEST_CHILD_OBSERVED'], 'w', encoding='utf-8') as fh:\n"
+            "        json.dump(seen, fh)\n"
+            "    return True, 'doc', 'ok', None\n"
+            "sched._run_job_impl = _impl\n",
+        )
+
+        job = {
+            "id": "bbbbbbbbbbbb",
+            "name": "chained",
+            "prompt": "summarize",
+            "profile": "support",
+            "context_from": "aaaaaaaaaaaa",
+        }
+        success, _output, _response, error = sched.run_job(job)
+
+        assert success is True, error
+        seen = _read_observed(observed)
+        assert "SOURCE JOB OUTPUT" in seen["prompt"]
+        assert "PREVIOUS RUN OUTPUT" in seen["prompt"]
+        assert "PROFILE COPY" not in seen["prompt"]
+        # The agent's own cronjob tool lists and edits the scheduler's jobs too.
+        assert seen["jobs_file"] == str(root / "cron" / "jobs.json")
+
     def test_workdir_applies_in_the_job_process_only(
         self, isolated_cron_profile_home, monkeypatch, tmp_path
     ):

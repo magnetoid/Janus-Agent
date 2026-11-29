@@ -1,11 +1,15 @@
 """Run one cron job in its own process, under a profile's JANUS_HOME.
 
 The scheduler starts this module for jobs pinned to another profile (see
-``cron.scheduler.run_job``). It passes the job as JSON on stdin and the path
-of a result file as the only argument, with ``JANUS_HOME`` set to the
-profile's home. The job then loads that profile's ``.env`` and
-``config.yaml`` here, so they never reach the scheduler's own process: the
-gateway or desktop backend, where other cron jobs and live chats run.
+``cron.scheduler.run_job``). It passes ``{"job": ..., "cron_home": ...}`` as
+JSON on stdin and the path of a result file as the only argument, with
+``JANUS_HOME`` set to the profile's home. The job then loads that profile's
+``.env`` and ``config.yaml`` here, so they never reach the scheduler's own
+process: the gateway or desktop backend, where other cron jobs and live
+chats run. Cron storage stays the scheduler's (``cron_home``): that is where
+the scheduler saves outputs, so the job's previous runs and ``context_from``
+sources are read from there, and the agent's cronjob tool edits the
+scheduler's jobs.
 
 The result file holds the ``(success, output, final_response, error)`` that
 ``_run_job_impl`` returned, or the exception it raised. Anything the job
@@ -29,10 +33,11 @@ def _write_result(path: Path, result: dict) -> None:
 
 def main(argv: list[str]) -> int:
     if len(argv) != 1:
-        print("usage: cron.profile_job RESULT_PATH < job.json", file=sys.stderr)
+        print("usage: cron.profile_job RESULT_PATH < payload.json", file=sys.stderr)
         return 2
     result_path = Path(argv[0])
-    job = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    job = payload["job"]
 
     # Log to this profile's logs/, like `janus -p <profile>` would.
     try:
@@ -42,10 +47,12 @@ def main(argv: list[str]) -> int:
     except Exception:
         pass
 
+    from cron.jobs import use_cron_home
     from cron.scheduler import _run_job_impl
 
     try:
-        success, output, final_response, error = _run_job_impl(job)
+        with use_cron_home(payload["cron_home"]):
+            success, output, final_response, error = _run_job_impl(job)
     except Exception as exc:
         _write_result(result_path, {"exception": f"{type(exc).__name__}: {exc}"})
         return 0
