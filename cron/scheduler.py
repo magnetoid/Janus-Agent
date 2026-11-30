@@ -295,6 +295,9 @@ def _profile_job_argv() -> list[str]:
 # How much of a failed job process's output goes into the job's error.
 _PROFILE_JOB_OUTPUT_TAIL = 2000
 
+# How often the scheduler checks whether a job process has written its result.
+_JOB_RESULT_POLL_S = 0.1
+
 
 def _run_job_in_own_process(
     job: dict, janus_home: Path
@@ -306,37 +309,63 @@ def _run_job_in_own_process(
     delivery and marking the run stay here, in the scheduler, and the child
     keeps using this scheduler's cron storage: the job's previous runs,
     context_from sources and jobs.json are the scheduler's, not the profile's.
+
+    The job's result is taken as soon as the child writes it. The child may
+    stay up after that, until the job's background delegations finish (see
+    cron/profile_job.py), so its exit is waited for on a thread of its own.
     """
     from cron.jobs import cron_storage_home
 
     env = dict(os.environ)
     env["JANUS_HOME"] = str(janus_home)
     popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
-    with tempfile.TemporaryDirectory(prefix="janus-cron-") as tmp:
-        result_path = Path(tmp) / "result.json"
-        proc = subprocess.run(
-            [*_profile_job_argv(), str(result_path)],
-            input=json.dumps(
-                {"job": job, "cron_home": str(cron_storage_home())}, default=str
-            ),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **popen_kwargs,
-        )
+    tmp = Path(tempfile.mkdtemp(prefix="janus-cron-"))
+    result_path = tmp / "result.json"
+    output_path = tmp / "output.log"
+    proc: Optional[subprocess.Popen] = None
+    try:
+        # The output goes to a file: a pipe nobody reads once the result is
+        # in would block a child that keeps running and logging.
+        with open(output_path, "w", encoding="utf-8") as output_file:
+            proc = subprocess.Popen(
+                [*_profile_job_argv(), str(result_path)],
+                stdin=subprocess.PIPE,
+                stdout=output_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **popen_kwargs,
+            )
+        payload = json.dumps({"job": job, "cron_home": str(cron_storage_home())}, default=str)
+        try:
+            if proc.stdin is not None:
+                with proc.stdin as stdin:
+                    stdin.write(payload)
+        except OSError:
+            pass  # the child already exited; reported below, from its output
+        while not result_path.exists():
+            try:
+                proc.wait(timeout=_JOB_RESULT_POLL_S)
+            except subprocess.TimeoutExpired:
+                continue
+            break
         try:
             result = json.loads(result_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             result = None
+        output_tail = output_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()[-_PROFILE_JOB_OUTPUT_TAIL:]
+    finally:
+        _collect_job_process(job["id"], proc, tmp)
 
-    output_tail = (proc.stdout or "").strip()[-_PROFILE_JOB_OUTPUT_TAIL:]
     if not isinstance(result, dict):
         detail = f":\n{output_tail}" if output_tail else ""
         raise RuntimeError(
-            f"job process exited with code {proc.returncode} without a result{detail}"
+            f"job process exited with code {proc.returncode if proc else None} "
+            f"without a result{detail}"
         )
     if output_tail:
         logger.debug("Job '%s': job process output:\n%s", job["id"], output_tail)
@@ -348,6 +377,26 @@ def _run_job_in_own_process(
         str(result.get("final_response") or ""),
         result.get("error"),
     )
+
+
+def _collect_job_process(job_id: str, proc: Optional[subprocess.Popen], tmp: Path) -> None:
+    """Wait for a job process to exit, then remove its temporary directory.
+
+    A process still running (it is finishing the job's background
+    delegations) is waited for on a daemon thread, so the scheduler never
+    blocks on it.
+    """
+    def _wait_and_clean() -> None:
+        if proc is not None:
+            proc.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if proc is None or proc.poll() is not None:
+        _wait_and_clean()
+        return
+    threading.Thread(
+        target=_wait_and_clean, name=f"cron-job-{job_id}-exit", daemon=True
+    ).start()
 
 
 def _resolve_origin(job: dict) -> Optional[dict]:

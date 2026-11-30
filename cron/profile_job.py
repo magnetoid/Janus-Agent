@@ -57,17 +57,22 @@ def main(argv: list[str]) -> int:
         with use_cron_home(payload["cron_home"]):
             success, output, final_response, error = _run_job_impl(job)
     except Exception as exc:
-        _write_result(result_path, {"exception": f"{type(exc).__name__}: {exc}"})
-        return 0
-    _write_result(
-        result_path,
-        {
+        result: dict = {"exception": f"{type(exc).__name__}: {exc}"}
+    else:
+        result = {
             "success": bool(success),
             "output": output,
             "final_response": final_response,
             "error": error,
-        },
-    )
+        }
+    _write_result(result_path, result)
+
+    # The scheduler takes the result and goes on. This process stays up for
+    # the job's background delegations: they run on daemon threads, which
+    # would die with it, while in the gateway they outlive the job.
+    from agent.background_delegation import wait_until_settled
+
+    wait_until_settled()
     return 0
 
 

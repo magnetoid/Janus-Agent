@@ -775,13 +775,14 @@ class TestProfileJobRunsInItsOwnProcess:
         self, isolated_cron_profile_home, monkeypatch, tmp_path
     ):
         """In-process, a tool call stuck past the inactivity timeout just
-        leaks a thread. A job process must not stay alive for it, or the
-        scheduler would wait on that job forever."""
+        leaks a thread. A job process must not stay alive for it: it would
+        linger for good, one more for every run of the job."""
         import time
         import cron.scheduler as sched
+        from gateway.status import _pid_exists
 
         TestRunJobProfileContext._install_agent_stubs(monkeypatch, {})
-        _use_fake_child(
+        observed = _use_fake_child(
             monkeypatch,
             tmp_path,
             "import threading, time\n"
@@ -796,12 +797,14 @@ class TestProfileJobRunsInItsOwnProcess:
         )
 
         job = {"id": "hangs", "name": "hangs", "profile": "support"}
-        started = time.monotonic()
         success, _output, response, error = sched.run_job(job)
-        elapsed = time.monotonic() - started
 
         assert (success, response, error) == (True, "finished", None)
-        assert elapsed < 20, f"job process lived on for {elapsed:.0f}s"
+        pid = _read_observed(observed)["run"]["pid"]
+        deadline = time.monotonic() + 20
+        while _pid_exists(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _pid_exists(pid), "the job process lived on"
 
     def test_profile_that_is_the_scheduler_home_runs_in_process(
         self, isolated_cron_profile_home, monkeypatch, tmp_path
@@ -959,3 +962,55 @@ class TestWorkdirJobRunsInItsOwnProcess:
         assert success is True, error
         assert output.strip().endswith("done"), output
         assert os.getcwd() == cwd_before
+
+    def test_background_delegations_outlive_the_job_in_its_process(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        """A job's background delegations keep running after the job returns,
+        as they do in the gateway. They run on daemon threads, so the job
+        process stays up until they finish; the scheduler takes the job's
+        result without waiting for them."""
+        import time
+        import cron.scheduler as sched
+
+        root, _profile_home = isolated_cron_profile_home
+        workdir = root / "myproject"
+        workdir.mkdir()
+        running, release = self._hold_runs(monkeypatch, tmp_path)
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, {})
+        observed = _use_fake_child(
+            monkeypatch,
+            tmp_path,
+            _HOLD_THE_RUN
+            + "import cron.scheduler as sched\n"
+            "from types import SimpleNamespace\n"
+            "def _delegated_work():\n"
+            "    _hold_the_run()\n"
+            "    _record('delegation_done')\n"
+            "    return {'status': 'completed', 'summary': 'done'}\n"
+            "def _impl(job):\n"
+            "    from agent.background_delegation import get_manager\n"
+            "    get_manager().start(\n"
+            "        child=SimpleNamespace(session_id='child'), goal='work',\n"
+            "        parent_agent=SimpleNamespace(session_id='parent'),\n"
+            "        run_child=_delegated_work,\n"
+            "    )\n"
+            "    return True, 'doc', 'ok', None\n"
+            "sched._run_job_impl = _impl\n",
+        )
+
+        job = {"id": "bgjob", "name": "background-job", "workdir": str(workdir)}
+        started = time.monotonic()
+        success, _output, response, error = sched.run_job(job)
+        returned_after = time.monotonic() - started
+
+        assert (success, response, error) == (True, "ok", None)
+        # The delegation cannot finish before the release below (or 30 s).
+        assert returned_after < 20, f"run_job waited {returned_after:.0f}s"
+        release.touch()
+        deadline = time.monotonic() + 20
+        while "delegation_done" not in _read_observed(observed) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert "delegation_done" in _read_observed(observed), (
+            "the job process ended before its background delegation finished"
+        )
