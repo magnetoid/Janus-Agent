@@ -631,25 +631,25 @@ describe('assistant-ui streaming renderer', () => {
   it('renders an incomplete streaming fenced code block as a code card', async () => {
     const { container } = render(<RunningMessageHarness message={assistantMessage('```ts\nconst answer = 42\n')} />)
 
+    // Running text is revealed progressively, so wait for the whole line too.
     await waitFor(() => {
       expect(container.querySelector('[data-slot="code-card"]')).toBeTruthy()
+      expect(container.textContent).toContain('const answer = 42')
     })
 
-    expect(container.textContent).toContain('const answer = 42')
     expect(container.textContent).not.toContain('```ts')
   })
 
   it('renders an incomplete streaming reasoning fenced code block as a code card', async () => {
+    // No click: the Thinking disclosure opens on its own while reasoning
+    // streams (a click would collapse it).
     const { container } = render(<RunningReasoningHarness />)
-    const ui = within(container)
-
-    fireEvent.click(ui.getByRole('button', { name: /thinking/i }))
 
     await waitFor(() => {
       expect(container.querySelector('[data-slot="code-card"]')).toBeTruthy()
+      expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toContain('const answer = 42')
     })
 
-    expect(container.querySelector('[data-slot="aui_reasoning-text"]')?.textContent).toContain('const answer = 42')
     expect(container.textContent).not.toContain('```ts')
   })
 

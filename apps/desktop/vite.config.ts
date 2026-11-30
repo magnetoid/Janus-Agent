@@ -1,3 +1,4 @@
+/// <reference types="vitest/config" />
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
@@ -39,5 +40,11 @@ export default defineConfig({
   preview: {
     host: '127.0.0.1',
     port: 4174
+  },
+  test: {
+    // electron/ and scripts/ hold node:test suites (run by
+    // `npm run test:desktop:platforms`); vitest's default include would collect
+    // them too and fail each one with "No test suite found".
+    include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)']
   }
 })
