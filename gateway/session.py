@@ -478,7 +478,9 @@ class SessionEntry:
     # Set by the background expiry watcher after it finalizes an expired
     # session (invoking on_session_finalize hooks and evicting the cached
     # agent).  Persisted to sessions.json so the flag survives gateway
-    # restarts — prevents redundant finalization runs.
+    # restarts — prevents redundant finalization runs.  Cleared when
+    # get_or_create_session() keeps the entry for a new message, so a
+    # session that stays in use is finalized again at its next expiry.
     expiry_finalized: bool = False
 
     # When True the next call to get_or_create_session() will auto-reset
@@ -903,13 +905,15 @@ class SessionStore:
                     # the NEXT successful turn completes (not here), which
                     # means a re-interrupted retry keeps trying — the
                     # stuck-loop counter handles terminal escalation.
-                    entry.updated_at = now
-                    self._save()
-                    return entry
+                    reset_reason = None
                 else:
                     reset_reason = self._should_reset(entry, source)
                 if not reset_reason:
                     entry.updated_at = now
+                    # The session is live again.  If the expiry watcher
+                    # already finalized it, that covered the activity before
+                    # now; its next expiry must be finalized too.
+                    entry.expiry_finalized = False
                     self._save()
                     return entry
                 else:

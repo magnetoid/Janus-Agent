@@ -465,3 +465,74 @@ async def test_expiry_watcher_still_resets_idle_sessions_while_another_turn_runs
     assert idle_entry.expiry_finalized is True
     busy_agent.close.assert_not_called()
     assert runner._agent_cache[busy_key][0] is busy_agent
+
+
+_KEPT_IN_USE = ["resumed_after_restart", "held_by_background_process"]
+
+
+async def _finalized_session_kept_in_use(tmp_path, kept_by: str):
+    """A session the watcher finalized at the 04:00 reset, which the user's
+    next message (at 09:00) keeps instead of resetting.
+
+    That happens when a gateway restart interrupted its last turn (the
+    session resumes), or when a background process holds the session as the
+    message arrives (the reset policy is not applied).  Returns
+    ``(runner, key)``; the background process, if any, has exited since.
+    """
+    source = _make_source()
+    key = build_session_key(source)
+    entry = _expiry_entry(key, "sess-kept", _at(3, 0))
+    runner = _make_expiry_runner(tmp_path, entry)
+    store = runner.session_store
+    assert store._generate_session_key(source) == key  # precondition
+
+    assert "sess-kept" in await _watcher_pass(runner, _at(4, 2))
+
+    busy_keys: set = set()
+    store._has_active_processes_fn = busy_keys.__contains__
+    if kept_by == "resumed_after_restart":
+        entry.resume_pending = True
+    else:
+        busy_keys.add(key)
+    with patch("gateway.session._now", return_value=_at(9, 0)):
+        assert store.get_or_create_session(source) is entry
+    busy_keys.clear()
+    return runner, key
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kept_by", _KEPT_IN_USE)
+async def test_a_finalized_session_kept_in_use_is_finalized_at_its_next_expiry(
+    tmp_path, kept_by,
+):
+    """Finalizing a session closes one stretch of activity, not the session.
+
+    A message that keeps the session makes it live again, so when it
+    expires at the next day's reset the watcher must finalize it again:
+    fire ``on_session_finalize`` and close and evict the agent cached
+    since.  Otherwise neither ever happens for that session again.
+    """
+    runner, key = await _finalized_session_kept_in_use(tmp_path, kept_by)
+    agent = MagicMock(name="agent")
+    runner._agent_cache[key] = (agent, "sig")
+
+    finalized = await _watcher_pass(runner, _at(4, 2, days=1))
+
+    assert "sess-kept" in finalized
+    agent.shutdown_memory_provider.assert_called_once()
+    agent.close.assert_called_once()
+    assert key not in runner._agent_cache
+
+
+@pytest.mark.asyncio
+async def test_a_finalized_session_kept_in_use_is_finalized_after_a_restart(tmp_path):
+    """The session being live again is saved, not just held in memory.
+
+    A gateway restarted between the message and the next reset reads
+    sessions.json; it must still finalize the session when it expires.
+    """
+    await _finalized_session_kept_in_use(tmp_path, "resumed_after_restart")
+    restarted = _make_expiry_runner(tmp_path)
+    restarted.session_store._loaded = False  # load sessions.json like a fresh gateway
+
+    assert "sess-kept" in await _watcher_pass(restarted, _at(4, 2, days=1))
