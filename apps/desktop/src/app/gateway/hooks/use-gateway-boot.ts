@@ -44,6 +44,10 @@ interface GatewayBootOptions {
   refreshSessions: () => Promise<void>
 }
 
+// With the 1s, 2s, 4s, 8s, 15s… backoff, six failed reconnects is roughly 45s
+// of a gateway that won't come back.
+const RECONNECT_FAILURES_BEFORE_OUTAGE = 6
+
 export function useGatewayBoot({
   handleGatewayEvent,
   onConnectionReady,
@@ -99,6 +103,12 @@ export function useGatewayBoot({
     // tick — a stale OAuth ticket fails every attempt and would otherwise stack
     // identical error toasts (and their haptics). Reset on the next clean open.
     let reauthNotified = false
+    // Failed reconnects since the socket last opened. Past the threshold the
+    // drop is treated as an outage, not a blip: raise a boot error so the
+    // BootFailureOverlay (Retry / Use local gateway / Sign in) replaces the
+    // CONNECTING overlay, which has no way out. A reconnect clears it again.
+    let failedReconnects = 0
+    let outageRaised = false
 
     // Wrap the live getter in a call so TS control-flow analysis doesn't narrow
     // `connectionState` to a constant across the early-return guards (the state
@@ -158,6 +168,13 @@ export function useGatewayBoot({
         reconnecting = false
 
         if (!cancelled && !gatewayOpen()) {
+          failedReconnects += 1
+
+          if (failedReconnects >= RECONNECT_FAILURES_BEFORE_OUTAGE && !outageRaised) {
+            outageRaised = true
+            failDesktopBoot(translateNow('boot.errors.gatewayUnreachable'))
+          }
+
           scheduleReconnect()
         }
       }
@@ -217,7 +234,13 @@ export function useGatewayBoot({
       if (st === 'open') {
         reconnectAttempt = 0
         reauthNotified = false
+        failedReconnects = 0
         clearReconnectTimer()
+
+        if (outageRaised) {
+          outageRaised = false
+          completeDesktopBoot()
+        }
       } else if (bootCompleted && (st === 'closed' || st === 'error')) {
         // The socket dropped after a healthy boot (typically sleep/wake). Try
         // to bring it back instead of leaving the composer stuck disabled.

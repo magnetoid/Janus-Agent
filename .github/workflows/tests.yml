@@ -191,3 +191,34 @@ jobs:
         run: npm run lint --workspace ui-tui
       - name: Tests
         run: npm test --workspace ui-tui
+
+  # The Electron desktop app (apps/desktop). HARD gate on type-check, eslint
+  # (errors only; warnings stay visible), the vitest renderer tests, the
+  # main-process node:test suite and a renderer build. Nothing ran any of
+  # these before, so a broken desktop app could merge unnoticed.
+  desktop:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+      # --ignore-scripts, as in ui-tui: the Electron binary download and
+      # node-pty's native build aren't needed to check and bundle the app.
+      - name: Install workspace
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Type-check
+        run: npm run type-check --workspace apps/desktop
+      - name: Lint
+        run: npm run lint --workspace apps/desktop
+      - name: Renderer tests
+        run: npm run test:ui --workspace apps/desktop
+      - name: Main-process tests
+        run: npm run test:desktop:platforms --workspace apps/desktop
+      # `npm run build` also stages node-pty's native build, which needs the
+      # install scripts skipped above; vite alone proves the renderer bundles.
+      - name: Build renderer
+        working-directory: apps/desktop
+        run: npx vite build
