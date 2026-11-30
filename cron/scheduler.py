@@ -1157,7 +1157,7 @@ def _get_script_timeout() -> int:
     return _DEFAULT_SCRIPT_TIMEOUT
 
 
-def _run_job_script(script_path: str) -> tuple[bool, str]:
+def _run_job_script(script_path: str, cwd: Optional[str] = None) -> tuple[bool, str]:
     """Execute a cron job's data-collection script and capture its output.
 
     Scripts must reside within JANUS_HOME/scripts/.  Both relative and
@@ -1179,6 +1179,8 @@ def _run_job_script(script_path: str) -> tuple[bool, str]:
         script_path: Path to the script.  Relative paths are resolved
             against JANUS_HOME/scripts/.  Absolute and ~-prefixed paths
             are also validated to ensure they stay within the scripts dir.
+        cwd: Directory the script runs in.  Defaults to the script's own
+            directory.
 
     Returns:
         (success, output) — on failure *output* contains the error message so the
@@ -1253,7 +1255,7 @@ def _run_job_script(script_path: str) -> tuple[bool, str]:
             capture_output=True,
             text=True,
             timeout=script_timeout,
-            cwd=str(path.parent),
+            cwd=cwd or str(path.parent),
             env=run_env,
             **popen_kwargs,
         )
@@ -1584,26 +1586,13 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
             logger.error("Job '%s': %s", job_id, err)
             return False, "", "", err
 
-        # Apply workdir if configured — lets scripts use predictable relative
-        # paths. For no_agent jobs this is just the subprocess cwd (not an
-        # agent TERMINAL_CWD bridge).
+        # Run the script in the workdir if configured — lets scripts use
+        # predictable relative paths. For no_agent jobs this is just the
+        # script's cwd (not an agent TERMINAL_CWD bridge).
         _job_workdir = (job.get("workdir") or "").strip() or None
-        _prior_cwd = None
-        if _job_workdir and Path(_job_workdir).is_dir():
-            _prior_cwd = os.getcwd()
-            try:
-                os.chdir(_job_workdir)
-            except OSError:
-                _prior_cwd = None
-
-        try:
-            ok, output = _run_job_script(script_path)
-        finally:
-            if _prior_cwd is not None:
-                try:
-                    os.chdir(_prior_cwd)
-                except OSError:
-                    pass
+        if _job_workdir and not Path(_job_workdir).is_dir():
+            _job_workdir = None
+        ok, output = _run_job_script(script_path, cwd=_job_workdir)
 
         now_iso = _janus_now().strftime("%Y-%m-%d %H:%M:%S")
 
