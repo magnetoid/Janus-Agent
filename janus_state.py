@@ -4543,6 +4543,22 @@ class SessionDB:
             )
         self._execute_write(_do)
 
+    def touch_obligation(self, oid: str, *, now: Optional[float] = None) -> None:
+        """Refresh a row whose send is still in flight.
+
+        Only a ``sending`` row is touched, so a late refresh can never revive
+        a row that was already settled.
+        """
+        ts = time.time() if now is None else float(now)
+
+        def _do(conn):
+            conn.execute(
+                "UPDATE delivery_obligations SET updated_at = ? "
+                "WHERE id = ? AND status = 'sending'",
+                (ts, oid),
+            )
+        self._execute_write(_do)
+
     def claim_due_obligations(
         self,
         *,

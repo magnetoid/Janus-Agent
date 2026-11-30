@@ -11,6 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from gateway import delivery_ledger as dl
 from gateway.config import Platform, PlatformConfig
 from gateway.delivery_ledger import DeliveryLedger
 from gateway.platforms.base import BasePlatformAdapter, MessageEvent, SendResult
@@ -143,6 +144,58 @@ async def test_send_exception_is_recorded_not_lost(db, ledger):
     assert len(rows) == 1
     assert rows[0]["status"] == "pending"
     assert "reset" in rows[0]["last_error"]
+
+
+class SlowFirstSendAdapter(StubAdapter):
+    """The first send stays in flight until released, like a long reply
+    working through Telegram flood-control waits."""
+
+    def __init__(self, db):
+        super().__init__(db)
+        self.first_send_started = asyncio.Event()
+        self.release_first_send = asyncio.Event()
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        result = await super().send(chat_id, content, reply_to=reply_to, metadata=metadata)
+        if len(self.sent) == 1:
+            self.first_send_started.set()
+            await self.release_first_send.wait()
+        return result
+
+
+class Clock:
+    def __init__(self):
+        self.t = 1_800_000_000.0
+
+    def __call__(self):
+        return self.t
+
+
+async def _until(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+
+
+@pytest.mark.asyncio
+async def test_a_reply_still_sending_past_the_stale_window_is_not_replayed(db, monkeypatch):
+    monkeypatch.setattr(dl, "HEARTBEAT_S", 0.01)
+    clock = Clock()
+    ledger = DeliveryLedger(db, clock=clock)
+    adapter = SlowFirstSendAdapter(db)
+    adapter.set_delivery_ledger(ledger)
+
+    reply = asyncio.create_task(_reply(adapter))
+    await asyncio.wait_for(adapter.first_send_started.wait(), 5)
+    clock.t += dl.STALE_SENDING_S + 30
+    await _until(lambda: db.list_obligations()[0]["updated_at"] == clock.t)
+    counts = await ledger.replay_once({Platform.DISCORD: adapter})
+    adapter.release_first_send.set()
+    await asyncio.wait_for(reply, 5)
+
+    assert counts == {"delivered": 0, "failed": 0, "skipped": 0, "abandoned": 0}
+    assert [s["content"] for s in adapter.sent] == ["the reply"]
+    assert db.list_obligations()[0]["status"] == "delivered"
 
 
 @pytest.mark.asyncio
