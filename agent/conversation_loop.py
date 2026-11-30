@@ -4448,6 +4448,7 @@ def run_conversation(
                         )
 
                     final_response = "(empty)"
+                    failed = True
                     break
                 
                 # Reset retry counter/signature on successful content
@@ -4568,6 +4569,7 @@ def run_conversation(
             if api_call_count >= agent.max_iterations - 1:
                 _turn_exit_reason = f"error_near_max_iterations({error_msg[:80]})"
                 final_response = f"I apologize, but I encountered repeated errors: {error_msg}"
+                failed = True
                 # Append as assistant so the history stays valid for
                 # session resume (avoids consecutive user messages).
                 messages.append({"role": "assistant", "content": final_response})
@@ -4591,6 +4593,10 @@ def run_conversation(
                 "— requesting summary..."
             )
         final_response = agent._handle_max_iterations(messages, api_call_count)
+        if getattr(agent, "_iteration_summary_failed", False):
+            # No summary came back: final_response is the fallback/error
+            # text, not an answer.
+            failed = True
 
         # If running as a kanban worker, signal the dispatcher that the
         # worker could not complete (rather than treating it as a

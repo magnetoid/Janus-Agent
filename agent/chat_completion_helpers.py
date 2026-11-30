@@ -1290,6 +1290,11 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
     )
     messages.append({"role": "user", "content": summary_request})
 
+    # Cleared only once a summary is appended.  The conversation loop reads
+    # it to mark the turn failed: every other exit returns fallback/error
+    # text in place of an answer.
+    agent._iteration_summary_failed = True
+
     try:
         # Build API messages, stripping internal-only fields
         # (finish_reason, reasoning) that strict APIs like Mistral reject with 422
@@ -1454,6 +1459,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
                 final_response = re.sub(r'<think>.*?</think>\s*', '', final_response, flags=re.DOTALL).strip()
             if final_response:
                 messages.append({"role": "assistant", "content": final_response})
+                agent._iteration_summary_failed = False
             else:
                 final_response = "I reached the iteration limit and couldn't generate a summary."
         else:
@@ -1497,6 +1503,7 @@ def handle_max_iterations(agent, messages: list, api_call_count: int) -> str:
                     final_response = re.sub(r'<think>.*?</think>\s*', '', final_response, flags=re.DOTALL).strip()
                 if final_response:
                     messages.append({"role": "assistant", "content": final_response})
+                    agent._iteration_summary_failed = False
                 else:
                     final_response = "I reached the iteration limit and couldn't generate a summary."
             else:

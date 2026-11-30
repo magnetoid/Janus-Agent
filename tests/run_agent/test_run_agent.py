@@ -3612,7 +3612,9 @@ class TestRunConversation:
             result = agent.run_conversation("hello", conversation_history=prefill)
 
         mock_compress.assert_not_called()  # no compression triggered
-        assert result["completed"] is True
+        # Error text, not an answer: the turn is failed (and so not completed).
+        assert result["failed"] is True
+        assert result["completed"] is False
         # #34452: the bare "(empty)" sentinel is now replaced by a
         # user-visible end-of-turn explanation so the failure isn't silent.
         assert result["final_response"] != "(empty)"
@@ -3636,7 +3638,9 @@ class TestRunConversation:
             patch.object(agent, "_cleanup_task_resources"),
         ):
             result = agent.run_conversation("answer me")
-        assert result["completed"] is True
+        # Error text, not an answer: the turn is failed (and so not completed).
+        assert result["failed"] is True
+        assert result["completed"] is False
         # #34452: explanation replaces the bare "(empty)" sentinel.
         assert result["final_response"] != "(empty)"
         assert "No reply:" in result["final_response"]
@@ -3685,7 +3689,9 @@ class TestRunConversation:
             patch.object(agent, "_cleanup_task_resources"),
         ):
             result = agent.run_conversation("answer me")
-        assert result["completed"] is True
+        # Error text, not an answer: the turn is failed (and so not completed).
+        assert result["failed"] is True
+        assert result["completed"] is False
         # #34452: explanation replaces the bare "(empty)" sentinel.
         assert result["final_response"] != "(empty)"
         assert "No reply:" in result["final_response"]
@@ -3783,7 +3789,9 @@ class TestRunConversation:
             patch.object(agent, "_try_activate_fallback", side_effect=_mock_fallback),
         ):
             result = agent.run_conversation("answer me")
-        assert result["completed"] is True
+        # Error text, not an answer: the turn is failed (and so not completed).
+        assert result["failed"] is True
+        assert result["completed"] is False
         # #34452: explanation replaces the bare "(empty)" sentinel.
         assert result["final_response"] != "(empty)"
         assert "No reply:" in result["final_response"]
@@ -4492,6 +4500,103 @@ class TestRunConversation:
         assert mock_record_failure.call_count == 0, (
             "_record_task_failure should not be called outside kanban mode"
         )
+
+
+class TestTurnsEndingInErrorTextAreFailed:
+    """A turn whose final_response is error text written for the user must
+    say so with ``failed``.  ``janus -z``, cron and the CLI read the flags,
+    never the text, to tell an answer from an error.
+    """
+
+    def _setup_agent(self, agent):
+        agent._cached_system_prompt = "You are helpful."
+        agent._use_prompt_caching = False
+        agent.tool_delay = 0
+        agent.compression_enabled = False
+        agent.save_trajectories = False
+
+    def _run(self, agent):
+        with (
+            patch("run_agent.handle_function_call", return_value="ok"),
+            patch.object(agent, "_persist_session"),
+            patch.object(agent, "_save_trajectory"),
+            patch.object(agent, "_cleanup_task_resources"),
+        ):
+            return agent.run_conversation("do the work")
+
+    @staticmethod
+    def _tool_call_response():
+        return _mock_response(
+            content="",
+            finish_reason="tool_calls",
+            tool_calls=[_mock_tool_call(name="web_search", call_id="c1")],
+        )
+
+    def test_empty_responses_after_every_retry_fail_the_turn(self, agent):
+        self._setup_agent(agent)
+        agent.base_url = "http://127.0.0.1:1234/v1"
+        empty = _mock_response(content=None, finish_reason="stop")
+        agent.client.chat.completions.create.side_effect = [empty] * 4
+
+        result = self._run(agent)
+
+        assert result["turn_exit_reason"] == "empty_response_exhausted"
+        assert result["failed"] is True
+        assert result["completed"] is False
+
+    def test_repeated_errors_near_the_iteration_limit_fail_the_turn(self, agent):
+        self._setup_agent(agent)
+        agent.max_iterations = 2
+        agent.client.chat.completions.create.return_value = self._tool_call_response()
+
+        with patch.object(
+            agent, "_execute_tool_calls", side_effect=RuntimeError("tool runner crashed")
+        ):
+            result = self._run(agent)
+
+        assert result["turn_exit_reason"].startswith("error_near_max_iterations")
+        assert "tool runner crashed" in result["final_response"]
+        assert result["failed"] is True
+        assert result["completed"] is False
+
+    @pytest.mark.parametrize(
+        "summary_replies",
+        [
+            [Exception("API down")],
+            [_mock_response(content="", finish_reason="stop")] * 2,
+        ],
+        ids=["summary-call-raises", "summary-stays-empty"],
+    )
+    def test_iteration_limit_without_a_summary_fails_the_turn(self, agent, summary_replies):
+        self._setup_agent(agent)
+        agent.max_iterations = 1
+        agent.client.chat.completions.create.side_effect = [
+            self._tool_call_response(),
+            *summary_replies,
+        ]
+
+        result = self._run(agent)
+
+        assert result["turn_exit_reason"].startswith("max_iterations_reached")
+        assert result["failed"] is True
+
+    @pytest.mark.parametrize(
+        "empty_summaries_first", [0, 1], ids=["first-try", "after-retry"]
+    )
+    def test_iteration_limit_summary_is_still_the_answer(self, agent, empty_summaries_first):
+        self._setup_agent(agent)
+        agent.max_iterations = 1
+        agent.client.chat.completions.create.side_effect = [
+            self._tool_call_response(),
+            *[_mock_response(content="", finish_reason="stop")] * empty_summaries_first,
+            _mock_response(content="Searched once; nothing conclusive yet.", finish_reason="stop"),
+        ]
+
+        result = self._run(agent)
+
+        assert result["turn_exit_reason"].startswith("max_iterations_reached")
+        assert result["final_response"] == "Searched once; nothing conclusive yet."
+        assert result["failed"] is False
 
 
 class TestHookPayloadSanitizesSimpleNamespace:
