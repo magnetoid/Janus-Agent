@@ -117,8 +117,8 @@ When `workdir` is set:
 - The path must be an absolute directory that exists — relative paths and missing directories are rejected at create / update time
 - Pass `--workdir ""` (or `workdir=""` via the tool) on edit to clear it and restore the old behaviour
 
-:::note Serialization
-Jobs with a `workdir` run sequentially on the scheduler tick, not in the parallel pool. This is deliberate: the cron worker applies the job workdir through process-global terminal state, so two workdir jobs running at the same time would corrupt each other's cwd. Workdir-less jobs still run in parallel as before.
+:::note Separate process
+A job with a `workdir` runs in a process of its own, like a job pinned to another profile. The job's workdir is applied through process-wide terminal state, so it never reaches the scheduler's process (the gateway or desktop app, where other jobs and your chats run). Workdir jobs run one at a time on the scheduler tick, not in the parallel pool. Workdir-less jobs still run in parallel as before.
 :::
 
 ## Running cron jobs in a specific profile
@@ -147,7 +147,7 @@ Use `--profile default` to explicitly pin to the root Janus profile. The named p
 If the pinned profile is later deleted, the scheduler logs a warning and falls back to running the job in its current profile rather than crashing — so a stale `profile` reference never wedges a job.
 
 :::note Separate process
-A job pinned to another profile runs in a separate Python process, the way kanban workers do. The scheduler still saves its output, delivers the result and records the run. Profile-pinned jobs run sequentially, together with `workdir`-pinned jobs: the job's process starts with a copy of the scheduler's environment, so it must not start while a `workdir` job has changed the working directory there. Unpinned jobs still run in the normal parallel pool. A job pinned to the profile the scheduler already runs in stays in-process.
+A job pinned to another profile runs in a separate Python process, the way kanban workers do. The scheduler still saves its output, delivers the result and records the run. Profile-pinned jobs run one at a time, together with `workdir` jobs. Unpinned jobs still run in the normal parallel pool. A job pinned to the profile the scheduler already runs in stays in-process, unless it has a `workdir`.
 :::
 
 ## Editing jobs

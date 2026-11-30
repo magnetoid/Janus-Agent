@@ -1,7 +1,8 @@
 """Tests for per-job profile support in cron jobs.
 
 Covers data-layer validation/storage, cronjob tool plumbing, scheduler runtime
-JANUS_HOME scoping, and tick() serialization for profile jobs.
+JANUS_HOME scoping, tick() serialization for profile jobs, and the job process
+that profile and workdir jobs run in.
 """
 
 from __future__ import annotations
@@ -382,70 +383,6 @@ class TestTickProfilePartition:
             assert seq_thread.startswith("cron-seq"), seq_thread
         par_thread = next(t for job_id, t in calls if job_id == "c")
         assert par_thread.startswith("cron-parallel"), par_thread
-
-    def test_job_process_never_inherits_a_workdir_jobs_cwd(
-        self, isolated_cron_profile_home, monkeypatch, tmp_path
-    ):
-        """A job process starts with a copy of this process's os.environ, so it
-        must not start while a workdir job has TERMINAL_CWD pointed at its own
-        project. Both kinds share the single-thread pool for that reason."""
-        import threading
-        import time
-        import cron.scheduler as sched
-
-        root, _profile_home = isolated_cron_profile_home
-        other_project = root / "other-project"
-        other_project.mkdir()
-        monkeypatch.setenv("TERMINAL_CWD", str(root))
-
-        workdir_job = {"id": "w", "name": "W", "workdir": str(other_project)}
-        profile_job = {"id": "p", "name": "P", "profile": "support"}
-        monkeypatch.setattr(sched, "get_due_jobs", lambda: [workdir_job, profile_job])
-        monkeypatch.setattr(sched, "advance_next_run", lambda *_a, **_kw: None)
-        monkeypatch.setattr(sched, "save_job_output", lambda _jid, _o: None)
-        monkeypatch.setattr(sched, "mark_job_run", lambda *_a, **_kw: None)
-        monkeypatch.setattr(sched, "_deliver_result", lambda *_a, **_kw: None)
-        monkeypatch.setattr(
-            "agent.outbound_webhooks.emit_cron_complete", lambda **_kw: None
-        )
-
-        observed = _use_fake_child(
-            monkeypatch,
-            tmp_path,
-            "import cron.scheduler as sched\n"
-            "def _impl(job):\n"
-            "    _record('run')\n"
-            "    return True, 'doc', 'ok', None\n"
-            "sched._run_job_impl = _impl\n",
-        )
-        real_profile_home = sched._job_profile_home
-        cwd_moved = threading.Event()
-
-        def profile_home_once_the_cwd_moved(job_id, profile):
-            # Makes the overlap deterministic if the two jobs ever run together.
-            if profile:
-                cwd_moved.wait(timeout=5)
-            return real_profile_home(job_id, profile)
-
-        monkeypatch.setattr(sched, "_job_profile_home", profile_home_once_the_cwd_moved)
-
-        def workdir_impl(job):
-            # What _run_job_impl does for a workdir job, holding it for a while.
-            prior = os.environ["TERMINAL_CWD"]
-            os.environ["TERMINAL_CWD"] = job["workdir"]
-            cwd_moved.set()
-            deadline = time.monotonic() + 3
-            while not observed.exists() and time.monotonic() < deadline:
-                time.sleep(0.05)
-            os.environ["TERMINAL_CWD"] = prior
-            return True, "doc", "ok", None
-
-        monkeypatch.setattr(sched, "_run_job_impl", workdir_impl)
-
-        sched.tick(verbose=False)
-
-        child = _read_observed(observed)
-        assert child["run"]["terminal_cwd"] == str(root)
 
 
 class TestProfileJobDoesNotLeakIntoConcurrentJobs:
@@ -883,3 +820,142 @@ class TestProfileJobRunsInItsOwnProcess:
         assert success is True
         assert here["janus_home_during_init"] == str(root)
         assert _read_observed(observed) == {}
+
+
+# ---------------------------------------------------------------------------
+# Workdir jobs run in their own process
+# ---------------------------------------------------------------------------
+
+# Holds the job's run, wherever it happens, until the test has looked around:
+# the job creates the file named by JANUS_TEST_JOB_RUNNING, then waits for the
+# one named by JANUS_TEST_JOB_RELEASE.
+_HOLD_THE_RUN = """
+def _hold_the_run():
+    import os, pathlib, time
+    pathlib.Path(os.environ["JANUS_TEST_JOB_RUNNING"]).touch()
+    release = pathlib.Path(os.environ["JANUS_TEST_JOB_RELEASE"])
+    deadline = time.monotonic() + 30
+    while not release.exists() and time.monotonic() < deadline:
+        time.sleep(0.05)
+"""
+
+_CHILD_AGENT_HOLDS_THE_RUN = _CHILD_AGENT_STUBS + _HOLD_THE_RUN + """
+_unheld_run = FakeAgent.run_conversation
+
+def _held_run(self, *a, **kw):
+    _hold_the_run()
+    return _unheld_run(self, *a, **kw)
+
+FakeAgent.run_conversation = _held_run
+"""
+
+
+class TestWorkdirJobRunsInItsOwnProcess:
+    """A workdir job's working directory stays inside a process of its own.
+
+    The job's agent works in its workdir through TERMINAL_CWD, and a no_agent
+    job's script through the process cwd. Both are process-wide, and the
+    scheduler runs inside the gateway and the desktop backend, next to other
+    cron jobs and live chats: pointed at the workdir here, their terminal and
+    file tools would work in the job's project for as long as it runs.
+    """
+
+    @staticmethod
+    def _hold_runs(monkeypatch, tmp_path) -> tuple[Path, Path]:
+        running = tmp_path / "job-running"
+        release = tmp_path / "job-release"
+        monkeypatch.setenv("JANUS_TEST_JOB_RUNNING", str(running))
+        monkeypatch.setenv("JANUS_TEST_JOB_RELEASE", str(release))
+        return running, release
+
+    @staticmethod
+    def _while_running(job: dict, running: Path, release: Path, look):
+        """Run *job*, call *look()* while it runs, and return both results."""
+        import threading
+        import time
+        import cron.scheduler as sched
+
+        results: list = []
+        runner = threading.Thread(target=lambda: results.append(sched.run_job(job)))
+        runner.start()
+        try:
+            deadline = time.monotonic() + 25
+            while not running.exists() and runner.is_alive() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            assert running.exists(), f"the job never started: {results}"
+            seen = look()
+        finally:
+            release.touch()
+            runner.join(timeout=30)
+        assert results, "the job did not finish"
+        return results[0], seen
+
+    def test_this_process_keeps_its_terminal_cwd_while_a_workdir_job_runs(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        import sys
+
+        root, _profile_home = isolated_cron_profile_home
+        workdir = root / "myproject"
+        workdir.mkdir()
+        monkeypatch.setenv("TERMINAL_CWD", str(root))
+        running, release = self._hold_runs(monkeypatch, tmp_path)
+        here: dict = {}
+        TestRunJobProfileContext._install_agent_stubs(monkeypatch, here)
+        in_process_agent = sys.modules["run_agent"].AIAgent
+        hold_ns: dict = {}
+        exec(_HOLD_THE_RUN, hold_ns)
+        unheld_run = in_process_agent.run_conversation
+
+        def held_run(self, *a, **kw):
+            hold_ns["_hold_the_run"]()
+            return unheld_run(self, *a, **kw)
+
+        monkeypatch.setattr(in_process_agent, "run_conversation", held_run)
+        observed = _use_fake_child(monkeypatch, tmp_path, _CHILD_AGENT_HOLDS_THE_RUN)
+
+        job = {"id": "wdjob", "name": "workdir-job", "workdir": str(workdir)}
+        (success, _output, response, error), seen = self._while_running(
+            job, running, release, lambda: os.environ.get("TERMINAL_CWD")
+        )
+
+        assert seen == str(root)
+        assert (success, response, error) == (True, "done", None)
+        # The job itself still works in its workdir, under the scheduler's home.
+        child = _read_observed(observed)
+        assert child["run"]["terminal_cwd"] == str(workdir)
+        assert child["run"]["scheduler_home"] == str(root)
+        assert os.environ["TERMINAL_CWD"] == str(root)
+
+    def test_this_process_keeps_its_cwd_while_a_no_agent_workdir_job_runs(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
+        root, _profile_home = isolated_cron_profile_home
+        workdir = root / "myproject"
+        workdir.mkdir()
+        scripts = root / "scripts"
+        scripts.mkdir()
+        (scripts / "where.py").write_text(
+            _HOLD_THE_RUN + "\n_hold_the_run()\nprint('done')\n",
+            encoding="utf-8",
+        )
+        running, release = self._hold_runs(monkeypatch, tmp_path)
+        monkeypatch.setattr("cron.scheduler._janus_home", None)
+        _use_fake_child(monkeypatch, tmp_path, "")  # the real job code, in its own process
+        cwd_before = os.getcwd()
+
+        job = {
+            "id": "najob",
+            "name": "no-agent-workdir-job",
+            "no_agent": True,
+            "script": "where.py",
+            "workdir": str(workdir),
+        }
+        (success, output, _response, error), seen = self._while_running(
+            job, running, release, os.getcwd
+        )
+
+        assert seen == cwd_before
+        assert success is True, error
+        assert output.strip().endswith("done"), output
+        assert os.getcwd() == cwd_before

@@ -198,10 +198,9 @@ class TestCronjobToolWorkdir:
 
 class TestTickWorkdirPartition:
     """
-    tick() must run workdir jobs sequentially (outside the ThreadPoolExecutor)
-    because run_job mutates os.environ["TERMINAL_CWD"], which is process-global.
-    We verify the partition without booting the real scheduler by patching the
-    pieces tick() calls.
+    tick() runs workdir jobs one at a time, on the single-thread sequential
+    pool (each in its own process, see run_job). We verify the partition
+    without booting the real scheduler by patching the pieces tick() calls.
     """
 
     def test_workdir_jobs_run_sequentially(self, tmp_path, monkeypatch):
@@ -258,8 +257,10 @@ class TestTickWorkdirPartition:
 
 class TestRunJobTerminalCwd:
     """
-    run_job sets TERMINAL_CWD + flips skip_context_files=False when workdir
-    is set, and restores the prior TERMINAL_CWD in finally — even on error.
+    The job code sets TERMINAL_CWD + flips skip_context_files=False when
+    workdir is set, and restores the prior TERMINAL_CWD in finally — even on
+    error. run_job runs a workdir job in its own process, so the workdir case
+    calls _run_job_impl, which is what that process runs.
     We stub AIAgent so no real API call happens.
     """
 
@@ -339,7 +340,7 @@ class TestRunJobTerminalCwd:
             "schedule_display": "manual",
         }
 
-        success, _output, response, error = sched.run_job(job)
+        success, _output, response, error = sched._run_job_impl(job)
         assert success is True, f"run_job failed: error={error!r} response={response!r}"
 
         # AIAgent was built with skip_context_files=False (feature ON).
