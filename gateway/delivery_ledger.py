@@ -18,6 +18,8 @@ Flow:
    rule ``BasePlatformAdapter._send_with_retry`` applies to in-process retries.
 3. ``replay_once()`` claims due rows (including ``sending`` rows a dead
    process left behind) and sends them through the connected adapters.
+   A send still in flight runs inside ``sending()``, which refreshes its
+   row so a slow send is never mistaken for one a dead process left.
    The gateway runs it from a watcher after start-up and on each tick;
    ``janus gateway obligations --replay`` runs it with a standalone sender.
 
@@ -31,9 +33,10 @@ adds durability).
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
-from typing import Any, Awaitable, Callable, Dict, List, Mapping, Optional
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +50,10 @@ MAX_AGE_S = 24 * 3600.0
 # A row still 'sending' with no update for this long belongs to a process
 # that died mid-send and is eligible for replay (at-least-once delivery).
 STALE_SENDING_S = 120.0
+# How often a send still in flight refreshes its row. Well inside
+# STALE_SENDING_S, so a slow live send (flood-control waits, a stalled
+# platform) never looks like one a dead process left behind.
+HEARTBEAT_S = STALE_SENDING_S / 4
 # How soon to look again when the row's platform has no connected adapter.
 NO_ADAPTER_RETRY_S = 30.0
 REPLAY_BATCH = 50
@@ -177,6 +184,32 @@ class DeliveryLedger:
         except Exception as exc:
             logger.debug("delivery ledger: settle failed: %s", exc)
 
+    @contextlib.asynccontextmanager
+    async def sending(self, oid: Optional[str]) -> AsyncGenerator[None, None]:
+        """Keep ``oid`` fresh while its send is in flight.
+
+        The replay treats a row still ``sending`` after
+        :data:`STALE_SENDING_S` as left behind by a dead process. Without
+        this, a send that runs that long would be posted a second time
+        while it is still going.
+        """
+        if not oid or not self.enabled:
+            yield
+            return
+        heartbeat = asyncio.create_task(self._heartbeat(oid))
+        try:
+            yield
+        finally:
+            heartbeat.cancel()
+
+    async def _heartbeat(self, oid: str) -> None:
+        while True:
+            await asyncio.sleep(HEARTBEAT_S)
+            try:
+                self._db.touch_obligation(oid, now=self._clock())
+            except Exception as exc:
+                logger.debug("delivery ledger: heartbeat failed: %s", exc)
+
     def _fail(self, oid: str, error: str, *, retryable: bool = False) -> bool:
         """Count a failed attempt and requeue it with backoff.
 
@@ -268,7 +301,8 @@ class DeliveryLedger:
                     continue
 
                 try:
-                    result = await sender(ob)
+                    async with self.sending(oid):
+                        result = await sender(ob)
                 except asyncio.CancelledError:
                     self._db.release_obligation(oid, retry_at=ts, now=ts)
                     raise

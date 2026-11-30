@@ -7,6 +7,7 @@ adapters are connected again. Recording must never break a live send, so the
 ledger swallows its own errors.
 """
 import asyncio
+import time
 
 import pytest
 
@@ -290,6 +291,72 @@ def test_replay_reclaims_a_send_left_in_flight_by_a_dead_process(ledger, db, clo
     counts = _run(ledger.replay_once({Platform.TELEGRAM: adapter}))
     assert counts["delivered"] == 1
     assert db.get_obligation(oid)["status"] == "delivered"
+
+
+async def _until(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+
+
+def test_a_replay_still_sending_past_the_stale_window_is_not_claimed_again(db, clock, monkeypatch):
+    monkeypatch.setattr(dl, "HEARTBEAT_S", 0.01)
+    gateway = DeliveryLedger(db, clock=clock)
+    # Another process on the same state.db, e.g. `janus gateway obligations --replay`.
+    standalone = DeliveryLedger(db, clock=clock)
+    oid = _pending(gateway, db, clock)
+    sends = []
+
+    async def scenario():
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def slow_send(ob):
+            sends.append("gateway")
+            started.set()
+            await release.wait()
+            return SendResult(success=True, message_id="m1")
+
+        async def other_send(ob):
+            sends.append("standalone")
+            return SendResult(success=True, message_id="m2")
+
+        replay = asyncio.create_task(gateway.replay_once(send=slow_send))
+        await asyncio.wait_for(started.wait(), 5)
+        clock.t += dl.STALE_SENDING_S + 30
+        await _until(lambda: db.get_obligation(oid)["updated_at"] == clock.t)
+        counts = await standalone.replay_once(send=other_send)
+        release.set()
+        await asyncio.wait_for(replay, 5)
+        return counts
+
+    counts = _run(scenario())
+    assert counts == {"delivered": 0, "failed": 0, "skipped": 0, "abandoned": 0}
+    assert sends == ["gateway"]
+    assert db.get_obligation(oid)["status"] == "delivered"
+
+
+def test_a_finished_send_no_longer_refreshes_its_row(ledger, db, clock, monkeypatch):
+    # A row nobody settled must still go back to the replay once its send is over.
+    monkeypatch.setattr(dl, "HEARTBEAT_S", 0.01)
+    oid = _record(ledger)
+
+    async def scenario():
+        async with ledger.sending(oid):
+            await asyncio.sleep(0)
+        clock.t += dl.STALE_SENDING_S + 30
+        await asyncio.sleep(0.1)
+
+    _run(scenario())
+    assert db.get_obligation(oid)["updated_at"] == T0
+    assert _run(ledger.replay_once({Platform.TELEGRAM: RecordingAdapter()}))["delivered"] == 1
+
+
+def test_refreshing_a_settled_row_changes_nothing(ledger, db, clock):
+    oid = _record(ledger)
+    ledger.settle(oid, SendResult(success=True, message_id="m1"))
+    before = db.get_obligation(oid)
+    db.touch_obligation(oid, now=clock.t + 500)
+    assert db.get_obligation(oid) == before
 
 
 def test_pending_summary_lists_what_is_owed(ledger, db, clock):

@@ -6,6 +6,7 @@ and implement the required methods.
 """
 
 import asyncio
+import contextlib
 import inspect
 import ipaddress
 import logging
@@ -4268,13 +4269,19 @@ class BasePlatformAdapter(ABC):
                             metadata=_thread_metadata,
                             session_id=session_key,
                         )
+                    _in_flight = (
+                        _ledger.sending(_obligation_id)
+                        if _ledger is not None
+                        else contextlib.nullcontext()
+                    )
                     try:
-                        result = await self._send_with_retry(
-                            chat_id=event.source.chat_id,
-                            content=text_content,
-                            reply_to=_reply_anchor,
-                            metadata=_thread_metadata,
-                        )
+                        async with _in_flight:
+                            result = await self._send_with_retry(
+                                chat_id=event.source.chat_id,
+                                content=text_content,
+                                reply_to=_reply_anchor,
+                                metadata=_thread_metadata,
+                            )
                     except BaseException as _send_exc:
                         if _ledger is not None:
                             _ledger.settle(_obligation_id, error=_send_exc)
