@@ -11,6 +11,7 @@ runs at a time if multiple processes overlap.
 import asyncio
 import atexit
 import concurrent.futures
+import contextlib
 import contextvars
 import json
 import logging
@@ -839,6 +840,58 @@ def _ledger_settle(oid, error: Optional[str] = None) -> None:
         logger.debug("cron: delivery ledger settle failed: %s", e)
 
 
+def _ledger_in_flight(oid):
+    """Keep the obligation fresh while this thread delivers it, so the
+    gateway's replay never takes a slow delivery for an abandoned one."""
+    if not oid:
+        return contextlib.nullcontext()
+    try:
+        ledger = _delivery_ledger()
+        if ledger is not None:
+            return ledger.sending_blocking(oid)
+    except Exception as e:
+        logger.debug("cron: delivery ledger heartbeat unavailable: %s", e)
+    return contextlib.nullcontext()
+
+
+# How long cron waits for the gateway's live adapter to deliver a result.
+_LIVE_SEND_TIMEOUT_S = 60.0
+
+
+class _LiveSendGate:
+    """Settles, without a race, whether a live send cron gave up on had begun.
+
+    The gateway loop calls begin() as the send starts; cron calls abandon()
+    when its wait runs out, and whichever comes first wins. A send that had
+    begun may already be on the platform, so it is not resent. One that had
+    not begun never will, so the standalone fallback cannot post it twice.
+    """
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._state: Optional[str] = None
+
+    def begin(self) -> bool:
+        """True if the send may start: cron has not given up on it."""
+        with self._lock:
+            if self._state is None:
+                self._state = "started"
+            return self._state == "started"
+
+    def abandon(self) -> bool:
+        """Give up on the send. True if it had already started."""
+        with self._lock:
+            if self._state is None:
+                self._state = "abandoned"
+            return self._state == "started"
+
+
+async def _gated_live_send(gate: _LiveSendGate, adapter, chat_id, content, metadata):
+    if not gate.begin():
+        return None
+    return await adapter.send(chat_id, content, metadata=metadata)
+
+
 def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Optional[str]:
     """
     Deliver job output to the configured target(s) (origin chat, specific platform, etc.).
@@ -846,7 +899,9 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
     When ``adapters`` and ``loop`` are provided (gateway is running), tries to
     use the live adapter first — this supports E2EE rooms (e.g. Matrix) where
     the standalone HTTP path cannot encrypt.  Falls back to standalone send if
-    the adapter path fails or is unavailable.
+    the adapter path fails or is unavailable, but not when the live send may
+    already have been delivered (it timed out after it started): that is
+    reported as an error instead of being sent twice.
 
     Returns None on success, or an error string on failure.
     """
@@ -940,103 +995,124 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
             job, platform_name, chat_id, thread_id, cleaned_delivery_content.strip(),
         )
 
-        # Prefer the live adapter when the gateway is running — this supports E2EE
-        # rooms (e.g. Matrix) where the standalone HTTP path cannot encrypt.
-        runtime_adapter = (adapters or {}).get(platform)
-        delivered = False
-        if runtime_adapter is not None and loop is not None and getattr(loop, "is_running", lambda: False)():
-            send_metadata = {"thread_id": thread_id} if thread_id else None
-            try:
-                # Send cleaned text (MEDIA tags stripped) — not the raw content
-                text_to_send = cleaned_delivery_content.strip()
-                adapter_ok = True
-                if text_to_send:
-                    from agent.async_utils import safe_schedule_threadsafe
-                    future = safe_schedule_threadsafe(
-                        runtime_adapter.send(chat_id, text_to_send, metadata=send_metadata),
-                        loop,
+        with _ledger_in_flight(_obligation_id):
+            # Prefer the live adapter when the gateway is running — this supports E2EE
+            # rooms (e.g. Matrix) where the standalone HTTP path cannot encrypt.
+            runtime_adapter = (adapters or {}).get(platform)
+            delivered = False
+            if runtime_adapter is not None and loop is not None and getattr(loop, "is_running", lambda: False)():
+                send_metadata = {"thread_id": thread_id} if thread_id else None
+                try:
+                    # Send cleaned text (MEDIA tags stripped) — not the raw content
+                    text_to_send = cleaned_delivery_content.strip()
+                    adapter_ok = True
+                    if text_to_send:
+                        from agent.async_utils import safe_schedule_threadsafe
+                        from gateway.delivery_ledger import outcome_unknown
+                        gate = _LiveSendGate()
+                        future = safe_schedule_threadsafe(
+                            _gated_live_send(gate, runtime_adapter, chat_id, text_to_send, send_metadata),
+                            loop,
+                        )
+                        if future is None:
+                            adapter_ok = False
+                        else:
+                            try:
+                                send_result = future.result(timeout=_LIVE_SEND_TIMEOUT_S)
+                            except TimeoutError:
+                                future.cancel()
+                                if not gate.abandon():
+                                    raise  # it never started: the standalone path is safe
+                                from types import SimpleNamespace
+                                send_result = SimpleNamespace(
+                                    success=False, retryable=False,
+                                    error=f"timed out after {_LIVE_SEND_TIMEOUT_S:g}s",
+                                )
+                            if send_result and not getattr(send_result, "success", True):
+                                err = getattr(send_result, "error", "unknown")
+                                if outcome_unknown(str(err), retryable=bool(getattr(send_result, "retryable", False))):
+                                    # The platform may already have posted it, so the
+                                    # standalone path would deliver it twice. Same rule
+                                    # the delivery ledger applies to its replays.
+                                    msg = (
+                                        f"live delivery to {platform_name}:{chat_id} may have been "
+                                        f"delivered; not resent ({err})"
+                                    )
+                                    logger.warning("Job '%s': %s", job["id"], msg)
+                                    delivery_errors.append(msg)
+                                    _ledger_settle(_obligation_id, error=msg)
+                                    continue
+                                logger.warning(
+                                    "Job '%s': live adapter send to %s:%s failed (%s), falling back to standalone",
+                                    job["id"], platform_name, chat_id, err,
+                                )
+                                adapter_ok = False  # fall through to standalone path
+                            elif (
+                                send_result
+                                and thread_id
+                                and getattr(send_result, "raw_response", None)
+                                and send_result.raw_response.get("thread_fallback")
+                            ):
+                                requested_thread_id = send_result.raw_response.get("requested_thread_id") or thread_id
+                                msg = (
+                                    f"configured thread_id {requested_thread_id} for "
+                                    f"{platform_name}:{chat_id} was not found; delivered without thread_id"
+                                )
+                                logger.warning("Job '%s': %s", job["id"], msg)
+                                delivery_errors.append(msg)
+
+                    # Send extracted media files as native attachments via the live adapter
+                    if adapter_ok and media_files:
+                        _send_media_via_adapter(
+                            runtime_adapter,
+                            chat_id,
+                            media_files,
+                            send_metadata,
+                            loop,
+                            job,
+                            platform=platform,
+                        )
+
+                    if adapter_ok:
+                        logger.info("Job '%s': delivered to %s:%s via live adapter", job["id"], platform_name, chat_id)
+                        delivered = True
+                except Exception as e:
+                    logger.warning(
+                        "Job '%s': live adapter delivery to %s:%s failed (%s), falling back to standalone",
+                        job["id"], platform_name, chat_id, e,
                     )
-                    if future is None:
-                        adapter_ok = False
-                    else:
-                        try:
-                            send_result = future.result(timeout=60)
-                        except TimeoutError:
-                            future.cancel()
-                            raise
-                        if send_result and not getattr(send_result, "success", True):
-                            err = getattr(send_result, "error", "unknown")
-                            logger.warning(
-                                "Job '%s': live adapter send to %s:%s failed (%s), falling back to standalone",
-                                job["id"], platform_name, chat_id, err,
-                            )
-                            adapter_ok = False  # fall through to standalone path
-                        elif (
-                            send_result
-                            and thread_id
-                            and getattr(send_result, "raw_response", None)
-                            and send_result.raw_response.get("thread_fallback")
-                        ):
-                            requested_thread_id = send_result.raw_response.get("requested_thread_id") or thread_id
-                            msg = (
-                                f"configured thread_id {requested_thread_id} for "
-                                f"{platform_name}:{chat_id} was not found; delivered without thread_id"
-                            )
-                            logger.warning("Job '%s': %s", job["id"], msg)
-                            delivery_errors.append(msg)
 
-                # Send extracted media files as native attachments via the live adapter
-                if adapter_ok and media_files:
-                    _send_media_via_adapter(
-                        runtime_adapter,
-                        chat_id,
-                        media_files,
-                        send_metadata,
-                        loop,
-                        job,
-                        platform=platform,
-                    )
+            if not delivered:
+                # Standalone path: run the async send in a fresh event loop (safe from any thread)
+                coro = _send_to_platform(platform, pconfig, chat_id, cleaned_delivery_content, thread_id=thread_id, media_files=media_files)
+                try:
+                    result = asyncio.run(coro)
+                except RuntimeError:
+                    # asyncio.run() checks for a running loop before awaiting the coroutine;
+                    # when it raises, the original coro was never started — close it to
+                    # prevent "coroutine was never awaited" RuntimeWarning, then retry in a
+                    # fresh thread that has no running loop.
+                    coro.close()
+                    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+                        future = pool.submit(asyncio.run, _send_to_platform(platform, pconfig, chat_id, cleaned_delivery_content, thread_id=thread_id, media_files=media_files))
+                        result = future.result(timeout=30)
+                except Exception as e:
+                    msg = f"delivery to {platform_name}:{chat_id} failed: {e}"
+                    logger.error("Job '%s': %s", job["id"], msg)
+                    delivery_errors.append(msg)
+                    _ledger_settle(_obligation_id, error=msg)
+                    continue
 
-                if adapter_ok:
-                    logger.info("Job '%s': delivered to %s:%s via live adapter", job["id"], platform_name, chat_id)
-                    delivered = True
-            except Exception as e:
-                logger.warning(
-                    "Job '%s': live adapter delivery to %s:%s failed (%s), falling back to standalone",
-                    job["id"], platform_name, chat_id, e,
-                )
+                if result and result.get("error"):
+                    msg = f"delivery error: {result['error']}"
+                    logger.error("Job '%s': %s", job["id"], msg)
+                    delivery_errors.append(msg)
+                    _ledger_settle(_obligation_id, error=msg)
+                    continue
 
-        if not delivered:
-            # Standalone path: run the async send in a fresh event loop (safe from any thread)
-            coro = _send_to_platform(platform, pconfig, chat_id, cleaned_delivery_content, thread_id=thread_id, media_files=media_files)
-            try:
-                result = asyncio.run(coro)
-            except RuntimeError:
-                # asyncio.run() checks for a running loop before awaiting the coroutine;
-                # when it raises, the original coro was never started — close it to
-                # prevent "coroutine was never awaited" RuntimeWarning, then retry in a
-                # fresh thread that has no running loop.
-                coro.close()
-                with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
-                    future = pool.submit(asyncio.run, _send_to_platform(platform, pconfig, chat_id, cleaned_delivery_content, thread_id=thread_id, media_files=media_files))
-                    result = future.result(timeout=30)
-            except Exception as e:
-                msg = f"delivery to {platform_name}:{chat_id} failed: {e}"
-                logger.error("Job '%s': %s", job["id"], msg)
-                delivery_errors.append(msg)
-                _ledger_settle(_obligation_id, error=msg)
-                continue
+                logger.info("Job '%s': delivered to %s:%s", job["id"], platform_name, chat_id)
 
-            if result and result.get("error"):
-                msg = f"delivery error: {result['error']}"
-                logger.error("Job '%s': %s", job["id"], msg)
-                delivery_errors.append(msg)
-                _ledger_settle(_obligation_id, error=msg)
-                continue
-
-            logger.info("Job '%s': delivered to %s:%s", job["id"], platform_name, chat_id)
-
-        _ledger_settle(_obligation_id)
+            _ledger_settle(_obligation_id)
 
     if delivery_errors:
         return "; ".join(delivery_errors)

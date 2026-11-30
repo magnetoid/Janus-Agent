@@ -6,6 +6,7 @@ Three call sites owe a reply to a platform: the adapter's final-reply send
 drains what the first two could not deliver.
 """
 import asyncio
+import threading
 import time
 from types import SimpleNamespace
 
@@ -263,6 +264,128 @@ def test_cron_delivery_to_unconfigured_platform_records_nothing(db, ledger, monk
     job = {"id": "job-3", "name": "digest", "deliver": "discord:1"}
     assert scheduler._deliver_result(job, "report body")      # error string
     assert db.list_obligations() == []
+
+
+@pytest.fixture()
+def gateway_loop():
+    """A running event loop on its own thread, like the gateway's while cron
+    delivers from the scheduler thread."""
+    loop = asyncio.new_event_loop()
+    thread = threading.Thread(target=loop.run_forever, daemon=True)
+    thread.start()
+    yield loop
+    loop.call_soon_threadsafe(loop.stop)
+    thread.join(5)
+    loop.close()
+
+
+class LiveAdapter:
+    def __init__(self, reply=None):
+        self.sent = []
+        self._reply = reply
+
+    async def send(self, chat_id, content, reply_to=None, metadata=None):
+        self.sent.append(content)
+        if self._reply is None:
+            await asyncio.sleep(3600)   # reached the platform, never heard back
+        return self._reply
+
+
+def test_cron_live_send_still_waiting_at_the_timeout_is_not_sent_again(
+    db, ledger, monkeypatch, gateway_loop,
+):
+    scheduler, standalone = _cron_env(monkeypatch, ledger, send_results=[{}])
+    monkeypatch.setattr(scheduler, "_LIVE_SEND_TIMEOUT_S", 0.2)
+    live = LiveAdapter()
+    job = {"id": "job-4", "name": "digest", "deliver": "telegram:42"}
+
+    err = scheduler._deliver_result(
+        job, "report body", adapters={Platform.TELEGRAM: live}, loop=gateway_loop,
+    )
+
+    assert len(live.sent) == 1
+    assert standalone == []
+    assert err and "may have been delivered" in err
+    assert db.list_obligations()[0]["status"] == "abandoned"
+
+
+def test_cron_live_send_reporting_a_timeout_is_not_sent_again(db, ledger, monkeypatch, gateway_loop):
+    scheduler, standalone = _cron_env(monkeypatch, ledger, send_results=[{}])
+    live = LiveAdapter(reply=SendResult(success=False, error="Timed out", retryable=False))
+    job = {"id": "job-5", "name": "digest", "deliver": "telegram:42"}
+
+    err = scheduler._deliver_result(
+        job, "report body", adapters={Platform.TELEGRAM: live}, loop=gateway_loop,
+    )
+
+    assert len(live.sent) == 1
+    assert standalone == []
+    assert err and "may have been delivered" in err
+    assert db.list_obligations()[0]["status"] == "abandoned"
+
+
+def test_cron_live_send_that_never_started_falls_back_and_never_starts_late(
+    db, ledger, monkeypatch, gateway_loop,
+):
+    scheduler, standalone = _cron_env(monkeypatch, ledger, send_results=[{}])
+    monkeypatch.setattr(scheduler, "_LIVE_SEND_TIMEOUT_S", 0.2)
+    live = LiveAdapter(reply=SendResult(success=True, message_id="late"))
+    job = {"id": "job-6", "name": "digest", "deliver": "telegram:42"}
+    gateway_loop.call_soon_threadsafe(time.sleep, 0.6)   # the loop is too busy to start it
+
+    err = scheduler._deliver_result(
+        job, "report body", adapters={Platform.TELEGRAM: live}, loop=gateway_loop,
+    )
+    time.sleep(0.8)   # the loop is free again: the abandoned send must not run now
+
+    assert err is None
+    assert len(standalone) == 1
+    assert live.sent == []
+    assert db.list_obligations()[0]["status"] == "delivered"
+
+
+def _wait_until(predicate, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    while not predicate() and time.monotonic() < deadline:
+        time.sleep(0.005)
+
+
+def test_a_cron_delivery_still_sending_past_the_stale_window_is_not_replayed(db, monkeypatch):
+    monkeypatch.setattr(dl, "HEARTBEAT_S", 0.01)
+    clock = Clock()
+    ledger = DeliveryLedger(db, clock=clock)
+    scheduler, _ = _cron_env(monkeypatch, ledger, send_results=[])
+    started, release = threading.Event(), threading.Event()
+    standalone, replayed, outcome = [], [], {}
+
+    async def slow_send(platform, pconfig, chat_id, message, thread_id=None, media_files=None, **kw):
+        standalone.append(message)
+        started.set()
+        await asyncio.get_running_loop().run_in_executor(None, release.wait, 5)
+        return {}
+
+    async def replay_send(ob):
+        replayed.append(ob)
+        return SendResult(success=True, message_id="dup")
+
+    monkeypatch.setattr("tools.send_message_tool._send_to_platform", slow_send)
+    job = {"id": "job-7", "name": "digest", "deliver": "telegram:42"}
+    worker = threading.Thread(
+        target=lambda: outcome.update(err=scheduler._deliver_result(job, "report body")),
+    )
+    worker.start()
+    assert started.wait(5)
+    clock.t += dl.STALE_SENDING_S + 30
+    _wait_until(lambda: db.list_obligations()[0]["updated_at"] == clock.t)
+    counts = asyncio.run(ledger.replay_once(send=replay_send))
+    release.set()
+    worker.join(5)
+
+    assert counts == {"delivered": 0, "failed": 0, "skipped": 0, "abandoned": 0}
+    assert replayed == []
+    assert len(standalone) == 1
+    assert outcome == {"err": None}
+    assert db.list_obligations()[0]["status"] == "delivered"
 
 
 # ---------------------------------------------------------------------------

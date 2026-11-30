@@ -1,5 +1,6 @@
 """Tests for cron/scheduler.py — origin resolution, delivery routing, and error logging."""
 
+import asyncio
 import json
 import logging
 import os
@@ -627,7 +628,7 @@ class TestDeliverResultWrapping:
         def fake_run_coro(coro, _loop):
             future = Future()
             future.set_result(MagicMock(success=True))
-            coro.close()
+            asyncio.run(coro)  # drive the send as the gateway loop would
             return future
 
         job = {
@@ -765,7 +766,7 @@ class TestDeliverResultWrapping:
         def fake_run_coro(coro, _loop):
             future = Future()
             future.set_result(MagicMock(success=True))
-            coro.close()
+            asyncio.run(coro)  # drive the send as the gateway loop would
             return future
 
         job = {
@@ -2576,7 +2577,7 @@ class TestDeliverResultTimeoutCancelsFuture:
         completed_future.set_result(send_result)
 
         def fake_run_coro(coro, _loop):
-            coro.close()
+            asyncio.run(coro)  # drive the send as the gateway loop would
             return completed_future
 
         with patch("gateway.config.load_gateway_config", return_value=mock_cfg), \
