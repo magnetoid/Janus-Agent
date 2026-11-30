@@ -426,6 +426,21 @@ def set_completion_sink(sink: Optional[Callable[[Dict[str, Any]], None]], db: An
     return mgr
 
 
+def wait_until_settled(poll_interval: float = 0.5) -> None:
+    """Block until every background delegation started in this process ends.
+
+    For a process that exists to run one job (cron's job process): the
+    children run on daemon threads, which die with the process, while in a
+    long-lived process they outlive the turn that started them.
+    """
+    with _manager_lock:
+        mgr = _manager
+    if mgr is None:
+        return
+    while mgr.running_count():
+        time.sleep(poll_interval)
+
+
 def reset_for_tests() -> None:
     global _manager
     with _manager_lock:

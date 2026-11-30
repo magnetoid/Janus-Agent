@@ -169,11 +169,11 @@ _parallel_pool_max_workers: Optional[int] = None
 _running_job_ids: set = set()
 _running_lock = threading.Lock()
 
-# Sequential cron jobs — workdir jobs, which set TERMINAL_CWD in os.environ, and
-# profile jobs, whose process starts with a copy of it — must run one at a
-# time, but must NOT block the ticker thread.  A persistent single-thread
-# executor preserves ordering across ticks while keeping dispatch
-# fire-and-forget, the same as the parallel pool.
+# Sequential cron jobs — jobs with a workdir or a profile, each of which runs
+# in a process of its own (see run_job) — run one at a time, but must NOT
+# block the ticker thread.  A persistent single-thread executor preserves
+# ordering across ticks while keeping dispatch fire-and-forget, the same as
+# the parallel pool.
 _sequential_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
 
@@ -194,10 +194,9 @@ def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadP
 def _get_sequential_pool() -> concurrent.futures.ThreadPoolExecutor:
     """Return (or create) the persistent single-thread sequential pool.
 
-    A single worker guarantees workdir and profile jobs never overlap, even
+    A single worker keeps workdir and profile jobs from overlapping, even
     across ticks: a job queued by a newer tick waits for the previous tick's
-    sequential jobs to finish rather than corrupting or copying their
-    TERMINAL_CWD.
+    sequential jobs to finish.
     """
     global _sequential_pool
     if _sequential_pool is None:
@@ -226,7 +225,7 @@ atexit.register(_shutdown_parallel_pool)
 # Backward-compatible module override used by tests and emergency monkeypatches.
 # The scheduler never assigns it per job: it is process-wide, so a per-job value
 # here would reach every job running at the same time. A job pinned to another
-# profile runs in its own process instead (see _run_job_in_profile_process).
+# profile runs in its own process instead (see _run_job_in_own_process).
 _janus_home: Path | None = None
 
 
@@ -296,50 +295,77 @@ def _profile_job_argv() -> list[str]:
 # How much of a failed job process's output goes into the job's error.
 _PROFILE_JOB_OUTPUT_TAIL = 2000
 
+# How often the scheduler checks whether a job process has written its result.
+_JOB_RESULT_POLL_S = 0.1
 
-def _run_job_in_profile_process(
-    job: dict, profile_home: Path
+
+def _run_job_in_own_process(
+    job: dict, janus_home: Path
 ) -> tuple[bool, str, str, Optional[str]]:
-    """Run one job in a child process whose JANUS_HOME is the profile's home.
+    """Run one job in a child process whose JANUS_HOME is *janus_home*.
 
-    The profile's .env goes into os.environ wherever the job runs, and
-    os.environ is shared by the whole process. In the gateway or the desktop
-    backend that process also runs other cron jobs and live chats, so the
-    job gets a process of its own (as kanban workers do). Saving the output,
+    For a job pinned to another profile that is the profile's home; for a
+    workdir job, this scheduler's own (see run_job). Saving the output,
     delivery and marking the run stay here, in the scheduler, and the child
     keeps using this scheduler's cron storage: the job's previous runs,
     context_from sources and jobs.json are the scheduler's, not the profile's.
+
+    The job's result is taken as soon as the child writes it. The child may
+    stay up after that, until the job's background delegations finish (see
+    cron/profile_job.py), so its exit is waited for on a thread of its own.
     """
     from cron.jobs import cron_storage_home
 
     env = dict(os.environ)
-    env["JANUS_HOME"] = str(profile_home)
+    env["JANUS_HOME"] = str(janus_home)
     popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
-    with tempfile.TemporaryDirectory(prefix="janus-cron-") as tmp:
-        result_path = Path(tmp) / "result.json"
-        proc = subprocess.run(
-            [*_profile_job_argv(), str(result_path)],
-            input=json.dumps(
-                {"job": job, "cron_home": str(cron_storage_home())}, default=str
-            ),
-            env=env,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            **popen_kwargs,
-        )
+    tmp = Path(tempfile.mkdtemp(prefix="janus-cron-"))
+    result_path = tmp / "result.json"
+    output_path = tmp / "output.log"
+    proc: Optional[subprocess.Popen] = None
+    try:
+        # The output goes to a file: a pipe nobody reads once the result is
+        # in would block a child that keeps running and logging.
+        with open(output_path, "w", encoding="utf-8") as output_file:
+            proc = subprocess.Popen(
+                [*_profile_job_argv(), str(result_path)],
+                stdin=subprocess.PIPE,
+                stdout=output_file,
+                stderr=subprocess.STDOUT,
+                env=env,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                **popen_kwargs,
+            )
+        payload = json.dumps({"job": job, "cron_home": str(cron_storage_home())}, default=str)
+        try:
+            if proc.stdin is not None:
+                with proc.stdin as stdin:
+                    stdin.write(payload)
+        except OSError:
+            pass  # the child already exited; reported below, from its output
+        while not result_path.exists():
+            try:
+                proc.wait(timeout=_JOB_RESULT_POLL_S)
+            except subprocess.TimeoutExpired:
+                continue
+            break
         try:
             result = json.loads(result_path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             result = None
+        output_tail = output_path.read_text(
+            encoding="utf-8", errors="replace"
+        ).strip()[-_PROFILE_JOB_OUTPUT_TAIL:]
+    finally:
+        _collect_job_process(job["id"], proc, tmp)
 
-    output_tail = (proc.stdout or "").strip()[-_PROFILE_JOB_OUTPUT_TAIL:]
     if not isinstance(result, dict):
         detail = f":\n{output_tail}" if output_tail else ""
         raise RuntimeError(
-            f"job process exited with code {proc.returncode} without a result{detail}"
+            f"job process exited with code {proc.returncode if proc else None} "
+            f"without a result{detail}"
         )
     if output_tail:
         logger.debug("Job '%s': job process output:\n%s", job["id"], output_tail)
@@ -351,6 +377,26 @@ def _run_job_in_profile_process(
         str(result.get("final_response") or ""),
         result.get("error"),
     )
+
+
+def _collect_job_process(job_id: str, proc: Optional[subprocess.Popen], tmp: Path) -> None:
+    """Wait for a job process to exit, then remove its temporary directory.
+
+    A process still running (it is finishing the job's background
+    delegations) is waited for on a daemon thread, so the scheduler never
+    blocks on it.
+    """
+    def _wait_and_clean() -> None:
+        if proc is not None:
+            proc.wait()
+        shutil.rmtree(tmp, ignore_errors=True)
+
+    if proc is None or proc.poll() is not None:
+        _wait_and_clean()
+        return
+    threading.Thread(
+        target=_wait_and_clean, name=f"cron-job-{job_id}-exit", daemon=True
+    ).start()
 
 
 def _resolve_origin(job: dict) -> Optional[dict]:
@@ -1544,11 +1590,21 @@ def _scan_assembled_cron_prompt(assembled: str, job: dict, *, has_skills: bool =
 
 
 def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
-    """Execute a single cron job; one pinned to another profile runs in its own process."""
+    """Execute a single cron job.
+
+    A job pinned to another profile, or one with a workdir, runs in a process
+    of its own. Either job changes state that is shared by the whole process:
+    a profile job loads the profile's .env into os.environ, and a workdir job
+    points TERMINAL_CWD at its workdir. In the gateway or the desktop backend
+    this process also runs other cron jobs and live chats, whose terminal and
+    file tools would otherwise use that state for as long as the job runs.
+    """
     profile_home = _job_profile_home(job["id"], job.get("profile"))
-    if profile_home is None:
-        return _run_job_impl(job)
-    return _run_job_in_profile_process(job, profile_home)
+    if profile_home is not None:
+        return _run_job_in_own_process(job, profile_home)
+    if (job.get("workdir") or "").strip():
+        return _run_job_in_own_process(job, _get_janus_home())
+    return _run_job_impl(job)
 
 
 def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
@@ -1790,11 +1846,11 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     #     .cursorrules from the job's project dir, AND
     #   - the terminal, file, and code-exec tools run commands from there.
     #
-    # tick() runs workdir jobs one at a time outside the parallel pool, so
-    # mutating os.environ["TERMINAL_CWD"] here is safe between those jobs (a
-    # profile job with a workdir does this in its own process). For workdir-less
-    # jobs we leave TERMINAL_CWD untouched — preserves the original behaviour
-    # (skip_context_files=True, tools use whatever cwd the scheduler has).
+    # run_job runs a workdir job in a process of its own, so this change to
+    # os.environ["TERMINAL_CWD"] never reaches other cron jobs or live chats.
+    # For workdir-less jobs we leave TERMINAL_CWD untouched — preserves the
+    # original behaviour (skip_context_files=True, tools use whatever cwd the
+    # scheduler has).
     _job_workdir = (job.get("workdir") or "").strip() or None
     if _job_workdir and not Path(_job_workdir).is_dir():
         # Directory was removed between create-time validation and now.  Log
@@ -2169,8 +2225,8 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
 
     finally:
         # Restore TERMINAL_CWD to whatever it was before this job ran.  We
-        # only ever mutate it when the job has a workdir; see the setup block
-        # at the top of run_job for the serialization guarantee.
+        # only ever mutate it when the job has a workdir, and that job runs
+        # in its own process (see run_job).
         if _job_workdir:
             if _prior_terminal_cwd == "_UNSET_":
                 os.environ.pop("TERMINAL_CWD", None)
@@ -2384,13 +2440,9 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                     logger.debug("cron outbound webhook emit failed", exc_info=True)
                 return False
 
-        # Partition due jobs. A job with a per-job workdir sets
-        # os.environ["TERMINAL_CWD"] inside run_job. A job pinned to another
-        # profile runs in its own process, which starts with a copy of
-        # os.environ, so it must not start while a workdir job has moved
-        # TERMINAL_CWD. Both kinds run one at a time on the sequential pool.
-        # That does not shield the parallel jobs, which share os.environ with
-        # workdir jobs. Jobs with neither field stay parallel.
+        # Partition due jobs. Jobs with a per-job workdir or a profile each run
+        # in a process of their own (see run_job), one at a time on the
+        # sequential pool. Jobs with neither field stay parallel.
         sequential_jobs = [
             j for j in due_jobs
             if (j.get("workdir") or "").strip() or (j.get("profile") or "").strip()

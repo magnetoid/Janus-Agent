@@ -1,13 +1,15 @@
-"""Run one cron job in its own process, under a profile's JANUS_HOME.
+"""Run one cron job in its own process, under the JANUS_HOME it is given.
 
-The scheduler starts this module for jobs pinned to another profile (see
-``cron.scheduler.run_job``). It passes ``{"job": ..., "cron_home": ...}`` as
-JSON on stdin and the path of a result file as the only argument, with
-``JANUS_HOME`` set to the profile's home. The job then loads that profile's
-``.env`` and ``config.yaml`` here, so they never reach the scheduler's own
-process: the gateway or desktop backend, where other cron jobs and live
-chats run. Cron storage stays the scheduler's (``cron_home``): that is where
-the scheduler saves outputs, so the job's previous runs and ``context_from``
+The scheduler starts this module for jobs pinned to another profile and for
+jobs with a workdir (see ``cron.scheduler.run_job``). It passes
+``{"job": ..., "cron_home": ...}`` as JSON on stdin and the path of a result
+file as the only argument, with ``JANUS_HOME`` set to the job's home: the
+profile's, or the scheduler's own for a workdir job. A profile job loads that
+profile's ``.env`` and ``config.yaml`` here, and a workdir job points
+``TERMINAL_CWD`` at its workdir here, so neither reaches the scheduler's own
+process: the gateway or desktop backend, where other cron jobs and live chats
+run. Cron storage stays the scheduler's (``cron_home``): that is where the
+scheduler saves outputs, so the job's previous runs and ``context_from``
 sources are read from there, and the agent's cronjob tool edits the
 scheduler's jobs.
 
@@ -54,17 +56,22 @@ def main(argv: list[str]) -> int:
         with use_cron_home(payload["cron_home"]):
             success, output, final_response, error = _run_job_impl(job)
     except Exception as exc:
-        _write_result(result_path, {"exception": f"{type(exc).__name__}: {exc}"})
-        return 0
-    _write_result(
-        result_path,
-        {
+        result: dict = {"exception": f"{type(exc).__name__}: {exc}"}
+    else:
+        result = {
             "success": bool(success),
             "output": output,
             "final_response": final_response,
             "error": error,
-        },
-    )
+        }
+    _write_result(result_path, result)
+
+    # The scheduler takes the result and goes on. This process stays up for
+    # the job's background delegations: they run on daemon threads, which
+    # would die with it, while in the gateway they outlive the job.
+    from agent.background_delegation import wait_until_settled
+
+    wait_until_settled()
     return 0
 
 
