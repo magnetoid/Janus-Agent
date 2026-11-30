@@ -35,8 +35,9 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import threading
 import time
-from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, List, Mapping, Optional
+from typing import Any, AsyncGenerator, Awaitable, Callable, Dict, Generator, List, Mapping, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -69,7 +70,7 @@ def retry_delay(attempts: int) -> Optional[float]:
     return BACKOFF_SCHEDULE_S[idx]
 
 
-def _outcome_unknown(error: Optional[str], *, retryable: bool = False) -> bool:
+def outcome_unknown(error: Optional[str], *, retryable: bool = False) -> bool:
     """True when a failed send may still have reached the platform.
 
     The same test ``BasePlatformAdapter._send_with_retry`` uses to refuse a
@@ -202,6 +203,29 @@ class DeliveryLedger:
         finally:
             heartbeat.cancel()
 
+    @contextlib.contextmanager
+    def sending_blocking(self, oid: Optional[str]) -> Generator[None, None, None]:
+        """:meth:`sending` for a send that blocks its own thread (cron delivery)."""
+        if not oid or not self.enabled:
+            yield
+            return
+        stop = threading.Event()
+
+        def beat() -> None:
+            while not stop.wait(HEARTBEAT_S):
+                try:
+                    self._db.touch_obligation(oid, now=self._clock())
+                except Exception as exc:
+                    logger.debug("delivery ledger: heartbeat failed: %s", exc)
+
+        heartbeat = threading.Thread(target=beat, name="delivery-ledger-heartbeat", daemon=True)
+        heartbeat.start()
+        try:
+            yield
+        finally:
+            stop.set()
+            heartbeat.join(timeout=1.0)
+
     async def _heartbeat(self, oid: str) -> None:
         while True:
             await asyncio.sleep(HEARTBEAT_S)
@@ -216,7 +240,7 @@ class DeliveryLedger:
         Returns True when the row was abandoned instead because the send may
         have been delivered; it is then never replayed.
         """
-        if _outcome_unknown(error, retryable=retryable):
+        if outcome_unknown(error, retryable=retryable):
             self._db.settle_obligation_failed(
                 oid, f"timed out, may have been delivered; not replayed: {error}",
                 retry_at=None, now=self._clock(),

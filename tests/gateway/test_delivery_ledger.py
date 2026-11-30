@@ -351,6 +351,16 @@ def test_a_finished_send_no_longer_refreshes_its_row(ledger, db, clock, monkeypa
     assert _run(ledger.replay_once({Platform.TELEGRAM: RecordingAdapter()}))["delivered"] == 1
 
 
+def test_a_finished_blocking_send_no_longer_refreshes_its_row(ledger, db, clock, monkeypatch):
+    monkeypatch.setattr(dl, "HEARTBEAT_S", 0.01)
+    oid = _record(ledger)
+    with ledger.sending_blocking(oid):
+        time.sleep(0)
+    clock.t += dl.STALE_SENDING_S + 30
+    time.sleep(0.1)
+    assert db.get_obligation(oid)["updated_at"] == T0
+
+
 def test_refreshing_a_settled_row_changes_nothing(ledger, db, clock):
     oid = _record(ledger)
     ledger.settle(oid, SendResult(success=True, message_id="m1"))
