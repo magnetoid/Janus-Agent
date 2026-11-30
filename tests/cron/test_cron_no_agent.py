@@ -280,6 +280,93 @@ def test_run_job_no_agent_never_invokes_aiagent(janus_env):
     ai_mock.assert_not_called()
 
 
+def _where_script(janus_env, name: str = "where.py") -> str:
+    """A script that prints the directory it runs in, then reads a relative file."""
+    (janus_env / "scripts" / name).write_text(
+        "import os\n"
+        "print(os.getcwd())\n"
+        "if os.path.exists('marker.txt'):\n"
+        "    print(open('marker.txt', encoding='utf-8').read())\n",
+        encoding="utf-8",
+    )
+    return name
+
+
+def test_run_job_no_agent_script_runs_in_the_workdir(janus_env, tmp_path):
+    """A no_agent job's workdir is its script's cwd, so relative paths in the
+    script resolve against the project, not the scripts directory."""
+    from pathlib import Path
+
+    from cron.jobs import create_job
+    from cron.scheduler import _run_job_impl
+
+    workdir = tmp_path / "project"
+    workdir.mkdir()
+    (workdir / "marker.txt").write_text("project file", encoding="utf-8")
+    job = create_job(
+        prompt=None,
+        schedule="every 5m",
+        script=_where_script(janus_env),
+        no_agent=True,
+        deliver="local",
+        workdir=str(workdir),
+    )
+
+    # What runs in the job's process (run_job may start one for a workdir job).
+    success, _doc, final_response, error = _run_job_impl(job)
+
+    assert success is True, error
+    lines = final_response.strip().splitlines()
+    assert Path(lines[0]).resolve() == workdir.resolve()
+    assert lines[-1] == "project file"
+
+
+def test_run_job_no_agent_script_without_workdir_runs_in_the_scripts_dir(janus_env):
+    from pathlib import Path
+
+    from cron.jobs import create_job
+    from cron.scheduler import _run_job_impl
+
+    job = create_job(
+        prompt=None,
+        schedule="every 5m",
+        script=_where_script(janus_env),
+        no_agent=True,
+        deliver="local",
+    )
+
+    success, _doc, final_response, error = _run_job_impl(job)
+
+    assert success is True, error
+    assert Path(final_response.strip()).resolve() == (janus_env / "scripts").resolve()
+
+
+def test_run_job_no_agent_script_whose_workdir_was_removed_still_runs(janus_env, tmp_path):
+    """A workdir deleted after the job was created is skipped, as before:
+    the script runs from the scripts directory instead of failing."""
+    from pathlib import Path
+
+    from cron.jobs import create_job
+    from cron.scheduler import _run_job_impl
+
+    workdir = tmp_path / "gone"
+    workdir.mkdir()
+    job = create_job(
+        prompt=None,
+        schedule="every 5m",
+        script=_where_script(janus_env),
+        no_agent=True,
+        deliver="local",
+        workdir=str(workdir),
+    )
+    workdir.rmdir()
+
+    success, _doc, final_response, error = _run_job_impl(job)
+
+    assert success is True, error
+    assert Path(final_response.strip()).resolve() == (janus_env / "scripts").resolve()
+
+
 # ---------------------------------------------------------------------------
 # _run_job_script: shell-script support
 # ---------------------------------------------------------------------------

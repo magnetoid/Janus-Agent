@@ -856,11 +856,12 @@ FakeAgent.run_conversation = _held_run
 class TestWorkdirJobRunsInItsOwnProcess:
     """A workdir job's working directory stays inside a process of its own.
 
-    The job's agent works in its workdir through TERMINAL_CWD, and a no_agent
-    job's script through the process cwd. Both are process-wide, and the
-    scheduler runs inside the gateway and the desktop backend, next to other
-    cron jobs and live chats: pointed at the workdir here, their terminal and
-    file tools would work in the job's project for as long as it runs.
+    The job's agent works in its workdir through TERMINAL_CWD, which is
+    process-wide, and the scheduler runs inside the gateway and the desktop
+    backend, next to other cron jobs and live chats: pointed at the workdir
+    here, their terminal and file tools would work in the job's project for
+    as long as it runs. A no_agent job's script gets the workdir as its own
+    cwd, so neither kind may move this process's cwd either.
     """
 
     @staticmethod
