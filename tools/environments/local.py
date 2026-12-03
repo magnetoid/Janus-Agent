@@ -574,14 +574,24 @@ class LocalEnvironment(BaseEnvironment):
             cwd=_popen_cwd,
             **_popen_kwargs,
         )
-        if not _IS_WINDOWS:
-            try:
-                proc._janus_pgid = os.getpgid(proc.pid)
-            except ProcessLookupError:
-                pass
+        # From here on the caller has no handle on the new process group, so
+        # an interrupt before we return (starting the stdin writer thread
+        # hands the GIL away) must kill it here or it is orphaned.
+        try:
+            if not _IS_WINDOWS:
+                try:
+                    proc._janus_pgid = os.getpgid(proc.pid)
+                except ProcessLookupError:
+                    pass
 
-        if stdin_data is not None:
-            _pipe_stdin(proc, stdin_data)
+            if stdin_data is not None:
+                _pipe_stdin(proc, stdin_data)
+        except (KeyboardInterrupt, SystemExit):
+            try:
+                self._kill_process(proc)
+            except Exception:
+                pass  # cleanup is best-effort
+            raise
 
         return proc
 
