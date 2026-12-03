@@ -6,17 +6,17 @@ description: Remotely-hosted manifest driving curated model picker lists (curren
 
 # Model Catalog
 
-Janus fetches curated model lists (currently for **OpenRouter**) from a JSON manifest hosted alongside the docs site. This lets maintainers update picker lists without shipping a new `janus-agent` release.
+Janus fetches curated model lists (currently for **OpenRouter**) from a JSON manifest committed to this repo. This lets maintainers update picker lists without shipping a new `janus-agent` release.
 
 When the manifest is unreachable (offline, network blocked, hosting failure), Janus silently falls back to the in-repo snapshot that ships with the CLI. The manifest never breaks the picker — worst case you see whatever list was bundled with your installed version.
 
 ## Live manifest URL
 
 ```
-https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json
+https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/website/static/api/model-catalog.json
 ```
 
-Published on every merge to `main` via the existing `deploy-site.yml` GitHub Pages pipeline. The source of truth lives in the repo at `website/static/api/model-catalog.json`.
+This is `website/static/api/model-catalog.json` on `main`, served by GitHub, so merging a change to `main` publishes it.
 
 ## Schema
 
@@ -61,7 +61,7 @@ Cache location: `~/.janus/cache/model_catalog.json`.
 ```yaml
 model_catalog:
   enabled: true
-  url: https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json
+  url: https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/website/static/api/model-catalog.json
   ttl_hours: 1
   providers: {}
 ```
@@ -91,6 +91,6 @@ Maintainers:
 python scripts/build_model_catalog.py
 ```
 
-Then PR the resulting change to `website/static/api/model-catalog.json` to `main`. The docs site auto-deploys on merge and the new manifest is live within a few minutes.
+Then PR the resulting change to `website/static/api/model-catalog.json` to `main`. Once it merges, the new manifest is live within a few minutes (GitHub caches raw files briefly).
 
 You can also hand-edit the JSON directly for fine-grained metadata changes that don't belong in the in-repo snapshot — the generator script is a convenience, not the single source of truth.
