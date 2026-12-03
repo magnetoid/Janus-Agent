@@ -96,6 +96,10 @@ def test_kill_process_uses_cached_pgid_if_wrapper_already_exited(monkeypatch):
     assert killpg_calls == [(67890, signal.SIGTERM), (67890, 0)]
 
 
+# Its own waits add up to 50 s (find the subprocess 5 s, worker join 15 s,
+# group exit 30 s). Above the global --timeout=30 so that a regression fails
+# on the assertion below, with its process snapshot, not on pytest-timeout.
+@pytest.mark.timeout(60)
 def test_wait_for_process_kills_subprocess_on_keyboardinterrupt():
     """When KeyboardInterrupt arrives mid-poll, the subprocess group must be
     killed before the exception is re-raised."""
@@ -195,6 +199,92 @@ def test_wait_for_process_kills_subprocess_on_keyboardinterrupt():
             f"propagation after cleanup"
         )
     finally:
+        try:
+            env.cleanup()
+        except Exception:
+            pass
+
+
+def _kill_group_quietly(pgid):
+    """Stop a group a failing test left behind, so a red run leaks nothing."""
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except (ProcessLookupError, PermissionError):
+        pass
+
+
+@pytest.mark.parametrize("debug_interrupt", [False, True], ids=["plain", "debug-tracing"])
+def test_wait_for_process_kills_subprocess_when_interrupted_before_polling(
+    monkeypatch, debug_interrupt
+):
+    """An interrupt during _wait_for_process's setup must still kill the group.
+
+    Before its poll loop, _wait_for_process starts a drain thread.  Starting
+    a thread hands the GIL to another thread, which is where an asynchronous
+    KeyboardInterrupt is most likely to land; raising it from Thread.start
+    reproduces that window deterministically.  With JANUS_DEBUG_INTERRUPT
+    tracing on, the handler must not read setup state that was never bound.
+    """
+    import tools.environments.base as base_env
+
+    monkeypatch.setattr(base_env, "_DEBUG_INTERRUPT", debug_interrupt)
+    env = LocalEnvironment(cwd="/tmp")
+    pgid = None
+    try:
+        proc = env._run_bash("sleep 30")
+        pgid = os.getpgid(proc.pid)
+
+        class _InterruptedOnStart(threading.Thread):
+            def start(self):
+                raise KeyboardInterrupt
+
+        with monkeypatch.context() as patch:
+            patch.setattr(threading, "Thread", _InterruptedOnStart)
+            with pytest.raises(KeyboardInterrupt):
+                env._wait_for_process(proc, timeout=60)
+
+        assert _wait_for_pgid_exit(pgid, timeout=10.0), (
+            f"subprocess group {pgid} outlived an interrupt that arrived "
+            f"before the poll loop started\n{_process_group_snapshot(pgid)}"
+        )
+    finally:
+        if pgid is not None:
+            _kill_group_quietly(pgid)
+        try:
+            env.cleanup()
+        except Exception:
+            pass
+
+
+def test_run_bash_kills_subprocess_when_interrupted_while_piping_stdin(monkeypatch):
+    """An interrupt after the spawn but before _run_bash returns must kill the group.
+
+    The caller never receives the Popen in that window, so _run_bash is the
+    only place that can still reach the new process group.
+    """
+    import tools.environments.local as local_env
+
+    env = LocalEnvironment(cwd="/tmp")
+    spawned = {}
+
+    def _interrupted_pipe_stdin(proc, data):
+        spawned["pgid"] = os.getpgid(proc.pid)
+        raise KeyboardInterrupt
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(local_env, "_pipe_stdin", _interrupted_pipe_stdin)
+            with pytest.raises(KeyboardInterrupt):
+                env._run_bash("sleep 30", stdin_data="unused")
+
+        pgid = spawned["pgid"]
+        assert _wait_for_pgid_exit(pgid, timeout=10.0), (
+            f"subprocess group {pgid} outlived an interrupt that arrived "
+            f"while _run_bash was piping stdin\n{_process_group_snapshot(pgid)}"
+        )
+    finally:
+        if "pgid" in spawned:
+            _kill_group_quietly(spawned["pgid"])
         try:
             env.cleanup()
         except Exception:

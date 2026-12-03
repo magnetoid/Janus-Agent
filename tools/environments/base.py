@@ -489,9 +489,9 @@ class BaseEnvironment(ABC):
         while the process is running so the gateway's inactivity timeout
         doesn't kill long-running commands.
 
-        Also wraps the poll loop in a ``try/finally`` that guarantees we
-        call ``self._kill_process(proc)`` if we exit via ``KeyboardInterrupt``
-        or ``SystemExit``.  Without this, the local backend (which spawns
+        Also wraps the whole wait, its setup as well as the poll loop, in a
+        handler that guarantees we call ``self._kill_process(proc)`` if we
+        exit via ``KeyboardInterrupt`` or ``SystemExit``.  Without this, the local backend (which spawns
         subprocesses with ``os.setsid`` into their own process group) leaves
         an orphan with ``PPID=1`` when python is shut down mid-tool — the
         ``sleep 300``-survives-30-min bug Physikal and I both hit.
@@ -514,15 +514,8 @@ class BaseEnvironment(ABC):
         # shortly after ``bash`` exits even if the pipe hasn't EOF'd yet.
         # Any output the grandchild writes after that point goes to an
         # orphaned pipe (harmless — the kernel reaps it when our end closes).
-        #
-        # Decoding: we ``os.read()`` raw bytes in fixed-size chunks (4096)
-        # so a single multibyte UTF-8 character can split across reads.  An
-        # incremental decoder buffers partial sequences across chunks, and
-        # ``errors="replace"`` mirrors the baseline ``TextIOWrapper`` (which
-        # was constructed with ``encoding="utf-8", errors="replace"`` on
-        # ``Popen``) so binary or mis-encoded output is preserved with
-        # U+FFFD substitution rather than clobbering the whole buffer.
-        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        # The two helpers below only read ``decoder``, which is created inside
+        # the interrupt guard further down, before the drain thread starts.
 
         def _drain_iterable(stream):
             # Fallback path: ``stream`` is not backed by a real OS file
@@ -622,35 +615,51 @@ class BaseEnvironment(ABC):
                 except Exception:
                     pass
 
-        drain_thread = threading.Thread(target=_drain, daemon=True)
-        drain_thread.start()
-        deadline = time.monotonic() + timeout
-        _now = time.monotonic()
-        _activity_state = {
-            "last_touch": _now,
-            "start": _now,
-        }
-
-        # --- Debug tracing (opt-in via JANUS_DEBUG_INTERRUPT=1) -------------
-        # Captures loop entry/exit, interrupt state changes, and periodic
-        # heartbeats so we can diagnose "agent never sees the interrupt"
-        # reports without reproducing locally.
-        _tid = threading.current_thread().ident
-        _pid = getattr(proc, "pid", None)
+        # The interrupt guard starts here, before any setup work, not at the
+        # poll loop.  The process is already running, and starting the drain
+        # thread hands the GIL to another thread: an interrupt that lands in
+        # that setup would otherwise skip the kill below and orphan the group.
+        # Only plain assignments may sit between here and ``try``; the
+        # handler reads nothing else from the setup.
+        drain_thread = None
         _iter_count = 0
-        _last_heartbeat = _now
-        _last_interrupt_state = False
-        _cb_was_none = _get_activity_callback() is None
-        if _DEBUG_INTERRUPT:
-            logger.info(
-                "[interrupt-debug] _wait_for_process ENTER tid=%s pid=%s "
-                "timeout=%ss activity_cb=%s initial_interrupt=%s",
-                _tid, _pid, timeout,
-                "set" if not _cb_was_none else "MISSING",
-                is_interrupted(),
-            )
-
         try:
+            # Decoding: we ``os.read()`` raw bytes in fixed-size chunks (4096)
+            # so a single multibyte UTF-8 character can split across reads.  An
+            # incremental decoder buffers partial sequences across chunks, and
+            # ``errors="replace"`` mirrors the baseline ``TextIOWrapper`` (which
+            # was constructed with ``encoding="utf-8", errors="replace"`` on
+            # ``Popen``) so binary or mis-encoded output is preserved with
+            # U+FFFD substitution rather than clobbering the whole buffer.
+            decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+
+            drain_thread = threading.Thread(target=_drain, daemon=True)
+            drain_thread.start()
+            deadline = time.monotonic() + timeout
+            _now = time.monotonic()
+            _activity_state = {
+                "last_touch": _now,
+                "start": _now,
+            }
+
+            # --- Debug tracing (opt-in via JANUS_DEBUG_INTERRUPT=1) ---------
+            # Captures loop entry/exit, interrupt state changes, and periodic
+            # heartbeats so we can diagnose "agent never sees the interrupt"
+            # reports without reproducing locally.
+            _tid = threading.current_thread().ident
+            _pid = getattr(proc, "pid", None)
+            _last_heartbeat = _now
+            _last_interrupt_state = False
+            _cb_was_none = _get_activity_callback() is None
+            if _DEBUG_INTERRUPT:
+                logger.info(
+                    "[interrupt-debug] _wait_for_process ENTER tid=%s pid=%s "
+                    "timeout=%ss activity_cb=%s initial_interrupt=%s",
+                    _tid, _pid, timeout,
+                    "set" if not _cb_was_none else "MISSING",
+                    is_interrupted(),
+                )
+
             _poll_sleep = 0.005
             while proc.poll() is None:
                 _iter_count += 1
@@ -718,22 +727,24 @@ class BaseEnvironment(ABC):
                     _poll_sleep = min(_poll_sleep * 1.5, 0.2)
         except (KeyboardInterrupt, SystemExit):
             # Signal arrived (SIGTERM/SIGHUP/SIGINT) or sys.exit() was called
-            # while we were polling.  The local backend spawns subprocesses
-            # with os.setsid, which puts them in their own process group — so
-            # if we let the interrupt propagate without killing the child,
-            # python exits and the child is reparented to init (PPID=1) and
-            # keeps running as an orphan.  Killing the process group here
+            # while we were setting up or polling.  The local backend spawns
+            # subprocesses with os.setsid, which puts them in their own process
+            # group — so if we let the interrupt propagate without killing the
+            # child, python exits and the child is reparented to init (PPID=1)
+            # and keeps running as an orphan.  Killing the process group here
             # guarantees the tool's side effects stop when the agent stops.
+            # The interrupt may have landed before setup finished, so use only
+            # ``drain_thread`` and ``_iter_count``, bound before ``try``.
             if _DEBUG_INTERRUPT:
                 logger.info(
                     "[interrupt-debug] _wait_for_process EXCEPTION_EXIT "
-                    "tid=%s pid=%s iter=%d elapsed=%.1fs — killing subprocess group before re-raise",
-                    _tid, _pid, _iter_count,
-                    time.monotonic() - _activity_state["start"],
+                    "tid=%s pid=%s iter=%d — killing subprocess group before re-raise",
+                    threading.get_ident(), getattr(proc, "pid", None), _iter_count,
                 )
             try:
                 self._kill_process(proc)
-                drain_thread.join(timeout=2)
+                if drain_thread is not None and drain_thread.is_alive():
+                    drain_thread.join(timeout=2)
             except Exception:
                 pass  # cleanup is best-effort
             raise
