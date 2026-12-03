@@ -9,8 +9,8 @@ Outputs:
                                     comments separating files.
 
 Both publish at:
-  https://github.com/magnetoid/janus
-  https://github.com/magnetoid/janus
+  https://github.com/magnetoid/Janus-Agent
+  https://github.com/magnetoid/Janus-Agent
 
 The `/docs/` prefix is not a mistake — Docusaurus serves `website/static/`
 at the `docs/` base path. Clients and IDE plugins that probe the classic
@@ -31,7 +31,7 @@ WEBSITE = SCRIPT_DIR.parent
 DOCS = WEBSITE / "docs"
 STATIC = WEBSITE / "static"
 
-SITE_BASE = "https://github.com/magnetoid/janus"
+SITE_BASE = "https://github.com/magnetoid/Janus-Agent"
 
 # Curated sections for llms.txt — mirrors the product story, not the filesystem.
 # Each entry: (docs-relative path without .md, display title, optional short desc).
@@ -215,7 +215,7 @@ def emit_llms_index() -> str:
         "(Linux, macOS, WSL2, Termux)"
     )
     lines.append("")
-    lines.append("Repo: https://github.com/magnetoid/janus")
+    lines.append("Repo: https://github.com/magnetoid/Janus-Agent")
     lines.append("")
 
     for section, items in SECTIONS:
@@ -248,8 +248,8 @@ def emit_llms_full() -> str:
             "Started, Using Janus, Features, Messaging, Integrations, Guides, "
             "Developer Guide, Reference, then everything else.\n"
         ),
-        "Canonical site: https://github.com/magnetoid/janus",
-        "Short index: https://github.com/magnetoid/janus",
+        "Canonical site: https://github.com/magnetoid/Janus-Agent",
+        "Short index: https://github.com/magnetoid/Janus-Agent",
         "\n---\n\n",
     ]
 

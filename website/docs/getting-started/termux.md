@@ -46,7 +46,7 @@ That does not stop Janus from working well as a phone-native CLI agent — it ju
 Janus now ships a Termux-aware installer path:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 ```
 
 On Termux, the installer automatically:
@@ -80,7 +80,7 @@ Why these packages?
 ### 2. Clone Janus
 
 ```bash
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git
 cd janus-agent
 ```
 

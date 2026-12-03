@@ -242,7 +242,7 @@ stdenv.mkDerivation (finalAttrs: {
 
   meta = with lib; {
     description = "AI agent with advanced tool-calling capabilities";
-    homepage = "https://github.com/magnetoid/janus";
+    homepage = "https://github.com/magnetoid/Janus-Agent";
     mainProgram = "janus";
     license = licenses.mit;
     platforms = platforms.unix;

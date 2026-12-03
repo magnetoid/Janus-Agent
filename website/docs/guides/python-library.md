@@ -15,19 +15,19 @@ Janus isn't just a CLI tool. You can import `AIAgent` directly and use it progra
 Install Janus directly from the repository:
 
 ```bash
-pip install git+https://github.com/magnetoid/janus.git
+pip install git+https://github.com/magnetoid/Janus-Agent.git
 ```
 
 Or with [uv](https://docs.astral.sh/uv/):
 
 ```bash
-uv pip install git+https://github.com/magnetoid/janus.git
+uv pip install git+https://github.com/magnetoid/Janus-Agent.git
 ```
 
 You can also pin it in your `requirements.txt`:
 
 ```text
-janus-agent @ git+https://github.com/magnetoid/janus.git
+janus-agent @ git+https://github.com/magnetoid/Janus-Agent.git
 ```
 
 :::tip

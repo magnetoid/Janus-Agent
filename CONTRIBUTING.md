@@ -45,7 +45,7 @@ Bundled skills (in `skills/`) ship with every Janus install. They should be **br
 
 If your skill is official and useful but not universally needed (e.g., a paid service integration, a heavyweight dependency), put it in **`optional-skills/`** — it ships with the repo but isn't activated by default. Users can discover it via `janus skills browse` (labeled "official") and install it with `janus skills install` (no third-party warning, built-in trust).
 
-If your skill is specialized, community-contributed, or niche, it's better suited for a **Skills Hub** — upload it to a skills registry and share it in [GitHub Discussions](https://github.com/magnetoid/janus/discussions). Users can install it with `janus skills install`.
+If your skill is specialized, community-contributed, or niche, it's better suited for a **Skills Hub** — upload it to a skills registry and share it in [GitHub Discussions](https://github.com/magnetoid/Janus-Agent/discussions). Users can install it with `janus skills install`.
 
 ---
 
@@ -81,7 +81,7 @@ This isn't a quality bar — it's a coupling-and-maintenance decision. Memory pr
 ### Clone and install
 
 ```bash
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git
 cd janus-agent
 
 # Create venv with Python 3.11
@@ -194,7 +194,7 @@ janus-agent/
 ├── skills/                   # Bundled skills (copied to ~/.janus/skills/ on install)
 ├── optional-skills/          # Official optional skills (discoverable via hub, not activated by default)
 ├── tests/                    # Test suite
-├── website/                  # Documentation site (github.com/magnetoid/janus)
+├── website/                  # Documentation site (github.com/magnetoid/Janus-Agent)
 │
 ├── cli-config.yaml.example   # Example configuration (copied to ~/.janus/config.yaml)
 └── AGENTS.md                 # Development guide for AI coding assistants
@@ -886,7 +886,7 @@ test(tools): add unit tests for file_operations
 
 ## Reporting Issues
 
-- Use [GitHub Issues](https://github.com/magnetoid/janus/issues)
+- Use [GitHub Issues](https://github.com/magnetoid/Janus-Agent/issues)
 - Include: OS, Python version, Janus version (`janus version`), full error traceback
 - Include steps to reproduce
 - Check existing issues before creating duplicates

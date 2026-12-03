@@ -184,7 +184,7 @@ class TestCmdUpdateBranchFallback:
         """Regression for issue #26172: forks whose local HEAD already matches
         origin/main must still consult upstream/main before printing
         "Already up to date!" — otherwise a fork that's caught up to its own
-        origin but behind magnetoid/janus silently misses updates.
+        origin but behind magnetoid/Janus-Agent silently misses updates.
         """
         from janus_cli import main as hm
 

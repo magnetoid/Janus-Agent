@@ -5,7 +5,7 @@
 # Uses uv for fast Python provisioning and package management.
 #
 # Usage:
-#   iex (irm https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.ps1)
+#   iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 #
 # Or download and run with options:
 #   .\install.ps1 -NoVenv -SkipSetup
@@ -92,8 +92,8 @@ try {
 # Configuration
 # ============================================================================
 
-$RepoUrlSsh = "git@github.com:magnetoid/janus.git"
-$RepoUrlHttps = "https://github.com/magnetoid/janus.git"
+$RepoUrlSsh = "git@github.com:magnetoid/Janus-Agent.git"
+$RepoUrlHttps = "https://github.com/magnetoid/Janus-Agent.git"
 $PythonVersion = "3.11"
 $NodeVersion = "22"
 
@@ -1286,13 +1286,13 @@ function Install-Repository {
                 # for.  GitHub supports archive URLs for commits, tags, and
                 # branches; we honour Commit > Tag > Branch.
                 if ($Commit) {
-                    $zipUrl = "https://github.com/magnetoid/janus/archive/$Commit.zip"
+                    $zipUrl = "https://github.com/magnetoid/Janus-Agent/archive/$Commit.zip"
                     $zipLabel = $Commit
                 } elseif ($Tag) {
-                    $zipUrl = "https://github.com/magnetoid/janus/archive/refs/tags/$Tag.zip"
+                    $zipUrl = "https://github.com/magnetoid/Janus-Agent/archive/refs/tags/$Tag.zip"
                     $zipLabel = $Tag
                 } else {
-                    $zipUrl = "https://github.com/magnetoid/janus/archive/refs/heads/$Branch.zip"
+                    $zipUrl = "https://github.com/magnetoid/Janus-Agent/archive/refs/heads/$Branch.zip"
                     $zipLabel = $Branch
                 }
                 $zipPath = "$env:TEMP\janus-agent-$zipLabel.zip"
@@ -3020,7 +3020,7 @@ try {
     Write-Err "Installation failed: $_"
     Write-Host ""
     Write-Info "If the error is unclear, try downloading and running the script directly:"
-    Write-Host "  Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.ps1' -OutFile install.ps1" -ForegroundColor Yellow
+    Write-Host "  Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1' -OutFile install.ps1" -ForegroundColor Yellow
     Write-Host "  .\install.ps1" -ForegroundColor Yellow
     Write-Host ""
 }

@@ -431,7 +431,7 @@ async def _redirect_handler(authorization_url: str) -> None:
             f"         ssh -N -L {_oauth_port}:127.0.0.1:{_oauth_port} <user>@<this-host>\n"
             f"       then open the URL above and let it redirect normally.\n"
             f"\n"
-            f"  See: https://github.com/magnetoid/janus",
+            f"  See: https://github.com/magnetoid/Janus-Agent",
             file=sys.stderr,
         )
 

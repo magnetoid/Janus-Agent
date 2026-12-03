@@ -102,7 +102,7 @@ The app also surfaces the broader Janus management surface so you don't have to 
 
 The app checks for updates in the background and offers a one-click update when one is ready.
 
-The [manual update process](https://github.com/magnetoid/janus) also works with the GUI.
+The [manual update process](https://github.com/magnetoid/Janus-Agent) also works with the GUI.
 
 ## Uninstalling
 

@@ -13,9 +13,9 @@
 # Janus Agent
 
 <p align="center">
-  <a href="https://github.com/magnetoid/janus"><img src="https://img.shields.io/badge/Docs-GitHub-FFD700?style=for-the-badge" alt="Documentation"></a>
-  <a href="https://github.com/magnetoid/janus/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
-  <a href="https://github.com/magnetoid/janus"><img src="https://img.shields.io/badge/Built%20by-Cloud%20Industry-blueviolet?style=for-the-badge" alt="Built by Cloud Industry"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Docs-GitHub-FFD700?style=for-the-badge" alt="Documentation"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Built%20by-Cloud%20Industry-blueviolet?style=for-the-badge" alt="Built by Cloud Industry"></a>
   <a href="README.zh-CN.md"><img src="https://img.shields.io/badge/Lang-中文-red?style=for-the-badge" alt="中文"></a>
 </p>
 
@@ -98,13 +98,13 @@ One command installs Janus (via [uv](https://docs.astral.sh/uv/)) and hands off 
 ### Linux, macOS, WSL2, Termux
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 ```
 
 ### Windows (PowerShell)
 
 ```powershell
-iex (irm https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.ps1)
+iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
 
 Then run `janus` — on a fresh install it offers the setup wizard (model/provider, where commands run, messaging, and the read-only learning loop).
@@ -114,7 +114,7 @@ Then run `janus` — on a fresh install it offers the setup wizard (model/provid
 
 ```bash
 # Download, read, then run
-curl -fsSLo install.sh https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh
+curl -fsSLo install.sh https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh
 less install.sh && bash install.sh
 
 # Pin to a release tag or an exact commit (precedence: commit > tag > branch)
@@ -129,7 +129,7 @@ Dependencies install hash-verified from `uv.lock`, so a tampered transitive pack
 <summary><b>Developers — install from a clone</b></summary>
 
 ```bash
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git
 cd janus
 ./setup-janus.sh
 ```
@@ -139,7 +139,7 @@ cd janus
 On Termux, install the curated `.[termux]` extra instead of `.[all]` (the full extra pulls Android-incompatible voice dependencies):
 
 ```bash
-git clone https://github.com/magnetoid/janus.git && cd janus
+git clone https://github.com/magnetoid/Janus-Agent.git && cd janus
 uv venv .venv --python 3.11 && source .venv/bin/activate
 uv pip install -e ".[termux]"
 ```
@@ -147,7 +147,7 @@ uv pip install -e ".[termux]"
 Windows (native, PowerShell) from a clone:
 
 ```powershell
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git
 cd janus
 uv venv .venv --python 3.11
 .\.venv\Scripts\Activate.ps1
@@ -279,7 +279,7 @@ janus claw migrate           # Import an OpenClaw install (settings, memories, s
 We welcome contributions! See the [Contributing Guide](website/docs/developer-guide/contributing.md) for setup, code style, and PR process.
 
 ```bash
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git
 cd janus
 ./setup-janus.sh          # installs uv, venv, .[all], symlinks ~/.local/bin/janus
 ./janus                   # auto-detects the venv — no need to `source` first
@@ -293,7 +293,7 @@ Manual path: `uv venv .venv --python 3.11 && source .venv/bin/activate && uv pip
 ## 🌐 Community
 
 - 📚 [Skills Hub](https://agentskills.io)
-- 🐛 [Issues](https://github.com/magnetoid/janus/issues)
+- 🐛 [Issues](https://github.com/magnetoid/Janus-Agent/issues)
 
 ---
 

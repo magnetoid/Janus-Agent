@@ -13,7 +13,7 @@ required_credential_files:
 metadata:
   janus:
     tags: [Google, Gmail, Calendar, Drive, Sheets, Docs, Contacts, Email, OAuth]
-    homepage: https://github.com/magnetoid/janus
+    homepage: https://github.com/magnetoid/Janus-Agent
     related_skills: [himalaya]
 ---
 

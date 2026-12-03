@@ -172,9 +172,9 @@ class TestFallbackChain:
     releases (opus 4.8, etc.) never reach the picker.
     """
 
-    PRIMARY = "https://raw.githubusercontent.com/magnetoid/janus/main/docs/api/model-catalog.json"
+    PRIMARY = "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json"
     FALLBACK = (
-        "https://raw.githubusercontent.com/magnetoid/janus"
+        "https://raw.githubusercontent.com/magnetoid/Janus-Agent"
         "/main/website/static/api/model-catalog.json"
     )
 

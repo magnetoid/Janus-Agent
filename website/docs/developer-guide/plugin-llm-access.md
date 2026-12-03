@@ -456,8 +456,8 @@ own model call — for any reason, structured or not — `ctx.llm`.
 
 ## Reference
 
-* Implementation: [`agent/plugin_llm.py`](https://github.com/magnetoid/janus/blob/main/agent/plugin_llm.py)
-* Tests: [`tests/agent/test_plugin_llm.py`](https://github.com/magnetoid/janus/blob/main/tests/agent/test_plugin_llm.py)
+* Implementation: [`agent/plugin_llm.py`](https://github.com/magnetoid/Janus-Agent/blob/main/agent/plugin_llm.py)
+* Tests: [`tests/agent/test_plugin_llm.py`](https://github.com/magnetoid/Janus-Agent/blob/main/tests/agent/test_plugin_llm.py)
 * Reference plugins (companion repo):
   * `plugin-llm-example` — sync structured extraction with image input
   * `plugin-llm-async-example` — async with `asyncio.gather()`

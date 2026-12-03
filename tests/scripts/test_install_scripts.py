@@ -1,7 +1,7 @@
 """The hosted one-line installers are reachable and self-consistent.
 
 Every reference used to point at the repository's HTML page
-(``https://github.com/magnetoid/janus``) as if it were a script, so
+(``https://github.com/magnetoid/Janus-Agent``) as if it were a script, so
 ``curl … | bash`` / ``irm …`` could never have worked. These invariants pin:
 scripts parse, every script-invocation snippet references a raw
 ``scripts/install.(sh|ps1)`` URL, and ``--tag`` pinning exists on both platforms.
@@ -16,9 +16,9 @@ from pathlib import Path
 import pytest
 
 _REPO = Path(__file__).resolve().parents[2]
-_RAW_SH = re.compile(r"https://raw\.githubusercontent\.com/[^/\s]+/janus/[^\s]+/scripts/install\.sh$")
-_RAW_PS1 = re.compile(r"https://raw\.githubusercontent\.com/[^/\s]+/janus/[^\s]+/scripts/install\.ps1$")
-_HTML_PAGE = "https://github.com/magnetoid/janus"
+_RAW_SH = re.compile(r"https://raw\.githubusercontent\.com/[^/\s]+/[^/\s]+/[^\s]+/scripts/install\.sh$")
+_RAW_PS1 = re.compile(r"https://raw\.githubusercontent\.com/[^/\s]+/[^/\s]+/[^\s]+/scripts/install\.ps1$")
+_HTML_PAGE = "https://github.com/magnetoid/Janus-Agent"
 
 
 def _doc_files() -> list[Path]:

@@ -6,7 +6,7 @@
 # Uses uv for desktop/server installs and Python's stdlib venv + pip on Termux.
 #
 # Usage:
-#   curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 #
 # Or with options:
 #   curl -fsSL ... | bash -s -- --no-venv --skip-setup
@@ -62,8 +62,8 @@ fi
 unset _janus_utf8
 
 # Configuration
-REPO_URL_SSH="git@github.com:magnetoid/janus.git"
-REPO_URL_HTTPS="https://github.com/magnetoid/janus.git"
+REPO_URL_SSH="git@github.com:magnetoid/Janus-Agent.git"
+REPO_URL_HTTPS="https://github.com/magnetoid/Janus-Agent.git"
 JANUS_HOME="${JANUS_HOME:-$HOME/.janus}"
 # INSTALL_DIR is resolved AFTER arg parsing and OS detection so we can pick an
 # FHS-style layout for root installs.  Track whether the user gave us an
@@ -489,7 +489,7 @@ detect_os() {
             OS="windows"
             DISTRO="windows"
             log_error "Windows detected. Please use the PowerShell installer:"
-            log_info "  iex (irm https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.ps1)"
+            log_info "  iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)"
             exit 1
             ;;
         *)

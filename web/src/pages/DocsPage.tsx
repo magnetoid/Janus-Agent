@@ -23,7 +23,7 @@ import { PluginSlot } from "@/plugins";
 
 /** Where the docs live outside this dashboard. Offered only when the
  *  install has none of its own to show. */
-export const JANUS_DOCS_URL = "https://github.com/magnetoid/janus";
+export const JANUS_DOCS_URL = "https://github.com/magnetoid/Janus-Agent";
 
 type PageState =
   | { id: string; page: DocsPageResponse }
