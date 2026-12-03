@@ -17,6 +17,8 @@ from cron.jobs import (
     pause_job,
     resume_job,
     remove_job,
+    trigger_job,
+    use_cron_home,
     mark_job_run,
     advance_next_run,
     get_due_jobs,
@@ -994,6 +996,180 @@ class TestMarkJobRunConcurrency:
             assert updated["repeat"]["completed"] == 1, (
                 f"Job {job['id']} completed count is {updated['repeat']['completed']}, expected 1"
             )
+
+
+class TestCrudWritesBesideTheTicker:
+    """The CRUD helpers must not lose a write to a concurrent ticker save.
+
+    The gateway and the desktop backend run the cron ticker on one thread
+    while the dashboard, the ``cronjob`` tool or ``janus cron`` edit jobs on
+    another, or from another process. Each side loads jobs.json, changes it
+    and saves the whole list, so unless one lock covers that cycle the later
+    save silently drops the earlier one.
+    """
+
+    @staticmethod
+    def _write_beside_a_parked_ticker(monkeypatch, ticker_job_id, write):
+        """Run ``write`` while mark_job_run sits between its load and its save."""
+        import cron.jobs as jobs_mod
+
+        parked = threading.Event()
+        release = threading.Event()
+        real_compute_next_run = jobs_mod.compute_next_run
+
+        def compute_next_run_parked(*args, **kwargs):
+            # mark_job_run calls this after load_jobs() and before save_jobs().
+            if threading.current_thread().name == "ticker":
+                parked.set()
+                release.wait(timeout=10)
+            return real_compute_next_run(*args, **kwargs)
+
+        monkeypatch.setattr(jobs_mod, "compute_next_run", compute_next_run_parked)
+        errors: list = []
+
+        def guarded(fn, *args):
+            try:
+                fn(*args)
+            except BaseException as exc:  # surfaced by the assertion below
+                errors.append(exc)
+
+        ticker = threading.Thread(
+            target=guarded, args=(mark_job_run, ticker_job_id, True),
+            name="ticker", daemon=True,
+        )
+        ticker.start()
+        assert parked.wait(timeout=5)
+        writer = threading.Thread(target=guarded, args=(write,), daemon=True)
+        writer.start()
+        # An unlocked write finishes well inside this window, and the
+        # ticker's save then overwrites it. A locked one waits for the ticker.
+        writer.join(timeout=0.5)
+        release.set()
+        ticker.join(timeout=10)
+        writer.join(timeout=10)
+        assert not ticker.is_alive() and not writer.is_alive()
+        assert not errors, errors
+
+    def test_update_job_keeps_a_concurrent_run_mark(self, tmp_cron_dir, monkeypatch):
+        job = create_job(prompt="p", schedule="every 1h", name="before")
+
+        self._write_beside_a_parked_ticker(
+            monkeypatch, job["id"], lambda: update_job(job["id"], {"name": "after"})
+        )
+
+        final = get_job(job["id"])
+        assert final["name"] == "after"
+        assert final["last_status"] == "ok"
+
+    def test_created_job_survives_a_concurrent_run_mark(self, tmp_cron_dir, monkeypatch):
+        ticking = create_job(prompt="ticking", schedule="every 1h")
+        created: dict = {}
+
+        self._write_beside_a_parked_ticker(
+            monkeypatch, ticking["id"],
+            lambda: created.update(create_job(prompt="new", schedule="every 2h")),
+        )
+
+        assert get_job(created["id"]) is not None
+        assert get_job(ticking["id"])["last_status"] == "ok"
+
+    def test_removed_job_stays_removed_after_a_concurrent_run_mark(self, tmp_cron_dir, monkeypatch):
+        ticking = create_job(prompt="ticking", schedule="every 1h")
+        doomed = create_job(prompt="doomed", schedule="every 1h")
+
+        self._write_beside_a_parked_ticker(
+            monkeypatch, ticking["id"], lambda: remove_job(doomed["id"])
+        )
+
+        assert get_job(doomed["id"]) is None
+        assert get_job(ticking["id"])["last_status"] == "ok"
+
+    def test_triggered_run_survives_a_concurrent_run_mark(self, tmp_cron_dir, monkeypatch):
+        job = create_job(prompt="p", schedule="every 1h")
+
+        self._write_beside_a_parked_ticker(
+            monkeypatch, job["id"], lambda: trigger_job(job["id"])
+        )
+
+        final = get_job(job["id"])
+        assert final["last_status"] == "ok"
+        # trigger_job asks for a run now; the run mark alone sets it an hour out.
+        next_run = datetime.fromisoformat(final["next_run_at"])
+        assert next_run <= datetime.now(timezone.utc) + timedelta(minutes=5)
+
+    def test_pause_job_keeps_a_concurrent_run_mark(self, tmp_cron_dir, monkeypatch):
+        # pause_job holds the lock and calls update_job, which takes it again.
+        job = create_job(prompt="p", schedule="every 1h")
+
+        self._write_beside_a_parked_ticker(
+            monkeypatch, job["id"], lambda: pause_job(job["id"], reason="maintenance")
+        )
+
+        final = get_job(job["id"])
+        assert final["state"] == "paused"
+        assert final["enabled"] is False
+        assert final["last_status"] == "ok"
+
+    def test_update_job_waits_for_a_writer_in_another_process(self, tmp_path):
+        """``janus cron`` and a running gateway write the same jobs.json."""
+        import subprocess
+        import sys
+        from pathlib import Path
+
+        home = tmp_path / "shared-home"
+        with use_cron_home(home):
+            job = create_job(prompt="p", schedule="every 1h", name="before")
+
+        # Stands in for the gateway's ticker: holds the lock across a
+        # load → save of the whole list, like mark_job_run does.
+        child_src = (
+            "import sys\n"
+            "from cron import jobs\n"
+            "with jobs.use_cron_home(sys.argv[1]), jobs._jobs_file_lock:\n"
+            "    stale = jobs.load_jobs()\n"
+            "    print('locked', flush=True)\n"
+            "    sys.stdin.readline()\n"
+            "    stale[0]['last_status'] = 'ok'\n"
+            "    jobs.save_jobs(stale)\n"
+        )
+        repo_root = Path(__file__).resolve().parents[2]
+        err_path = tmp_path / "child.err"
+        with open(err_path, "w", encoding="utf-8") as err:
+            child = subprocess.Popen(
+                [sys.executable, "-c", child_src, str(home)],
+                cwd=repo_root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=err, text=True, encoding="utf-8",
+            )
+        errors: list = []
+
+        def write():
+            try:
+                with use_cron_home(home):
+                    update_job(job["id"], {"name": "after"})
+            except BaseException as exc:  # surfaced by the assertion below
+                errors.append(exc)
+
+        writer = threading.Thread(target=write, daemon=True)
+        try:
+            line = child.stdout.readline()
+            assert line.strip() == "locked", err_path.read_text(encoding="utf-8")
+            writer.start()
+            writer.join(timeout=0.5)
+            child.stdin.write("\n")
+            child.stdin.flush()
+            assert child.wait(timeout=10) == 0, err_path.read_text(encoding="utf-8")
+            writer.join(timeout=10)
+        finally:
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+        assert not writer.is_alive()
+        assert not errors, errors
+        with use_cron_home(home):
+            final = get_job(job["id"])
+        assert final["name"] == "after"
+        assert final["last_status"] == "ok"
 
 
 class TestSaveJobOutput:

@@ -23,6 +23,7 @@ from typing import Generator, Optional, Dict, List, Any, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
+from agent.store_lock import locked_store
 from janus_time import now as _janus_now
 from utils import atomic_replace
 
@@ -40,10 +41,6 @@ JANUS_DIR = get_janus_home().resolve()
 CRON_DIR = JANUS_DIR / "cron"
 JOBS_FILE = CRON_DIR / "jobs.json"
 
-# In-process lock protecting load_jobs→modify→save_jobs cycles.
-# Required when tick() runs jobs in parallel threads — without this,
-# concurrent mark_job_run / advance_next_run calls can clobber each other.
-_jobs_file_lock = threading.Lock()
 OUTPUT_DIR = CRON_DIR / "output"
 ONESHOT_GRACE_SECONDS = 120
 
@@ -96,6 +93,56 @@ def _jobs_file() -> Path:
 def _output_dir() -> Path:
     home = _CRON_HOME_OVERRIDE.get()
     return OUTPUT_DIR if home is None else home / "cron" / "output"
+
+
+class _JobsFileLock:
+    """Held around every load_jobs → modify → save_jobs cycle.
+
+    jobs.json has many writers: the ticker (mark_job_run, advance_next_run,
+    get_due_jobs, which can run on parallel pool threads), the CRUD helpers
+    behind the dashboard, the ``cronjob`` tool and ``janus cron``, and the
+    curator. They run on different threads of one process (the gateway, the
+    desktop backend) or in different processes (``janus cron`` next to a
+    running gateway). Each saves the whole list, so a writer that loaded
+    before another writer's save would otherwise drop that save.
+
+    Threads of this process wait on a reentrant lock, since pause_job holds
+    it and then calls update_job. The outermost holder also takes an
+    advisory file lock beside the current context's jobs file, which keeps
+    other processes out. Readers don't need it: save_jobs replaces the file
+    atomically.
+    """
+
+    def __init__(self) -> None:
+        self._thread_lock = threading.RLock()
+        self._held = threading.local()
+
+    def __enter__(self) -> "_JobsFileLock":
+        self._thread_lock.acquire()
+        try:
+            depth = getattr(self._held, "depth", 0)
+            if depth == 0:
+                ensure_dirs()
+                file_lock = locked_store(_jobs_file())
+                file_lock.__enter__()
+                self._held.file_lock = file_lock
+            self._held.depth = depth + 1
+        except BaseException:
+            self._thread_lock.release()
+            raise
+        return self
+
+    def __exit__(self, *exc_info: Any) -> None:
+        try:
+            self._held.depth -= 1
+            if self._held.depth == 0:
+                file_lock, self._held.file_lock = self._held.file_lock, None
+                file_lock.__exit__(None, None, None)
+        finally:
+            self._thread_lock.release()
+
+
+_jobs_file_lock = _JobsFileLock()
 
 
 # Fields on a cron job that must never change after creation. ``id`` is used
@@ -803,9 +850,10 @@ def create_job(
         "skip_memory": bool(skip_memory),
     }
 
-    jobs = load_jobs()
-    jobs.append(job)
-    save_jobs(jobs)
+    with _jobs_file_lock:
+        jobs = load_jobs()
+        jobs.append(job)
+        save_jobs(jobs)
 
     return job
 
@@ -867,6 +915,11 @@ def list_jobs(include_disabled: bool = False) -> List[Dict[str, Any]]:
 
 def update_job(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     """Update a job by ID, refreshing derived schedule fields when needed."""
+    with _jobs_file_lock:
+        return _update_job_locked(job_id, updates)
+
+
+def _update_job_locked(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[str, Any]]:
     # Block mutation of immutable fields. ``id`` in particular is a filesystem
     # path component under OUTPUT_DIR — letting an update change it leaks
     # path-escape values into output writes/deletes.
@@ -955,38 +1008,40 @@ def _pause_job_locked(job_id: str, reason: Optional[str]) -> Optional[Dict[str, 
 
 def resume_job(job_id: str) -> Optional[Dict[str, Any]]:
     """Resume a paused job and compute the next future run from now. Accepts a job ID or name."""
-    job = resolve_job_ref(job_id)
-    if not job:
-        return None
+    with _jobs_file_lock:
+        job = resolve_job_ref(job_id)
+        if not job:
+            return None
 
-    next_run_at = compute_next_run(job["schedule"])
-    return update_job(
-        job["id"],
-        {
-            "enabled": True,
-            "state": "scheduled",
-            "paused_at": None,
-            "paused_reason": None,
-            "next_run_at": next_run_at,
-        },
-    )
+        next_run_at = compute_next_run(job["schedule"])
+        return update_job(
+            job["id"],
+            {
+                "enabled": True,
+                "state": "scheduled",
+                "paused_at": None,
+                "paused_reason": None,
+                "next_run_at": next_run_at,
+            },
+        )
 
 
 def trigger_job(job_id: str) -> Optional[Dict[str, Any]]:
     """Schedule a job to run on the next scheduler tick. Accepts a job ID or name."""
-    job = resolve_job_ref(job_id)
-    if not job:
-        return None
-    return update_job(
-        job["id"],
-        {
-            "enabled": True,
-            "state": "scheduled",
-            "paused_at": None,
-            "paused_reason": None,
-            "next_run_at": _janus_now().isoformat(),
-        },
-    )
+    with _jobs_file_lock:
+        job = resolve_job_ref(job_id)
+        if not job:
+            return None
+        return update_job(
+            job["id"],
+            {
+                "enabled": True,
+                "state": "scheduled",
+                "paused_at": None,
+                "paused_reason": None,
+                "next_run_at": _janus_now().isoformat(),
+            },
+        )
 
 
 def trigger_job_unless_paused(job_id: str) -> Tuple[Optional[Dict[str, Any]], bool]:
@@ -994,8 +1049,8 @@ def trigger_job_unless_paused(job_id: str) -> Tuple[Optional[Dict[str, Any]], bo
 
     Returns ``(job, triggered)``: ``(None, False)`` for an unknown job,
     ``(job, False)`` when it is paused or disabled.  The check and the
-    trigger happen under the jobs lock, so a pause in this process can't
-    land between them.  Used by event-driven triggers (webhook routes).
+    trigger happen under the jobs lock, so a pause can't land between
+    them.  Used by event-driven triggers (webhook routes).
     """
     with _jobs_file_lock:
         job = resolve_job_ref(job_id)
@@ -1008,24 +1063,25 @@ def trigger_job_unless_paused(job_id: str) -> Tuple[Optional[Dict[str, Any]], bo
 
 def remove_job(job_id: str) -> bool:
     """Remove a job by ID or name."""
-    job = resolve_job_ref(job_id)
-    if not job:
+    with _jobs_file_lock:
+        job = resolve_job_ref(job_id)
+        if not job:
+            return False
+        canonical_id = job["id"]
+        jobs = load_jobs()
+        original_len = len(jobs)
+        jobs = [j for j in jobs if j["id"] != canonical_id]
+        if len(jobs) < original_len:
+            # Resolve the output dir BEFORE saving so a legacy unsafe ID (e.g.
+            # left over from before the create-time guard) fails closed without
+            # half-applying the removal.
+            job_output_dir = _job_output_dir(canonical_id)
+            save_jobs(jobs)
+            # Clean up output directory to prevent orphaned dirs accumulating
+            if job_output_dir.exists():
+                shutil.rmtree(job_output_dir)
+            return True
         return False
-    canonical_id = job["id"]
-    jobs = load_jobs()
-    original_len = len(jobs)
-    jobs = [j for j in jobs if j["id"] != canonical_id]
-    if len(jobs) < original_len:
-        # Resolve the output dir BEFORE saving so a legacy unsafe ID (e.g.
-        # left over from before the create-time guard) fails closed without
-        # half-applying the removal.
-        job_output_dir = _job_output_dir(canonical_id)
-        save_jobs(jobs)
-        # Clean up output directory to prevent orphaned dirs accumulating
-        if job_output_dir.exists():
-            shutil.rmtree(job_output_dir)
-        return True
-    return False
 
 
 def mark_job_run(job_id: str, success: bool, error: Optional[str] = None,
