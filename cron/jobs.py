@@ -570,19 +570,20 @@ def load_jobs() -> List[Dict[str, Any]]:
 
     try:
         with open(jobs_file, 'r', encoding='utf-8') as f:
-            data = json.load(f)
+            raw = f.read()
+    except IOError as e:
+        logger.error("IOError reading jobs.json: %s", e)
+        raise RuntimeError(f"Failed to read cron database: {e}") from e
+    try:
+        data = json.loads(raw)
     except json.JSONDecodeError:
         # Retry with strict=False to handle bare control chars in string values
         _strict_retry = True
         try:
-            with open(jobs_file, 'r', encoding='utf-8') as f:
-                data = json.loads(f.read(), strict=False)
+            data = json.loads(raw, strict=False)
         except Exception as e:
             logger.error("Failed to auto-repair jobs.json: %s", e)
             raise RuntimeError(f"Cron database corrupted and unrepairable: {e}") from e
-    except IOError as e:
-        logger.error("IOError reading jobs.json: %s", e)
-        raise RuntimeError(f"Failed to read cron database: {e}") from e
 
     # Validate the top-level JSON shape: accept a dict (expected) or a bare
     # list (auto-repair). Anything else (str/number/null) is corruption that
@@ -592,20 +593,38 @@ def load_jobs() -> List[Dict[str, Any]]:
         jobs = data.get("jobs", [])
         if _strict_retry and jobs:
             # Hit control-character corruption — rewrite with proper escaping.
-            save_jobs(jobs)
-            logger.warning("Auto-repaired jobs.json (had invalid control characters)")
+            _repair_jobs_file(jobs_file, raw, jobs, "had invalid control characters")
         return jobs
     if isinstance(data, list):
         # Bare array — likely saved/edited outside save_jobs(). Wrap it back
         # into the expected {"jobs": [...]} structure.
         if data:
-            save_jobs(data)
-            logger.warning("Auto-repaired jobs.json (bare list wrapped as dict)")
+            _repair_jobs_file(jobs_file, raw, data, "bare list wrapped as dict")
         return data
 
     raise RuntimeError(
         f"Cron database corrupted: expected {{'jobs': [...]}}, got {type(data).__name__}"
     )
+
+
+def _repair_jobs_file(
+    jobs_file: Path, read_text: str, jobs: List[Dict[str, Any]], what: str
+) -> None:
+    """Rewrite a jobs file that load_jobs could read but save_jobs wouldn't write.
+
+    load_jobs' callers may hold no lock (dashboard reads don't), so take it
+    here, and rewrite only if the file still holds what was read: a writer
+    that saved since then wrote a well-formed, newer list.
+    """
+    with _jobs_file_lock:
+        try:
+            current = jobs_file.read_text(encoding="utf-8")
+        except OSError:
+            return
+        if current != read_text:
+            return
+        save_jobs(jobs)
+    logger.warning("Auto-repaired jobs.json (%s)", what)
 
 
 def save_jobs(jobs: List[Dict[str, Any]]):

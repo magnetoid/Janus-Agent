@@ -1172,6 +1172,131 @@ class TestCrudWritesBesideTheTicker:
         assert final["last_status"] == "ok"
 
 
+class TestLoadJobsRepair:
+    """load_jobs rewrites a jobs.json it can read but save_jobs wouldn't write.
+
+    Readers such as the dashboard take no lock, so the rewrite must not drop
+    a save that an editor or the ticker made after the reader read the file.
+    """
+
+    @staticmethod
+    def _write_bare_list(tmp_cron_dir):
+        import json
+
+        jobs_file = tmp_cron_dir / "cron" / "jobs.json"
+        jobs_file.write_text(json.dumps(load_jobs()), encoding="utf-8")
+        return jobs_file
+
+    @staticmethod
+    def _load_on_a_reader_thread():
+        errors: list = []
+
+        def read():
+            try:
+                load_jobs()
+            except BaseException as exc:  # surfaced by the caller's assertion
+                errors.append(exc)
+
+        reader = threading.Thread(target=read, name="reader", daemon=True)
+        reader.start()
+        return reader, errors
+
+    @staticmethod
+    def _start_writer(job_id, errors):
+        def write():
+            try:
+                update_job(job_id, {"name": "after"})
+            except BaseException as exc:
+                errors.append(exc)
+
+        writer = threading.Thread(target=write, daemon=True)
+        writer.start()
+        return writer
+
+    def test_a_bare_list_is_rewritten_as_the_jobs_document(self, tmp_cron_dir):
+        import json
+
+        job = create_job(prompt="p", schedule="every 1h")
+        jobs_file = self._write_bare_list(tmp_cron_dir)
+
+        assert [j["id"] for j in load_jobs()] == [job["id"]]
+        assert [j["id"] for j in json.loads(jobs_file.read_text(encoding="utf-8"))["jobs"]] == [job["id"]]
+
+    def test_control_characters_are_rewritten_escaped(self, tmp_cron_dir):
+        import json
+
+        job = create_job(prompt="p", schedule="every 1h", name="tab")
+        jobs_file = tmp_cron_dir / "cron" / "jobs.json"
+        # A raw tab inside a JSON string: strict json.loads rejects it.
+        raw = jobs_file.read_text(encoding="utf-8").replace('"tab"', '"a\tb"')
+        jobs_file.write_text(raw, encoding="utf-8")
+        with pytest.raises(json.JSONDecodeError):
+            json.loads(raw)
+
+        assert get_job(job["id"])["name"] == "a\tb"
+        assert json.loads(jobs_file.read_text(encoding="utf-8"))["jobs"][0]["name"] == "a\tb"
+
+    def test_repair_holds_the_lock_while_it_saves(self, tmp_cron_dir, monkeypatch):
+        """An edit that starts during the repair's save lands after it."""
+        import cron.jobs as jobs_mod
+
+        job = create_job(prompt="p", schedule="every 1h", name="before")
+        self._write_bare_list(tmp_cron_dir)
+        real_save_jobs = jobs_mod.save_jobs
+        errors: list = []
+        writers: list = []
+
+        def save_jobs_with_an_edit_racing(jobs):
+            if threading.current_thread().name == "reader" and not writers:
+                writers.append(self._start_writer(job["id"], errors))
+                # An unlocked repair lets the edit finish here, then
+                # overwrites it. A locked one makes the edit wait.
+                writers[0].join(timeout=0.5)
+            real_save_jobs(jobs)
+
+        monkeypatch.setattr(jobs_mod, "save_jobs", save_jobs_with_an_edit_racing)
+        reader, read_errors = self._load_on_a_reader_thread()
+        reader.join(timeout=10)
+        assert writers, "load_jobs didn't repair the file"
+        writers[0].join(timeout=10)
+
+        assert not reader.is_alive() and not writers[0].is_alive()
+        assert not errors and not read_errors, errors + read_errors
+        assert get_job(job["id"])["name"] == "after"
+
+    def test_repair_skips_a_file_saved_since_it_was_read(self, tmp_cron_dir, monkeypatch):
+        """A save between the read and the repair is newer; keep it."""
+        import cron.jobs as jobs_mod
+
+        job = create_job(prompt="p", schedule="every 1h", name="before")
+        self._write_bare_list(tmp_cron_dir)
+        real_lock = jobs_mod._jobs_file_lock
+        errors: list = []
+        writers: list = []
+
+        start_writer = self._start_writer
+
+        class LockWithAnEditFirst:
+            def __enter__(self):
+                if threading.current_thread().name == "reader" and not writers:
+                    writers.append(start_writer(job["id"], errors))
+                    writers[0].join(timeout=10)
+                return real_lock.__enter__()
+
+            def __exit__(self, *exc_info):
+                return real_lock.__exit__(*exc_info)
+
+        monkeypatch.setattr(jobs_mod, "_jobs_file_lock", LockWithAnEditFirst())
+        reader, read_errors = self._load_on_a_reader_thread()
+        reader.join(timeout=10)
+
+        assert not reader.is_alive()
+        assert writers, "load_jobs repaired the file without taking the jobs lock"
+        assert not writers[0].is_alive()
+        assert not errors and not read_errors, errors + read_errors
+        assert get_job(job["id"])["name"] == "after"
+
+
 class TestSaveJobOutput:
     def test_creates_output_file(self, tmp_cron_dir):
         output_file = save_job_output("test123", "# Results\nEverything ok.")
