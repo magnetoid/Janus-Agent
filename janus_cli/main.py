@@ -7756,7 +7756,7 @@ def _print_curator_first_run_notice() -> None:
     print("  Preview now:  janus curator run --dry-run")
     print("  Pause it:     janus curator pause")
     print(
-        "  Docs:         https://github.com/magnetoid/janus"
+        "  Docs:         https://github.com/magnetoid/Janus-Agent"
     )
 
 
@@ -8000,7 +8000,7 @@ def _update_via_zip(args):
         )
         sys.exit(1)
     zip_url = (
-        f"https://github.com/magnetoid/janus/archive/refs/heads/{branch}.zip"
+        f"https://github.com/magnetoid/Janus-Agent/archive/refs/heads/{branch}.zip"
     )
 
     print("→ Downloading latest version...")
@@ -8393,13 +8393,15 @@ def _discard_stashed_changes(
 # Fork detection and upstream management for `janus update`
 # =========================================================================
 
+OFFICIAL_REPO_URL = "https://github.com/magnetoid/Janus-Agent.git"
+# Clones made before the repo was renamed from magnetoid/janus keep that
+# origin URL.  GitHub redirects it, so they still track the official repo.
 OFFICIAL_REPO_URLS = {
+    OFFICIAL_REPO_URL,
+    "git@github.com:magnetoid/Janus-Agent.git",
     "https://github.com/magnetoid/janus.git",
     "git@github.com:magnetoid/janus.git",
-    "https://github.com/magnetoid/janus",
-    "git@github.com:magnetoid/janus",
 }
-OFFICIAL_REPO_URL = "https://github.com/magnetoid/janus.git"
 SKIP_UPSTREAM_PROMPT_FILE = ".skip_upstream_prompt"
 
 
@@ -8423,12 +8425,13 @@ def _is_fork(origin_url: Optional[str]) -> bool:
     """Check if the origin remote points to a fork (not the official repo)."""
     if not origin_url:
         return False
-    # Normalize URL for comparison (strip trailing .git if present)
-    normalized = origin_url.rstrip("/")
+    # Normalize URL for comparison: GitHub names are case-insensitive, and
+    # a trailing slash or .git doesn't change the repo.
+    normalized = origin_url.rstrip("/").lower()
     if normalized.endswith(".git"):
         normalized = normalized[:-4]
     for official in OFFICIAL_REPO_URLS:
-        official_normalized = official.rstrip("/")
+        official_normalized = official.rstrip("/").lower()
         if official_normalized.endswith(".git"):
             official_normalized = official_normalized[:-4]
         if normalized == official_normalized:
@@ -8533,7 +8536,7 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path) -> None:
         # Ask user if they want to add upstream
         print()
         print("ℹ Your fork is not tracking the official Janus repository.")
-        print("  This means you may miss updates from magnetoid/janus.")
+        print("  This means you may miss updates from magnetoid/Janus-Agent.")
         print()
         try:
             response = (
@@ -8547,7 +8550,7 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path) -> None:
             print("→ Adding upstream remote...")
             if _add_upstream_remote(git_cmd, cwd):
                 print(
-                    "  ✓ Added upstream: https://github.com/magnetoid/janus.git"
+                    "  ✓ Added upstream: https://github.com/magnetoid/Janus-Agent.git"
                 )
                 has_upstream = True
             else:
@@ -8555,7 +8558,7 @@ def _sync_with_upstream_if_needed(git_cmd: list[str], cwd: Path) -> None:
                 return
         else:
             print(
-                "  Skipped. Run 'git remote add upstream https://github.com/magnetoid/janus.git' to add later."
+                "  Skipped. Run 'git remote add upstream https://github.com/magnetoid/Janus-Agent.git' to add later."
             )
             _mark_skip_upstream_prompt()
             return
@@ -10390,7 +10393,7 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
                 return
             print("✗ Not a git repository. Please reinstall:")
             print(
-                "  curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash"
+                "  curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash"
             )
             sys.exit(1)
 
@@ -13089,7 +13092,7 @@ def main():
             "Manage the fallback provider chain.  Fallback providers are tried "
             "in order when the primary model fails with rate-limit, overload, or "
             "connection errors.  See: "
-            "https://github.com/magnetoid/janus"
+            "https://github.com/magnetoid/Janus-Agent"
         ),
     )
     fallback_subparsers = fallback_parser.add_subparsers(dest="fallback_command")
@@ -13127,7 +13130,7 @@ def main():
             "Pull API keys from an external secret manager at process startup "
             "instead of storing them in ~/.janus/.env.  Currently supports "
             "Bitwarden Secrets Manager.  See: "
-            "https://github.com/magnetoid/janus"
+            "https://github.com/magnetoid/Janus-Agent"
         ),
     )
     secrets_subparsers = secrets_parser.add_subparsers(dest="secrets_command")

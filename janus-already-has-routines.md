@@ -149,11 +149,11 @@ janus webhook subscribe pr-review \
   --deliver github_comment
 ```
 
-Full automation templates gallery: [github.com/magnetoid/janus/guides/automation-templates](https://github.com/magnetoid/janus)
+Full automation templates gallery: [github.com/magnetoid/Janus-Agent/guides/automation-templates](https://github.com/magnetoid/Janus-Agent)
 
-Documentation: [github.com/magnetoid/janus](https://github.com/magnetoid/janus)
+Documentation: [github.com/magnetoid/Janus-Agent](https://github.com/magnetoid/Janus-Agent)
 
-GitHub: [github.com/magnetoid/janus](https://github.com/magnetoid/janus)
+GitHub: [github.com/magnetoid/Janus-Agent](https://github.com/magnetoid/Janus-Agent)
 
 ---
 

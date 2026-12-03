@@ -79,7 +79,7 @@ def _discord_request(
         headers={
             "Authorization": f"Bot {token}",
             "Content-Type": "application/json",
-            "User-Agent": "Janus-Agent (https://github.com/magnetoid/janus)",
+            "User-Agent": "Janus-Agent (https://github.com/magnetoid/Janus-Agent)",
         },
     )
 

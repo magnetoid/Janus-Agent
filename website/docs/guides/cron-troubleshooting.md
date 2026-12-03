@@ -214,7 +214,7 @@ If you've worked through this guide and the issue persists:
 
 1. Run the job with `janus cron run <job_id>` (fires on next gateway tick) and watch for errors in the chat output
 2. Check `~/.janus/logs/agent.log` for scheduler messages and `~/.janus/logs/errors.log` for warnings
-3. Open an issue at [github.com/magnetoid/janus](https://github.com/magnetoid/janus) with:
+3. Open an issue at [github.com/magnetoid/Janus-Agent](https://github.com/magnetoid/Janus-Agent) with:
    - The job ID and schedule
    - The delivery target
    - What you expected vs. what happened

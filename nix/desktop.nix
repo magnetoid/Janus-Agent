@@ -101,7 +101,7 @@ stdenv.mkDerivation {
 
   meta = with lib; {
     description = "Native Electron desktop shell for Janus Agent";
-    homepage = "https://github.com/magnetoid/janus";
+    homepage = "https://github.com/magnetoid/Janus-Agent";
     license = licenses.mit;
     platforms = platforms.unix;
     mainProgram = "janus-desktop";

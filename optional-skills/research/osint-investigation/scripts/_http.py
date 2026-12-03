@@ -13,7 +13,7 @@ import urllib.request
 
 DEFAULT_UA = (
     "janus-osint-investigation/0.2 "
-    "(+https://github.com/magnetoid/janus; "
+    "(+https://github.com/magnetoid/Janus-Agent; "
     "set JANUS_OSINT_UA env var to identify yourself per "
     "Wikimedia / SEC fair-use guidance)"
 )

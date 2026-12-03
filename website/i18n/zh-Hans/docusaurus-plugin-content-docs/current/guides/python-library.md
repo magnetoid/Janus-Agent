@@ -15,19 +15,19 @@ Janus 不仅仅是一个 CLI 工具。你可以直接导入 `AIAgent`，在自�
 直接从仓库安装 Janus：
 
 ```bash
-pip install git+https://github.com/magnetoid/janus.git
+pip install git+https://github.com/magnetoid/Janus-Agent.git
 ```
 
 或使用 [uv](https://docs.astral.sh/uv/)：
 
 ```bash
-uv pip install git+https://github.com/magnetoid/janus.git
+uv pip install git+https://github.com/magnetoid/Janus-Agent.git
 ```
 
 也可以在 `requirements.txt` 中固定版本：
 
 ```text
-janus-agent @ git+https://github.com/magnetoid/janus.git
+janus-agent @ git+https://github.com/magnetoid/Janus-Agent.git
 ```
 
 :::tip

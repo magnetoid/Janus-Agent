@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 
 PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 
-_DOCS_BASE = "https://github.com/magnetoid/janus"
+_DOCS_BASE = "https://github.com/magnetoid/Janus-Agent"
 
 
 def _model_config_dict(config: Dict[str, Any]) -> Dict[str, Any]:
@@ -1886,7 +1886,7 @@ def _setup_slack():
     print_info("   3. Install to Workspace: Settings → Install App")
     print_info("   4. After installing, invite the bot to channels: /invite @YourBot")
     print()
-    print_info("   Full guide: https://github.com/magnetoid/janus")
+    print_info("   Full guide: https://github.com/magnetoid/Janus-Agent")
     print()
 
     # Generate and write manifest up-front so the user can paste it into
@@ -2173,7 +2173,7 @@ def _setup_webhooks():
     print_warning("   internet. For security, run the gateway in a sandboxed environment")
     print_warning("   (Docker, VM, etc.) to limit blast radius from prompt injection.")
     print()
-    print_info("   Full guide: https://github.com/magnetoid/janus")
+    print_info("   Full guide: https://github.com/magnetoid/Janus-Agent")
     print()
 
     port = prompt("Webhook port (default 8644)")
@@ -2200,7 +2200,7 @@ def _setup_webhooks():
     print_info("      http://your-server:8644/webhooks/<route-name>")
     print()
     print_info("   Route configuration guide:")
-    print_info("   https://github.com/magnetoid/janus")
+    print_info("   https://github.com/magnetoid/Janus-Agent")
     print()
     print_info("   Open config in your editor:  janus config edit")
     print_info("   Open config in your editor:  janus config edit")

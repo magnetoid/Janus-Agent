@@ -170,7 +170,7 @@ You no longer need to wrap `janus update` in `screen` or `tmux` to survive a ter
 janus version
 ```
 
-Compare against the latest release at the [GitHub releases page](https://github.com/magnetoid/janus/releases).
+Compare against the latest release at the [GitHub releases page](https://github.com/magnetoid/Janus-Agent/releases).
 
 ### Updating from Messaging Platforms
 

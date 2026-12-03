@@ -130,7 +130,7 @@ the janus-agent repo, so maintainers have reviewed each entry before it shipped 
 `transport.command:` invocation.
 
 Manifests live at
-[`optional-mcps/<name>/manifest.yaml`](https://github.com/magnetoid/janus/tree/main/optional-mcps)
+[`optional-mcps/<name>/manifest.yaml`](https://github.com/magnetoid/Janus-Agent/tree/main/optional-mcps)
 on GitHub. The picker also prints the manifest's `source:` URL at install
 time so you can quickly verify the upstream repo.
 
@@ -170,7 +170,7 @@ MCPs are never auto-updated. Re-run `janus mcp install <name>` to refresh
 after a Janus update if a manifest version changed.
 
 To add an MCP to the catalog, open a PR against
-[`optional-mcps/`](https://github.com/magnetoid/janus/tree/main/optional-mcps).
+[`optional-mcps/`](https://github.com/magnetoid/Janus-Agent/tree/main/optional-mcps).
 
 ## Two kinds of MCP servers
 

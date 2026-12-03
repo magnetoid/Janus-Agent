@@ -10,21 +10,21 @@ Get Janus Agent up and running in under two minutes!
 
 ## Quick Install
 ### With the Janus Desktop installer on macOS or Windows (recommended)
-To easily install the command-line and desktop applications, [download the Janus Desktop installer](https://github.com/magnetoid/janus) from our website and run it.
+To easily install the command-line and desktop applications, [download the Janus Desktop installer](https://github.com/magnetoid/Janus-Agent) from our website and run it.
 
 ### Without Janus Desktop:
 For a command-line only install without Janus Desktop, run:
 
 #### Linux / macOS / WSL2 / Android (Termux)
 ```bash
-curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 ```
 
 #### Windows (native)
 
 Run in powershell:
 ```powershell
-iex (irm https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.ps1) 
+iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
 
 If you want to install & run Janus Desktop after a command-line only install, simply run
@@ -109,12 +109,12 @@ Running Janus as a dedicated unprivileged user (e.g. a `janus` systemd service a
 
 2. **As the unprivileged service user**, run the regular installer. It will detect the missing sudo, skip `--with-deps`, and install Chromium into the user's local Playwright cache:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash
+   curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
    ```
 
    If you want to skip the Playwright step entirely — for example because you're running headless and don't need browser automation — pass `--skip-browser`:
    ```bash
-   curl -fsSL https://raw.githubusercontent.com/magnetoid/janus/main/scripts/install.sh | bash -s -- --skip-browser
+   curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash -s -- --skip-browser
    ```
 
 3. **Make `janus` available to the service user's shells.** The installer writes the launcher to `~/.local/bin/janus`. System service accounts often have a minimal PATH that doesn't include `~/.local/bin`. Either add it to the user's environment, or symlink the launcher into a system location:

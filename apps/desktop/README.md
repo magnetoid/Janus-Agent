@@ -1,9 +1,9 @@
 # Janus Desktop ☤
 
 <p align="center">
-  <a href="https://github.com/magnetoid/janus/releases"><img src="https://img.shields.io/badge/Download-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-FFD700?style=for-the-badge" alt="Download"></a>
-  <a href="https://github.com/magnetoid/janus"><img src="https://img.shields.io/badge/Docs-janus.cloud-industry.com-FFD700?style=for-the-badge" alt="Documentation"></a>
-  <a href="https://github.com/magnetoid/janus/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent/releases"><img src="https://img.shields.io/badge/Download-macOS%20%C2%B7%20Windows%20%C2%B7%20Linux-FFD700?style=for-the-badge" alt="Download"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Docs-janus.cloud-industry.com-FFD700?style=for-the-badge" alt="Documentation"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
 </p>
 
 **The native desktop app for [Janus Agent](../../README.md) — the self-improving AI agent from [Cloud Industry](https://cloud-industry.com).** Same agent, same skills, same memory as the CLI and gateway, in a polished native window — chat with streaming tool output, side-by-side previews, a file browser, voice, and settings, no terminal required. Available for **macOS, Windows, and Linux**.
@@ -33,7 +33,7 @@ It builds and launches the GUI against your existing install — same config, ke
 
 ### Prebuilt installers
 
-Prebuilt installers are built and distributed via [the Janus Desktop website.](https://github.com/magnetoid/janus).
+Prebuilt installers are built and distributed via [the Janus Desktop website.](https://github.com/magnetoid/Janus-Agent).
 
 ---
 
@@ -127,8 +127,8 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\janus\janus-agent\venv"
 
 ## Community
 
-- 📖 [Documentation](https://github.com/magnetoid/janus)
-- 🐛 [Issues](https://github.com/magnetoid/janus/issues)
+- 📖 [Documentation](https://github.com/magnetoid/Janus-Agent)
+- 🐛 [Issues](https://github.com/magnetoid/Janus-Agent/issues)
 
 ---
 

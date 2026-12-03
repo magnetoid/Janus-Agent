@@ -133,7 +133,7 @@ JANUS_AGENT_HELP_GUIDANCE = (
     "You run on Janus Agent (by Cloud Industry). When the user needs help with "
     "Janus itself — configuring, setting up, using, extending, or troubleshooting "
     "it — or when you need to understand your own features, tools, or capabilities, "
-    "the documentation at https://github.com/magnetoid/janus is your "
+    "the documentation at https://github.com/magnetoid/Janus-Agent is your "
     "authoritative reference and always holds the latest, most up-to-date "
     "information. Load the `janus-agent` skill with skill_view(name='janus-agent') "
     "for additional guidance and proven workflows, but treat the docs as the source "

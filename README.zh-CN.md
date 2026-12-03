@@ -5,8 +5,8 @@
 # Janus Agent ☤
 
 <p align="center">
-  <a href="https://github.com/magnetoid/janus"><img src="https://img.shields.io/badge/Docs-GitHub-FFD700?style=for-the-badge" alt="Documentation"></a>
-  <a href="https://github.com/magnetoid/janus/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Docs-GitHub-FFD700?style=for-the-badge" alt="Documentation"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
   <a href="https://cloud-industry.com"><img src="https://img.shields.io/badge/Built%20by-Cloud%20Industry-blueviolet?style=for-the-badge" alt="Built by Cloud Industry"></a>
   <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-lightgrey?style=for-the-badge" alt="English"></a>
 </p>
@@ -30,7 +30,7 @@
 ## 快速安装
 
 ```bash
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh
 ```
@@ -39,7 +39,7 @@ cd janus
 
 支持 Linux、macOS、WSL2 和 Android (Termux)。安装程序会自动处理平台特定的配置。
 
-> **Android / Termux：** 已测试的手动安装路径请参考 [Termux 指南](https://github.com/magnetoid/janus)。在 Termux 上，Janus 会安装精选的 `.[termux]` 扩展，因为完整的 `.[all]` 扩展会拉取 Android 不兼容的语音依赖。
+> **Android / Termux：** 已测试的手动安装路径请参考 [Termux 指南](https://github.com/magnetoid/Janus-Agent)。在 Termux 上，Janus 会安装精选的 `.[termux]` 扩展，因为完整的 `.[all]` 扩展会拉取 Android 不兼容的语音依赖。
 >
 > **Windows：** 原生 Windows 不受支持。请安装 [WSL2](https://learn.microsoft.com/zh-cn/windows/wsl/install) 并运行上述命令。
 
@@ -66,7 +66,7 @@ janus update       # 更新到最新版本
 janus doctor       # 诊断问题
 ```
 
-📖 **[完整文档 →](https://github.com/magnetoid/janus)**
+📖 **[完整文档 →](https://github.com/magnetoid/Janus-Agent)**
 
 ---
 
@@ -86,31 +86,31 @@ Janus 有两种入口：用 `janus` 启动终端 UI，或运行网关从 Telegra
 | 中断当前工作 | `Ctrl+C` 或发送新消息 | `/stop` 或发送新消息 |
 | 平台特定状态 | `/platforms` | `/status`、`/sethome` |
 
-完整命令列表请参阅 [CLI 指南](https://github.com/magnetoid/janus) 和 [消息网关指南](https://github.com/magnetoid/janus)。
+完整命令列表请参阅 [CLI 指南](https://github.com/magnetoid/Janus-Agent) 和 [消息网关指南](https://github.com/magnetoid/Janus-Agent)。
 
 ---
 
 ## 文档
 
-所有文档位于 **[github.com/magnetoid/janus](https://github.com/magnetoid/janus)**：
+所有文档位于 **[github.com/magnetoid/Janus-Agent](https://github.com/magnetoid/Janus-Agent)**：
 
 | 章节 | 内容 |
 |------|------|
-| [快速开始](https://github.com/magnetoid/janus) | 安装 → 设置 → 2 分钟内开始首次对话 |
-| [CLI 使用](https://github.com/magnetoid/janus) | 命令、快捷键、人格、会话 |
-| [配置](https://github.com/magnetoid/janus) | 配置文件、提供商、模型、所有选项 |
-| [消息网关](https://github.com/magnetoid/janus) | Telegram、Discord、Slack、WhatsApp、Signal、Home Assistant |
-| [安全](https://github.com/magnetoid/janus) | 命令审批、DM 配对、容器隔离 |
-| [工具与工具集](https://github.com/magnetoid/janus) | 40+ 工具、工具集系统、终端后端 |
-| [技能系统](https://github.com/magnetoid/janus) | 过程记忆、技能中心、创建技能 |
-| [记忆](https://github.com/magnetoid/janus) | 持久记忆、用户画像、最佳实践 |
-| [MCP 集成](https://github.com/magnetoid/janus) | 连接任意 MCP 服务器扩展能力 |
-| [定时调度](https://github.com/magnetoid/janus) | 定时任务与平台投递 |
-| [上下文文件](https://github.com/magnetoid/janus) | 影响每次对话的项目上下文 |
-| [架构](https://github.com/magnetoid/janus) | 项目结构、代理循环、关键类 |
-| [贡献](https://github.com/magnetoid/janus) | 开发设置、PR 流程、代码风格 |
-| [CLI 参考](https://github.com/magnetoid/janus) | 所有命令和标志 |
-| [环境变量](https://github.com/magnetoid/janus) | 完整环境变量参考 |
+| [快速开始](https://github.com/magnetoid/Janus-Agent) | 安装 → 设置 → 2 分钟内开始首次对话 |
+| [CLI 使用](https://github.com/magnetoid/Janus-Agent) | 命令、快捷键、人格、会话 |
+| [配置](https://github.com/magnetoid/Janus-Agent) | 配置文件、提供商、模型、所有选项 |
+| [消息网关](https://github.com/magnetoid/Janus-Agent) | Telegram、Discord、Slack、WhatsApp、Signal、Home Assistant |
+| [安全](https://github.com/magnetoid/Janus-Agent) | 命令审批、DM 配对、容器隔离 |
+| [工具与工具集](https://github.com/magnetoid/Janus-Agent) | 40+ 工具、工具集系统、终端后端 |
+| [技能系统](https://github.com/magnetoid/Janus-Agent) | 过程记忆、技能中心、创建技能 |
+| [记忆](https://github.com/magnetoid/Janus-Agent) | 持久记忆、用户画像、最佳实践 |
+| [MCP 集成](https://github.com/magnetoid/Janus-Agent) | 连接任意 MCP 服务器扩展能力 |
+| [定时调度](https://github.com/magnetoid/Janus-Agent) | 定时任务与平台投递 |
+| [上下文文件](https://github.com/magnetoid/Janus-Agent) | 影响每次对话的项目上下文 |
+| [架构](https://github.com/magnetoid/Janus-Agent) | 项目结构、代理循环、关键类 |
+| [贡献](https://github.com/magnetoid/Janus-Agent) | 开发设置、PR 流程、代码风格 |
+| [CLI 参考](https://github.com/magnetoid/Janus-Agent) | 所有命令和标志 |
+| [环境变量](https://github.com/magnetoid/Janus-Agent) | 完整环境变量参考 |
 
 ---
 
@@ -145,12 +145,12 @@ janus claw migrate --overwrite  # 覆盖已有冲突
 
 ## 贡献
 
-欢迎贡献！请参阅 [贡献指南](https://github.com/magnetoid/janus) 了解开发设置、代码风格和 PR 流程。
+欢迎贡献！请参阅 [贡献指南](https://github.com/magnetoid/Janus-Agent) 了解开发设置、代码风格和 PR 流程。
 
 贡献者快速开始——克隆并使用 `setup-janus.sh`：
 
 ```bash
-git clone https://github.com/magnetoid/janus.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh
 ./janus
@@ -171,8 +171,8 @@ python -m pytest tests/ -q
 ## 社区
 
 - 📚 [技能中心](https://agentskills.io)
-- 🐛 [问题反馈](https://github.com/magnetoid/janus/issues)
-- 💡 [讨论区](https://github.com/magnetoid/janus/discussions)
+- 🐛 [问题反馈](https://github.com/magnetoid/Janus-Agent/issues)
+- 💡 [讨论区](https://github.com/magnetoid/Janus-Agent/discussions)
 - 🔌 [JanusClaw](https://github.com/AaronWong1999/janusclaw) — 社区微信桥接：在同一微信账号上运行 Janus Agent 和 OpenClaw。
 
 ---

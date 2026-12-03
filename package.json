@@ -27,13 +27,13 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/magnetoid/janus.git"
+    "url": "git+https://github.com/magnetoid/Janus-Agent.git"
   },
   "license": "MIT",
   "bugs": {
-    "url": "https://github.com/magnetoid/janus/issues"
+    "url": "https://github.com/magnetoid/Janus-Agent/issues"
   },
-  "homepage": "https://github.com/magnetoid/janus#readme",
+  "homepage": "https://github.com/magnetoid/Janus-Agent#readme",
   "dependencies": {
     "@streamdown/math": "^1.0.2",
     "agent-browser": "^0.26.0"
