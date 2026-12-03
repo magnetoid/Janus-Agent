@@ -30,7 +30,7 @@
 ## 快速安装
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh
 ```
@@ -150,7 +150,7 @@ janus claw migrate --overwrite  # 覆盖已有冲突
 贡献者快速开始——克隆并使用 `setup-janus.sh`：
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh
 ./janus

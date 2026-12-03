@@ -81,7 +81,7 @@ This isn't a quality bar — it's a coupling-and-maintenance decision. Memory pr
 ### Clone and install
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus-agent
 cd janus-agent
 
 # Create venv with Python 3.11

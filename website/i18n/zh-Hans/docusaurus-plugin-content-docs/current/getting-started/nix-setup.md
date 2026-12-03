@@ -50,7 +50,7 @@ janus chat
 <summary><strong>从本地克隆构建</strong></summary>
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus-agent
 cd janus-agent
 nix build
 ./result/bin/janus setup

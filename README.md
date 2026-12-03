@@ -129,7 +129,7 @@ Dependencies install hash-verified from `uv.lock`, so a tampered transitive pack
 <summary><b>Developers — install from a clone</b></summary>
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh
 ```
@@ -139,7 +139,7 @@ cd janus
 On Termux, install the curated `.[termux]` extra instead of `.[all]` (the full extra pulls Android-incompatible voice dependencies):
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git && cd janus
+git clone https://github.com/magnetoid/Janus-Agent.git janus && cd janus
 uv venv .venv --python 3.11 && source .venv/bin/activate
 uv pip install -e ".[termux]"
 ```
@@ -147,7 +147,7 @@ uv pip install -e ".[termux]"
 Windows (native, PowerShell) from a clone:
 
 ```powershell
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 uv venv .venv --python 3.11
 .\.venv\Scripts\Activate.ps1
@@ -279,7 +279,7 @@ janus claw migrate           # Import an OpenClaw install (settings, memories, s
 We welcome contributions! See the [Contributing Guide](website/docs/developer-guide/contributing.md) for setup, code style, and PR process.
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh          # installs uv, venv, .[all], symlinks ~/.local/bin/janus
 ./janus                   # auto-detects the venv — no need to `source` first

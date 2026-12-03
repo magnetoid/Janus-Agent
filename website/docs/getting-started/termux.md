@@ -80,7 +80,7 @@ Why these packages?
 ### 2. Clone Janus
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus-agent
 cd janus-agent
 ```
 

@@ -41,7 +41,7 @@ description: "如何为 Janus Agent 做贡献 — 开发环境配置、代码风
 ### 克隆与安装
 
 ```bash
-git clone https://github.com/magnetoid/Janus-Agent.git
+git clone https://github.com/magnetoid/Janus-Agent.git janus-agent
 cd janus-agent
 
 # 使用 Python 3.11 创建虚拟环境
