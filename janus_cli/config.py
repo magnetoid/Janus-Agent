@@ -2775,10 +2775,10 @@ DEFAULT_CONFIG = {
     # curated model lists for OpenRouter from this URL,
     # falling back to the in-repo snapshot on network failure.  Lets us
     # update model picker lists without shipping a janus-agent release.
-    # The default URL is served by the docs site GitHub Pages deploy.
+    # The default URL is the manifest committed on main.
     "model_catalog": {
         "enabled": True,
-        "url": "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json",
+        "url": "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/website/static/api/model-catalog.json",
         # Disk cache TTL in hours.  Beyond this, the CLI refetches on the
         # next /model or `janus model` invocation; network failures
         # silently fall back to the stale cache.
@@ -3105,7 +3105,7 @@ DEFAULT_CONFIG = {
 
 
     # Config schema version - bump this when adding new required fields
-    "_config_version": 29,
+    "_config_version": 30,
 }
 
 # =============================================================================
@@ -5385,6 +5385,26 @@ def migrate_config(interactive: bool = True, quiet: bool = False) -> Dict[str, A
             if not quiet:
                 print("  ✓ skills.guard_agent_created → auto "
                       "(scans agent-written skills in headless/cron sessions)")
+
+    if current_ver < 30:
+        # The default model_catalog.url named files that don't exist (the
+        # docs/api/ path) or another project's site, so every refresh failed
+        # over to the fallback.  save_config() materialized whichever default
+        # was current, so rewrite exactly those; a custom URL is kept.
+        past_defaults = {
+            "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
+            "https://raw.githubusercontent.com/magnetoid/janus/main/docs/api/model-catalog.json",
+            "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json",
+        }
+        config = read_raw_config()
+        raw_mc = config.get("model_catalog")
+        if isinstance(raw_mc, dict) and raw_mc.get("url") in past_defaults:
+            raw_mc["url"] = DEFAULT_CONFIG["model_catalog"]["url"]
+            config["model_catalog"] = raw_mc
+            save_config(config)
+            results["config_added"].append("model_catalog.url → published manifest")
+            if not quiet:
+                print("  ✓ Pointed model_catalog.url at the published manifest")
 
     if current_ver < latest_ver and not quiet:
         print(f"Config version: {current_ver} → {latest_ver}")

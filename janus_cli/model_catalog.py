@@ -1,7 +1,8 @@
 """Remote model catalog fetcher.
 
-The Janus docs site hosts a JSON manifest of curated models for providers
-we want to update without shipping a release (currently OpenRouter).
+The repo publishes a JSON manifest of curated models for providers we want
+to update without shipping a release (currently OpenRouter), at
+``website/static/api/model-catalog.json``.
 This module fetches, validates, and caches that manifest,
 falling back to the in-repo hardcoded lists when the network is unavailable.
 
@@ -61,17 +62,13 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 DEFAULT_CATALOG_URL = (
-    "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json"
+    "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/website/static/api/model-catalog.json"
 )
-# Fallback fetch chain. The Docusaurus site is served through Vercel, which
-# occasionally returns HTTP 403 + x-vercel-mitigated: challenge for non-
-# browser clients (urllib, curl). When that happens the disk cache goes
-# stale and new model releases never reach the picker. The raw GitHub URL
-# is the same manifest published from the same repo and is not bot-gated,
-# so we fall through to it whenever the primary URL fails.
-DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (
-    "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/website/static/api/model-catalog.json",
-)
+# Fallback fetch chain.  When the configured URL fails (a self-hosted mirror
+# that is down, or a stale URL saved in config.yaml), fetch the official
+# manifest instead, so the disk cache doesn't freeze and new model releases
+# still reach the picker.  A fallback equal to the configured URL is skipped.
+DEFAULT_CATALOG_FALLBACK_URLS: tuple[str, ...] = (DEFAULT_CATALOG_URL,)
 DEFAULT_TTL_HOURS = 1
 DEFAULT_FETCH_TIMEOUT = 8.0
 SUPPORTED_SCHEMA_VERSION = 1

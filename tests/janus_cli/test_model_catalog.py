@@ -172,7 +172,8 @@ class TestFallbackChain:
     releases (opus 4.8, etc.) never reach the picker.
     """
 
-    PRIMARY = "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json"
+    # A configured mirror that fails.
+    PRIMARY = "https://catalog-mirror.example.com/model-catalog.json"
     FALLBACK = (
         "https://raw.githubusercontent.com/magnetoid/Janus-Agent"
         "/main/website/static/api/model-catalog.json"
@@ -232,6 +233,9 @@ class TestFallbackChain:
         """End-to-end: ``get_catalog`` routes through the fallback helper so
         a primary URL failure transparently produces a working catalog."""
         from janus_cli import model_catalog
+        (isolated_home / "config.yaml").write_text(
+            f"model_catalog:\n  url: {self.PRIMARY}\n", encoding="utf-8"
+        )
         manifest = _valid_manifest()
         calls: list[str] = []
 
@@ -245,7 +249,7 @@ class TestFallbackChain:
             result = model_catalog.get_catalog(force_refresh=True)
 
         assert result == manifest
-        assert self.FALLBACK in calls
+        assert calls == [self.PRIMARY, self.FALLBACK]
 
 
 class TestCuratedAccessors:
@@ -373,3 +377,59 @@ class TestManifestMatchesInRepoLists:
             "Run: python scripts/build_model_catalog.py && "
             "git add website/static/api/model-catalog.json"
         )
+
+
+# -----------------------------------------------------------------------------
+# The default URL must name the manifest this repo publishes.
+# -----------------------------------------------------------------------------
+
+_REPO_ROOT = Path(__file__).resolve().parents[2]
+
+# Every catalog URL an earlier release shipped as its default.  save_config()
+# writes the full merged config to disk, so installs carry these in
+# config.yaml as if the user had chosen them.
+_PAST_DEFAULT_URLS = (
+    "https://hermes-agent.nousresearch.com/docs/api/model-catalog.json",
+    "https://raw.githubusercontent.com/magnetoid/janus/main/docs/api/model-catalog.json",
+    "https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json",
+)
+
+
+class TestDefaultCatalogUrl:
+    def test_default_url_names_a_file_in_the_official_repo(self):
+        from janus_cli import model_catalog
+        from janus_cli.config import DEFAULT_CONFIG
+        from janus_cli.main import OFFICIAL_REPO_URL
+
+        owner_repo = OFFICIAL_REPO_URL.removeprefix("https://github.com/").removesuffix(".git")
+        prefix = f"https://raw.githubusercontent.com/{owner_repo}/main/"
+        for url in (model_catalog.DEFAULT_CATALOG_URL, DEFAULT_CONFIG["model_catalog"]["url"]):
+            assert url.startswith(prefix), url
+            assert (_REPO_ROOT / url.removeprefix(prefix)).is_file(), (
+                f"{url} names a file this repo doesn't have, so every fetch 404s"
+            )
+
+
+def _migrate_with_catalog_url(tmp_path, monkeypatch, url: str) -> str:
+    import yaml
+
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text(f"_config_version: 29\nmodel_catalog:\n  url: {url}\n", encoding="utf-8")
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    from janus_cli.config import migrate_config
+
+    migrate_config(interactive=False, quiet=True)
+    return yaml.safe_load(cfg.read_text(encoding="utf-8"))["model_catalog"]["url"]
+
+
+@pytest.mark.parametrize("past_default", _PAST_DEFAULT_URLS)
+def test_migration_replaces_a_saved_past_default(tmp_path, monkeypatch, past_default):
+    from janus_cli import model_catalog
+
+    url = _migrate_with_catalog_url(tmp_path, monkeypatch, past_default)
+    assert url == model_catalog.DEFAULT_CATALOG_URL
+
+
+def test_migration_keeps_a_custom_catalog_url(tmp_path, monkeypatch):
+    custom = "https://catalog.example.com/my-curation.json"
+    assert _migrate_with_catalog_url(tmp_path, monkeypatch, custom) == custom

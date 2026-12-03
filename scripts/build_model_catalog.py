@@ -16,8 +16,8 @@ Usage::
 
 Output: ``website/static/api/model-catalog.json``
 
-Live URL (after ``deploy-site.yml`` runs on merge to main):
-``https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/docs/api/model-catalog.json``
+Live URL (the committed file on main, so a merge publishes it):
+``https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/website/static/api/model-catalog.json``
 """
 
 from __future__ import annotations
