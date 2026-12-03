@@ -1,7 +1,7 @@
 import { AssistantRuntimeProvider, type ThreadMessage, useExternalStoreRuntime } from '@assistant-ui/react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { useEffect, useState } from 'react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { createRef, type Ref, useEffect, useImperativeHandle, useState } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { Thread } from './thread'
 
@@ -48,6 +48,14 @@ vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) =>
   window.setTimeout(() => callback(performance.now()), 0)
 )
 vi.stubGlobal('cancelAnimationFrame', (id: number) => window.clearTimeout(id))
+
+// vitest runs without globals here, so Testing Library cannot register its own
+// cleanup. Unmount every Thread after each test: a mounted one keeps re-arming
+// frames (the virtualizer's scroll reconcile, the post-run bottom lock) until
+// the environment is torn down, and the next frame then throws
+// "requestAnimationFrame is not defined" as an unhandled error that fails the
+// run even though every test passed.
+afterEach(cleanup)
 
 Element.prototype.scrollTo = function scrollTo() {}
 
@@ -263,6 +271,35 @@ function StreamingHarness() {
   )
 }
 
+interface StreamState {
+  messages: ThreadMessage[]
+  isRunning: boolean
+}
+
+interface StreamControl {
+  update: (next: StreamState) => void
+}
+
+// The test delivers each streamed update itself, so what it sees between two
+// updates does not depend on how quickly a loaded machine fires timers.
+function ControlledStreamHarness({ ref }: { ref: Ref<StreamControl> }) {
+  const [state, setState] = useState<StreamState>({ messages: [userMessage()], isRunning: true })
+
+  useImperativeHandle(ref, () => ({ update: setState }), [])
+
+  const runtime = useExternalStoreRuntime<ThreadMessage>({
+    messages: state.messages,
+    isRunning: state.isRunning,
+    onNew: async () => {}
+  })
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <Thread loading={state.isRunning && state.messages.at(-1)?.role !== 'assistant' ? 'response' : undefined} />
+    </AssistantRuntimeProvider>
+  )
+}
+
 function StaticThreadHarness() {
   const runtime = useExternalStoreRuntime<ThreadMessage>({
     messages: [userMessage(), assistantMessage('complete response', false)],
@@ -381,11 +418,14 @@ describe('assistant-ui streaming renderer', () => {
   })
 
   it('renders assistant text incrementally before completion', async () => {
-    const { container } = render(<StreamingHarness />)
+    const stream = createRef<StreamControl>()
+    const { container } = render(<ControlledStreamHarness ref={stream} />)
 
     expect(screen.getByRole('status', { name: 'Janus is loading a response' })).toBeTruthy()
 
-    await wait(80)
+    act(() => {
+      stream.current?.update({ messages: [userMessage(), assistantMessage('first chunk')], isRunning: true })
+    })
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk')
@@ -393,13 +433,23 @@ describe('assistant-ui streaming renderer', () => {
     expect(container.textContent).not.toContain('second chunk')
     expect(screen.queryByRole('status', { name: 'Janus is loading a response' })).toBeNull()
 
-    await wait(500)
+    act(() => {
+      stream.current?.update({
+        messages: [userMessage(), assistantMessage('first chunk second chunk')],
+        isRunning: true
+      })
+    })
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk second chunk')
     })
 
-    await wait(250)
+    act(() => {
+      stream.current?.update({
+        messages: [userMessage(), assistantMessage('first chunk second chunk', false)],
+        isRunning: false
+      })
+    })
 
     await waitFor(() => {
       expect(container.textContent).toContain('first chunk second chunk')
