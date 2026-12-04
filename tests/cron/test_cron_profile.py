@@ -1,8 +1,8 @@
 """Tests for per-job profile support in cron jobs.
 
 Covers data-layer validation/storage, cronjob tool plumbing, scheduler runtime
-JANUS_HOME scoping, tick() serialization for profile jobs, and the job process
-that profile and workdir jobs run in.
+JANUS_HOME scoping, how tick() dispatches profile and workdir jobs, and the
+job process that profile jobs and agent workdir jobs run in.
 """
 
 from __future__ import annotations
@@ -341,48 +341,60 @@ class TestRunJobProfileContext:
         assert os.environ["JANUS_HOME"] == str(root)
 
 
-class TestTickProfilePartition:
-    def test_profile_jobs_run_sequentially(self, isolated_cron_profile_home, monkeypatch):
+class TestTickDispatch:
+    """tick() runs profile and workdir jobs on the parallel pool, like any job.
+
+    A profile job loads its profile's .env, and an agent workdir job points
+    TERMINAL_CWD at its workdir, but each does that in a process of its own
+    (see run_job), so nothing in this process needs them to wait their turn.
+    JANUS_CRON_MAX_PARALLEL and cron.max_parallel_jobs still cap them.
+    """
+
+    def test_profile_and_workdir_jobs_run_alongside_each_other_and_other_jobs(
+        self, isolated_cron_profile_home, monkeypatch, tmp_path
+    ):
         import threading
         import cron.scheduler as sched
 
-        # Two profile jobs (both sequential) + one parallel job.
-        profile_a = {"id": "a", "name": "A", "profile": "default"}
-        profile_b = {"id": "b", "name": "B", "profile": "default"}
-        parallel_job = {"id": "c", "name": "C", "profile": None}
-
-        monkeypatch.setattr(sched, "get_due_jobs", lambda: [profile_a, profile_b, parallel_job])
+        due = [
+            {"id": "prof-a", "name": "A", "profile": "default"},
+            {"id": "prof-b", "name": "B", "profile": "default"},
+            {"id": "wd-a", "name": "C", "workdir": str(tmp_path)},
+            {"id": "wd-b", "name": "D", "workdir": str(tmp_path)},
+            {"id": "plain", "name": "E"},
+        ]
+        monkeypatch.setattr(sched, "get_due_jobs", lambda: due)
         monkeypatch.setattr(sched, "advance_next_run", lambda *_a, **_kw: None)
-
-        calls: list[tuple[str, str]] = []
-        order_lock = threading.Lock()
-
-        def fake_run_job(job):
-            with order_lock:
-                calls.append((job["id"], threading.current_thread().name))
-            return True, "output", "response", None
-
-        monkeypatch.setattr(sched, "run_job", fake_run_job)
         monkeypatch.setattr(sched, "save_job_output", lambda _jid, _o: None)
         monkeypatch.setattr(sched, "mark_job_run", lambda *_a, **_kw: None)
         monkeypatch.setattr(sched, "_deliver_result", lambda *_a, **_kw: None)
+        monkeypatch.setenv("JANUS_CRON_MAX_PARALLEL", str(len(due)))
 
-        n = sched.tick(verbose=False)
+        # Each job waits here until every due job is running at the same time.
+        all_running = threading.Barrier(len(due), timeout=5)
+        seen: dict = {}
+        seen_lock = threading.Lock()
 
-        assert n == 3
-        ids = [job_id for job_id, _thread_name in calls]
-        # Sequential profile jobs preserve submission order relative to each
-        # other (single-thread pool).
-        assert ids.index("a") < ids.index("b")
-        # Sequential (profile) jobs run on the persistent single-thread
-        # cron-seq pool — NOT the main thread — so a long profile job never
-        # blocks the ticker.  Parallel jobs run on the cron-parallel pool.
-        for jid in ("a", "b"):
-            seq_thread = next(t for job_id, t in calls if job_id == jid)
-            assert seq_thread != threading.current_thread().name
-            assert seq_thread.startswith("cron-seq"), seq_thread
-        par_thread = next(t for job_id, t in calls if job_id == "c")
-        assert par_thread.startswith("cron-parallel"), par_thread
+        def fake_run_job(job):
+            try:
+                all_running.wait()
+                together = True
+            except threading.BrokenBarrierError:
+                together = False
+            with seen_lock:
+                seen[job["id"]] = (together, threading.current_thread().name)
+            return True, "output", "response", None
+
+        monkeypatch.setattr(sched, "run_job", fake_run_job)
+
+        assert sched.tick(verbose=False) == len(due)
+
+        assert sorted(seen) == sorted(job["id"] for job in due)
+        alone = sorted(job_id for job_id, (together, _t) in seen.items() if not together)
+        assert not alone, f"these jobs waited for others to finish: {alone}"
+        # Off the ticker thread, so a long job never holds up the schedule.
+        for job_id, (_together, thread_name) in seen.items():
+            assert thread_name.startswith("cron-parallel"), (job_id, thread_name)
 
 
 class TestProfileJobDoesNotLeakIntoConcurrentJobs:
@@ -854,14 +866,14 @@ FakeAgent.run_conversation = _held_run
 
 
 class TestWorkdirJobRunsInItsOwnProcess:
-    """A workdir job's working directory stays inside a process of its own.
+    """An agent workdir job's working directory stays inside a process of its own.
 
     The job's agent works in its workdir through TERMINAL_CWD, which is
     process-wide, and the scheduler runs inside the gateway and the desktop
     backend, next to other cron jobs and live chats: pointed at the workdir
     here, their terminal and file tools would work in the job's project for
-    as long as it runs. A no_agent job's script gets the workdir as its own
-    cwd, so neither kind may move this process's cwd either.
+    as long as it runs. A no_agent job's workdir is only the cwd its script
+    process starts in, so it runs here, and must not move this process's cwd.
     """
 
     @staticmethod
@@ -931,9 +943,11 @@ class TestWorkdirJobRunsInItsOwnProcess:
         assert child["run"]["scheduler_home"] == str(root)
         assert os.environ["TERMINAL_CWD"] == str(root)
 
-    def test_this_process_keeps_its_cwd_while_a_no_agent_workdir_job_runs(
+    def test_a_no_agent_workdir_job_runs_here_and_keeps_this_process_cwd(
         self, isolated_cron_profile_home, monkeypatch, tmp_path
     ):
+        import cron.scheduler as sched
+
         root, _profile_home = isolated_cron_profile_home
         workdir = root / "myproject"
         workdir.mkdir()
@@ -945,7 +959,11 @@ class TestWorkdirJobRunsInItsOwnProcess:
         )
         running, release = self._hold_runs(monkeypatch, tmp_path)
         monkeypatch.setattr("cron.scheduler._janus_home", None)
-        _use_fake_child(monkeypatch, tmp_path, "")  # the real job code, in its own process
+        monkeypatch.setattr(
+            sched,
+            "_run_job_in_own_process",
+            lambda job, _home: (False, "", "", "started a job process"),
+        )
         cwd_before = os.getcwd()
 
         job = {
@@ -963,6 +981,36 @@ class TestWorkdirJobRunsInItsOwnProcess:
         assert success is True, error
         assert output.strip().endswith("done"), output
         assert os.getcwd() == cwd_before
+
+    def test_a_no_agent_job_pinned_to_another_profile_still_gets_its_own_process(
+        self, isolated_cron_profile_home, monkeypatch
+    ):
+        """Its script runs under the profile's home and .env, which must not
+        be loaded here, so its workdir doesn't keep it in this process."""
+        import cron.scheduler as sched
+
+        root, profile_home = isolated_cron_profile_home
+        workdir = root / "myproject"
+        workdir.mkdir()
+        monkeypatch.setattr(sched, "_janus_home", None)
+        job_processes: list = []
+
+        def record_job_process(job, home):
+            job_processes.append((job["id"], Path(home).resolve()))
+            return True, "doc", "ok", None
+
+        monkeypatch.setattr(sched, "_run_job_in_own_process", record_job_process)
+        job = {
+            "id": "naprof",
+            "name": "no-agent-profile-job",
+            "no_agent": True,
+            "script": "where.py",
+            "workdir": str(workdir),
+            "profile": "support",
+        }
+
+        assert sched.run_job(job) == (True, "doc", "ok", None)
+        assert job_processes == [("naprof", profile_home.resolve())]
 
     def test_background_delegations_outlive_the_job_in_its_process(
         self, isolated_cron_profile_home, monkeypatch, tmp_path
