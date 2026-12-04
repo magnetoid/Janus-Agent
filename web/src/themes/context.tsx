@@ -1,7 +1,5 @@
 import {
-  createContext,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useState,
@@ -34,10 +32,10 @@ import type {
   ThemeListEntry,
   ThemeMode,
   ThemePalette,
-  ThemeScheme,
   ThemeSeriesColors,
   ThemeTypography,
 } from "./types";
+import { DEFAULT_MODE, ThemeContext, type ThemeContextValue } from "./use-theme";
 import { api } from "@/lib/api";
 
 /** LocalStorage key — pre-applied before the React tree mounts to avoid
@@ -59,10 +57,6 @@ const MODE_STORAGE_KEY = "janus-dashboard-mode";
  *  reads it before the first frame so a light dashboard does not open on
  *  a dark flash; nothing else depends on it. */
 const SCHEME_HINT_KEY = "janus-dashboard-scheme";
-
-/** Dark until the person says otherwise: the dashboard has always opened
- *  dark, and an update should not repaint it without being asked. */
-const DEFAULT_MODE: ThemeMode = "dark";
 
 const SYSTEM_DARK_QUERY = "(prefers-color-scheme: dark)";
 
@@ -730,50 +724,4 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
   );
 
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
-}
-
-export function useTheme(): ThemeContextValue {
-  return useContext(ThemeContext);
-}
-
-const ThemeContext = createContext<ThemeContextValue>({
-  theme: defaultTheme,
-  themeName: "default",
-  availableThemes: Object.values(BUILTIN_THEMES).map((t) => ({
-    name: t.name,
-    label: t.label,
-    description: t.description,
-  })),
-  setTheme: () => {},
-  mode: DEFAULT_MODE,
-  setMode: () => {},
-  scheme: "dark",
-  schemes: ["dark", "light"],
-  fontId: THEME_DEFAULT_FONT_ID,
-  fontChoices: FONT_CHOICES,
-  setFont: () => {},
-});
-
-interface ThemeContextValue {
-  availableThemes: ThemeListEntry[];
-  setTheme: (name: string) => void;
-  /** The active theme in the look being painted: a single-look theme, so
-   *  `theme.palette` and `theme.colorOverrides` are what is on screen. */
-  theme: DashboardTheme;
-  themeName: string;
-  /** The appearance choice: `light`, `dark`, or `system`. */
-  mode: ThemeMode;
-  setMode: (mode: ThemeMode) => void;
-  /** The look being painted. Differs from the choice in `system` mode,
-   *  and whenever the active theme only has the other look. */
-  scheme: ThemeScheme;
-  /** The looks the active theme has. One entry means the appearance
-   *  control has nothing to switch. */
-  schemes: ThemeScheme[];
-  /** Active font-override id (`THEME_DEFAULT_FONT_ID` = no override). */
-  fontId: string;
-  /** Curated font catalog for the picker. */
-  fontChoices: FontChoice[];
-  /** Set the font override (independent of theme). */
-  setFont: (id: string) => void;
 }

@@ -28,6 +28,15 @@ export default defineConfig([
       ],
       // shadcn pattern: components co-export their `cva` variants (a constant).
       'react-refresh/only-export-components': ['error', { allowConstantExport: true }],
+      // React Compiler advice, kept visible as warnings like ui-tui and
+      // apps/desktop do, so CI can gate on errors today. Each fires on
+      // working code that predates these rules (mostly `setLoading(true)`
+      // before a fetch in an effect); rewrite those sites page by page,
+      // then turn these back into errors. The other compiler rules stay errors.
+      'react-hooks/set-state-in-effect': 'warn',
+      'react-hooks/refs': 'warn',
+      'react-hooks/static-components': 'warn',
+      'react-hooks/preserve-manual-memoization': 'warn',
     },
   },
 ])
