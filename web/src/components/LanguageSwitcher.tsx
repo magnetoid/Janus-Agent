@@ -10,7 +10,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { LOCALE_META } from "@/i18n";
 import type { Locale } from "@/i18n";
-import { useI18n } from "@/i18n/context";
+import { useI18n } from "@/i18n";
 
 /**
  * Language picker. Lists every supported locale by its own name.

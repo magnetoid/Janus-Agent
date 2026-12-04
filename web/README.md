@@ -43,6 +43,8 @@ npm test
 
 Runs the files in `tests/` with Node's built-in test runner (Node 24 or newer, which runs TypeScript directly) — no test dependency to install. They cover logic that has no DOM, such as picking a theme's light or dark look and holding every built-in theme to a contrast floor in both. The modules under test must therefore import nothing but types from other files.
 
+CI runs `npm run type-check`, `npm run lint`, `npm test` and a Vite build for every pull request (the `web` job in `.github/workflows/tests.yml`). Lint fails on errors only; warnings stay visible.
+
 ## Structure
 
 ```

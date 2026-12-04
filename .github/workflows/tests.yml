@@ -192,6 +192,33 @@ jobs:
       - name: Tests
         run: npm test --workspace ui-tui
 
+  # The web dashboard (web/), served by `janus dashboard`. HARD gate on
+  # type-check, eslint (errors only; warnings stay visible), the node:test
+  # suite (theme looks and contrast floors) and a production build. Nothing
+  # ran any of these before, so lint errors piled up unnoticed.
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "24"
+          cache: npm
+      # Only the web workspace's dependencies; --ignore-scripts as elsewhere.
+      - name: Install workspace
+        run: npm ci --workspace web --ignore-scripts --no-audit --no-fund
+      - name: Type-check
+        run: npm run type-check --workspace web
+      - name: Lint
+        run: npm run lint --workspace web
+      - name: Tests
+        run: npm test --workspace web
+      # Vite alone: `npm run build` would repeat the type-check.
+      - name: Build
+        working-directory: web
+        run: npx vite build
+
   # The Electron desktop app (apps/desktop). HARD gate on type-check, eslint
   # (errors only; warnings stay visible), the vitest renderer tests, the
   # main-process node:test suite and a renderer build. Nothing ran any of
