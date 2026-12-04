@@ -160,21 +160,17 @@ from cron.jobs import get_due_jobs, mark_job_run, save_job_output, advance_next_
 SILENT_MARKER = "[SILENT]"
 
 # ---------------------------------------------------------------------------
-# Persistent thread pool for parallel cron jobs.
+# Persistent thread pool for cron jobs.
 # The tick function submits jobs here and returns immediately so the ticker
 # thread is never blocked by long-running jobs (e.g. the fixer running 15+ min).
+# Profile jobs and agent workdir jobs share it with every other job: the
+# process-wide state they change (os.environ, TERMINAL_CWD) changes only in
+# their own process (see run_job), so they need not wait for one another.
 # ---------------------------------------------------------------------------
 _parallel_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
 _parallel_pool_max_workers: Optional[int] = None
 _running_job_ids: set = set()
 _running_lock = threading.Lock()
-
-# Sequential cron jobs — jobs with a workdir or a profile, each of which runs
-# in a process of its own (see run_job) — run one at a time, but must NOT
-# block the ticker thread.  A persistent single-thread executor preserves
-# ordering across ticks while keeping dispatch fire-and-forget, the same as
-# the parallel pool.
-_sequential_pool: Optional[concurrent.futures.ThreadPoolExecutor] = None
 
 
 def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadPoolExecutor:
@@ -191,32 +187,13 @@ def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadP
     return _parallel_pool
 
 
-def _get_sequential_pool() -> concurrent.futures.ThreadPoolExecutor:
-    """Return (or create) the persistent single-thread sequential pool.
-
-    A single worker keeps workdir and profile jobs from overlapping, even
-    across ticks: a job queued by a newer tick waits for the previous tick's
-    sequential jobs to finish.
-    """
-    global _sequential_pool
-    if _sequential_pool is None:
-        _sequential_pool = concurrent.futures.ThreadPoolExecutor(
-            max_workers=1,
-            thread_name_prefix="cron-seq",
-        )
-    return _sequential_pool
-
-
 def _shutdown_parallel_pool() -> None:
-    """Shut down the persistent pools on process exit."""
-    global _parallel_pool, _parallel_pool_max_workers, _sequential_pool
+    """Shut down the persistent pool on process exit."""
+    global _parallel_pool, _parallel_pool_max_workers
     if _parallel_pool is not None:
         _parallel_pool.shutdown(wait=True, cancel_futures=False)
         _parallel_pool = None
         _parallel_pool_max_workers = None
-    if _sequential_pool is not None:
-        _sequential_pool.shutdown(wait=True, cancel_futures=False)
-        _sequential_pool = None
 
 
 atexit.register(_shutdown_parallel_pool)
@@ -1592,17 +1569,19 @@ def _scan_assembled_cron_prompt(assembled: str, job: dict, *, has_skills: bool =
 def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
     """Execute a single cron job.
 
-    A job pinned to another profile, or one with a workdir, runs in a process
-    of its own. Either job changes state that is shared by the whole process:
-    a profile job loads the profile's .env into os.environ, and a workdir job
-    points TERMINAL_CWD at its workdir. In the gateway or the desktop backend
-    this process also runs other cron jobs and live chats, whose terminal and
-    file tools would otherwise use that state for as long as the job runs.
+    A job pinned to another profile, or an agent job with a workdir, runs in
+    a process of its own. Either job changes state that is shared by the
+    whole process: a profile job loads the profile's .env into os.environ,
+    and an agent workdir job points TERMINAL_CWD at its workdir. In the
+    gateway or the desktop backend this process also runs other cron jobs and
+    live chats, whose terminal and file tools would otherwise use that state
+    for as long as the job runs. A no_agent job's workdir is only the cwd its
+    script process starts in, so that job runs here.
     """
     profile_home = _job_profile_home(job["id"], job.get("profile"))
     if profile_home is not None:
         return _run_job_in_own_process(job, profile_home)
-    if (job.get("workdir") or "").strip():
+    if (job.get("workdir") or "").strip() and not job.get("no_agent"):
         return _run_job_in_own_process(job, _get_janus_home())
     return _run_job_impl(job)
 
@@ -2440,18 +2419,6 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                     logger.debug("cron outbound webhook emit failed", exc_info=True)
                 return False
 
-        # Partition due jobs. Jobs with a per-job workdir or a profile each run
-        # in a process of their own (see run_job), one at a time on the
-        # sequential pool. Jobs with neither field stay parallel.
-        sequential_jobs = [
-            j for j in due_jobs
-            if (j.get("workdir") or "").strip() or (j.get("profile") or "").strip()
-        ]
-        parallel_jobs = [
-            j for j in due_jobs
-            if not ((j.get("workdir") or "").strip() or (j.get("profile") or "").strip())
-        ]
-
         _results: list = []
         _all_futures: list = []
 
@@ -2479,30 +2446,14 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
 
             return pool.submit(_run_and_release)
 
-        # Sequential pass for workdir and profile jobs (see the partition).
-        # Queued to a persistent single-thread pool so they run one at a time
-        # WITHOUT blocking the ticker thread — a long workdir/profile job no
-        # longer starves the rest of the schedule (same fix as the parallel
-        # pass, just serialized).  The in-flight guard prevents a still-running
-        # job from being re-queued on the next tick.
-        if sequential_jobs:
-            seq_pool = _get_sequential_pool()
-            for job in sequential_jobs:
-                fut = _submit_with_guard(job, seq_pool)
-                if fut is None:
-                    continue
-                _all_futures.append(fut)
-                if not sync:
-                    _results.append(True)  # optimistically counted
-
-        # Parallel pass — persistent pool, non-blocking dispatch.
+        # Persistent pool, non-blocking dispatch, for every due job.
         # Jobs that are already running (from a previous tick) are skipped.
         # mark_job_run() updates next_run_at on completion, so the next tick
         # after completion finds the job due again naturally.  No catch-up
         # queue needed.
-        if parallel_jobs:
+        if due_jobs:
             pool = _get_parallel_pool(_max_workers)
-            for job in parallel_jobs:
+            for job in due_jobs:
                 fut = _submit_with_guard(job, pool)
                 if fut is None:
                     continue

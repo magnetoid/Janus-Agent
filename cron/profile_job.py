@@ -1,11 +1,11 @@
 """Run one cron job in its own process, under the JANUS_HOME it is given.
 
 The scheduler starts this module for jobs pinned to another profile and for
-jobs with a workdir (see ``cron.scheduler.run_job``). It passes
+agent jobs with a workdir (see ``cron.scheduler.run_job``). It passes
 ``{"job": ..., "cron_home": ...}`` as JSON on stdin and the path of a result
 file as the only argument, with ``JANUS_HOME`` set to the job's home: the
 profile's, or the scheduler's own for a workdir job. A profile job loads that
-profile's ``.env`` and ``config.yaml`` here, and a workdir job points
+profile's ``.env`` and ``config.yaml`` here, and an agent workdir job points
 ``TERMINAL_CWD`` at its workdir here, so neither reaches the scheduler's own
 process: the gateway or desktop backend, where other cron jobs and live chats
 run. Cron storage stays the scheduler's (``cron_home``): that is where the
