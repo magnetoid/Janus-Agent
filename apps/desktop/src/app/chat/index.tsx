@@ -357,11 +357,12 @@ export function ChatView({
             sessionKey={threadKey}
           />
           {showChatBar && (
-            <Suspense fallback={<ChatBarFallback />}>
+            <Suspense fallback={<ChatBarFallback emptySession={showIntro} />}>
               <ChatBar
                 busy={busy}
                 cwd={currentCwd}
                 disabled={!gatewayOpen}
+                emptySession={showIntro}
                 focusKey={activeSessionId}
                 gateway={gateway}
                 maxRecordingSeconds={maxVoiceRecordingSeconds}

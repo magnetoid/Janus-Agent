@@ -149,13 +149,29 @@ export const Thread: FC<{
     [cwd, gateway, onBranchInNewChat, onCancel, sessionId]
   )
 
+  // With a composer, the empty session centres it (styles.css,
+  // `[data-empty-session]`) and the greeting ends about 2rem above the
+  // composer surface: this wrapper is --empty-composer-top of the (slightly
+  // shorter, py-8-inset) placeholder, so the -0.25rem nets ~2rem of air.
+  // Without a composer, the greeting centres in the free space.
   const emptyPlaceholder = intro ? (
-    <div
-      className="flex min-h-0 w-full flex-col items-center justify-center"
-      style={{ paddingBottom: 'var(--composer-measured-height)' }}
-    >
-      <Intro {...intro} />
-    </div>
+    clampToComposer ? (
+      <div className="flex min-h-0 w-full flex-col items-center" data-slot="aui_empty-intro">
+        <div
+          className="flex w-full flex-col items-center"
+          style={{ height: 'calc(var(--empty-composer-top) - 0.25rem)', justifyContent: 'safe flex-end' }}
+        >
+          <Intro {...intro} />
+        </div>
+      </div>
+    ) : (
+      <div
+        className="flex min-h-0 w-full flex-col items-center justify-center"
+        style={{ paddingBottom: 'var(--composer-measured-height)' }}
+      >
+        <Intro {...intro} />
+      </div>
+    )
   ) : undefined
 
   return (

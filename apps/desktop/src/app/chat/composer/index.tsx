@@ -108,6 +108,7 @@ export function ChatBar({
   busy,
   cwd,
   disabled,
+  emptySession = false,
   focusKey,
   gateway,
   maxRecordingSeconds = 120,
@@ -1442,6 +1443,7 @@ export function ChatBar({
         <ComposerPrimitive.Root
           className="group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]"
           data-drag-active={dragActive ? '' : undefined}
+          data-empty-session={emptySession ? '' : undefined}
           data-slot="composer-root"
           data-thread-scrolled-up={scrolledUp ? '' : undefined}
           onDragEnter={handleDragEnter}
@@ -1585,13 +1587,14 @@ export function ChatBar({
   )
 }
 
-export function ChatBarFallback() {
+export function ChatBarFallback({ emptySession = false }: { emptySession?: boolean }) {
   return (
     <div
       className={cn(
         'group/composer absolute bottom-0 left-1/2 z-30 w-[min(var(--composer-width),calc(100%-2rem))] max-w-full -translate-x-1/2 rounded-2xl pt-2 pb-[var(--composer-shell-pad-block-end)]',
         'bg-linear-to-b from-transparent to-background/55'
       )}
+      data-empty-session={emptySession ? '' : undefined}
       data-slot="composer-root"
     >
       <div className="composer-fallback-surface relative isolate h-(--composer-fallback-height) w-full rounded-[inherit] border border-[color-mix(in_srgb,var(--dt-composer-ring)_calc(18%*var(--composer-ring-strength)),var(--dt-input))]">

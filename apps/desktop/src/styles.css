@@ -286,6 +286,8 @@
     --composer-shell-pad-block-end: 0.625rem;
     --message-text-indent: 0.75rem;
     --conversation-text-font-size: 0.8125rem;
+    /* Empty session: where the composer's top edge sits in the chat pane. */
+    --empty-composer-top: 55%;
     --conversation-tool-font-size: 0.6875rem;
     --conversation-caption-font-size: 0.75rem;
     --conversation-line-height: 1.125rem;
@@ -899,6 +901,12 @@ canvas {
   max-width: min(var(--composer-width), 82vw);
 }
 
+/* Centred empty session: the composer sits just below the greeting, so the
+   greeting drops the clearance it keeps for a composer docked at the bottom. */
+[data-slot='aui_empty-intro'] [data-slot='aui_intro'] {
+  padding-bottom: 0;
+}
+
 [data-slot='aui_intro'] p:last-child {
   max-width: 34rem;
   margin-inline: auto;
@@ -910,6 +918,18 @@ canvas {
 [data-slot='composer-root'] {
   width: min(var(--composer-width), calc(100% - 2rem));
   padding-bottom: var(--composer-shell-pad-block-end);
+}
+
+/* Empty session: the composer sits under the greeting instead of docking at
+   the bottom, and drops the fade it uses over a scrolling thread. */
+[data-slot='composer-root'][data-empty-session] {
+  top: var(--empty-composer-top);
+  bottom: auto;
+  background: none;
+}
+
+[data-slot='composer-root'][data-empty-session] > .pointer-events-none {
+  display: none;
 }
 
 [data-slot='composer-root'] > .pointer-events-none {
@@ -930,7 +950,7 @@ canvas {
 
 [data-slot='composer-rich-input'] {
   color: var(--ui-text-primary);
-  font-size: 0.8125rem;
+  font-size: var(--conversation-text-font-size);
 }
 
 [data-slot='composer-rich-input']:empty::before {
