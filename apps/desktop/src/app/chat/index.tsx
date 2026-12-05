@@ -40,6 +40,7 @@ import {
   $sessions,
   sessionPinId
 } from '@/store/session'
+import { resolveLook, useTheme } from '@/themes'
 import type { ModelOptionsResponse } from '@/types/janus'
 
 import { routeSessionId } from '../routes'
@@ -318,6 +319,8 @@ export function ChatView({
   }, [])
 
   const { dragKind, dropHandlers } = useFileDropZone({ enabled: showChatBar, onDropFiles, onDropSession })
+  const { theme } = useTheme()
+  const showBackdrop = resolveLook(theme).backdrop
 
   return (
     <div
@@ -326,7 +329,7 @@ export function ChatView({
         className
       )}
     >
-      <Backdrop />
+      {showBackdrop && <Backdrop />}
       <ChatHeader
         activeSessionId={activeSessionId}
         isRoutedSessionView={isRoutedSessionView}

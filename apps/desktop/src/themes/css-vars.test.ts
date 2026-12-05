@@ -75,3 +75,29 @@ describe('styles.css fallbacks mirror the TS constants', () => {
     expect(LEGACY_MIXES.dark.sidebar).toBe(LEGACY_MIXES.light.sidebar)
   })
 })
+
+describe('look switches have CSS behind them', () => {
+  it('every switch themeCssVars can turn off is wired in styles.css', () => {
+    expect(STYLES).toContain('--font-display: var(--dt-font-display, var(--dt-font-sans))')
+    expect(STYLES).toMatch(/:root\[data-janus-glass='off'\][^{]*\{[^}]*--composer-surface-alpha:\s*100%/)
+    expect(STYLES).toMatch(/:root\[data-janus-glass='off'\][^{]*\*[^{]*\{[^}]*backdrop-filter:\s*none !important/)
+    expect(STYLES).toContain(":root[data-janus-arc-ring='off'] .arc-border")
+    expect(STYLES).toMatch(/opacity:\s*var\(--tool-row-rest-opacity, 0\.67\)/)
+
+    const knobs = [...STYLES.matchAll(/--theme-(?:fill|stroke|row|control)-[\w-]+-accent-mix:\s*([^;]+);/g)]
+
+    expect(knobs.length).toBeGreaterThan(0)
+
+    for (const m of knobs) {
+      expect(m[1]).toContain('var(--theme-accent-tint, 1)')
+    }
+  })
+
+  it('glass off makes every composer layer opaque', () => {
+    const rule = /:root\[data-janus-glass='off'\]\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? ''
+
+    for (const v of ['--composer-surface-alpha', '--composer-surface-alpha-scrolled', '--composer-surface-alpha-focus']) {
+      expect(rule).toMatch(new RegExp(`${v}:\\s*100%`))
+    }
+  })
+})
