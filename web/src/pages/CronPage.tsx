@@ -3,6 +3,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
 } from "react";
 import {
@@ -55,6 +56,10 @@ import { useConfirmDelete } from "@/hooks/use-confirm-delete";
 import { useI18n } from "@/i18n";
 import { usePageHeader } from "@/contexts/usePageHeader";
 import { PluginSlot } from "@/plugins";
+
+/** How often the open page reloads the list, so relative run times
+ * ("Next run in 5m") stay true and runs that happen show up. */
+const REFRESH_MS = 30_000;
 
 const LOCAL_ONLY: CronDeliveryTarget[] = [
   { id: "local", name: "Local", home_target_set: true, home_env_var: null },
@@ -385,16 +390,32 @@ export default function CronPage() {
     createProfileChoice ??
     (selectedProfile === "all" ? defaultProfile : selectedProfile);
 
-  const loadJobs = useCallback(() => {
-    api
-      .getCronJobs(selectedProfile)
-      .then((list) => {
-        setJobs(list);
-        setLoadError(null);
-      })
-      .catch((e: unknown) => setLoadError(errorMessage(e)))
-      .finally(() => setLoading(false));
-  }, [selectedProfile]);
+  // Only the newest request may write the list: a slow background
+  // refresh must not overwrite the answer for a filter picked after it.
+  const latestRequest = useRef(0);
+
+  /** Loads the list. A background refresh that fails keeps the list on
+   * screen instead of replacing it with the failure view. */
+  const loadJobs = useCallback(
+    (options: { background?: boolean } = {}) => {
+      const request = ++latestRequest.current;
+      api
+        .getCronJobs(selectedProfile)
+        .then((list) => {
+          if (request !== latestRequest.current) return;
+          setJobs(list);
+          setLoadError(null);
+        })
+        .catch((e: unknown) => {
+          if (request !== latestRequest.current || options.background) return;
+          setLoadError(errorMessage(e));
+        })
+        .finally(() => {
+          if (request === latestRequest.current) setLoading(false);
+        });
+    },
+    [selectedProfile],
+  );
 
   useEffect(() => {
     api
@@ -413,6 +434,19 @@ export default function CronPage() {
 
   useEffect(() => {
     loadJobs();
+  }, [loadJobs]);
+
+  // Refresh while the tab is in view, and at once when it comes back.
+  useEffect(() => {
+    const refresh = () => {
+      if (document.visibilityState === "visible") loadJobs({ background: true });
+    };
+    const timer = window.setInterval(refresh, REFRESH_MS);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [loadJobs]);
 
   useLayoutEffect(() => {
