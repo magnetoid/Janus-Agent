@@ -113,6 +113,20 @@ describe('look switches have CSS behind them', () => {
     )
   })
 
+  it('scrollbar thumbs follow the accent tint instead of the raw accent', () => {
+    const scrollbarRules = [...STYLES.matchAll(/[^{}]*scrollbar[^{}]*\{([^}]*)\}/g)].map(m => m[1])
+
+    expect(scrollbarRules.length).toBeGreaterThan(0)
+
+    for (const body of scrollbarRules) {
+      expect(body).not.toContain('var(--dt-midground)')
+    }
+
+    expect(STYLES).toMatch(
+      /--ui-scrollbar-base:\s*color-mix\(in srgb, var\(--dt-midground\) calc\(100% \* var\(--theme-accent-tint, 1\)\), var\(--ui-base\)\)/
+    )
+  })
+
   it('glass off gives sticky bars an opaque surface', () => {
     const rule = /:root\[data-janus-glass='off'\]\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? ''
 

@@ -44,7 +44,7 @@ import { resolveLook, useTheme } from '@/themes'
 import type { ModelOptionsResponse } from '@/types/janus'
 
 import { routeSessionId } from '../routes'
-import { titlebarHeaderBaseClass, titlebarHeaderShadowClass } from '../shell/titlebar'
+import { titlebarHeaderBaseClass } from '../shell/titlebar'
 
 import { ChatDropOverlay } from './chat-drop-overlay'
 import { ChatSwapOverlay } from './chat-swap-overlay'
@@ -124,7 +124,7 @@ function ChatHeader({
   }
 
   return (
-    <header className={cn(titlebarHeaderBaseClass, isRoutedSessionView && titlebarHeaderShadowClass)}>
+    <header className={titlebarHeaderBaseClass}>
       <div className="min-w-0 flex-1">
         <SessionActionsMenu
           align="start"
