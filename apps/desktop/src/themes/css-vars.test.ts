@@ -155,6 +155,52 @@ describe('look switches have CSS behind them', () => {
   })
 })
 
+describe('conversation text size', () => {
+  const rem = (name: string) => parseFloat(declared(STYLES, name) ?? 'NaN')
+
+  it('the transcript reads larger than UI chrome', () => {
+    // Spec: conversation text 13px -> 14px, UI chrome keeps its size.
+    expect(rem('transcript-font-size')).toBeGreaterThan(rem('conversation-text-font-size'))
+  })
+
+  it('transcript surfaces use the transcript size', () => {
+    for (const slot of ['aui_assistant-message-content', 'aui_user-message-root', 'composer-rich-input']) {
+      const rules = [...STYLES.matchAll(new RegExp(`\\[data-slot='${slot}'\\][^{]*\\{([^}]*)\\}`, 'g'))]
+        .map(m => m[1])
+        .join('\n')
+
+      expect(rules, slot).toMatch(/font-size:\s*var\(--transcript-font-size\)/)
+    }
+
+    const transcript = import.meta.glob<string>(
+      ['../components/assistant-ui/thread.tsx', '../components/assistant-ui/markdown-text.tsx'],
+      { eager: true, import: 'default', query: '?raw' }
+    )
+
+    expect(Object.keys(transcript)).toHaveLength(2)
+
+    for (const [file, src] of Object.entries(transcript)) {
+      expect(src, file).not.toContain('--conversation-text-font-size')
+    }
+  })
+})
+
+describe('tool rows', () => {
+  it('an open row is exempt from the transparent scaffolding rule', () => {
+    // Tool rows are forced transparent with !important; without the exemption
+    // an open row's fill never paints.
+    const selectors = [...STYLES.matchAll(/([^{}]*)\{\s*background:\s*transparent\s*!important;\s*\}/g)]
+      .map(m => m[1])
+      .filter(sel => sel.includes("[data-slot='tool-block']"))
+
+    expect(selectors.length).toBeGreaterThan(0)
+
+    for (const sel of selectors) {
+      expect(sel).not.toMatch(/\[data-slot='tool-block'\](?!:not\(\[data-open\]\))/)
+    }
+  })
+})
+
 describe('the janus look', () => {
   it.each(MODES)('janus/%s pins surfaces and turns the effects off', mode => {
     const css = themeCssVars(deriveTheme('janus', mode), mode)

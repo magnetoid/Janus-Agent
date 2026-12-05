@@ -285,7 +285,9 @@
 
     --composer-shell-pad-block-end: 0.625rem;
     --message-text-indent: 0.75rem;
+    /* UI text in dialogs, menus and settings rows; the transcript has its own size. */
     --conversation-text-font-size: 0.8125rem;
+    --transcript-font-size: 0.875rem;
     /* Empty session: where the composer's top edge sits in the chat pane. */
     --empty-composer-top: 55%;
     --conversation-tool-font-size: 0.6875rem;
@@ -805,7 +807,7 @@ canvas {
 
 [data-slot='aui_assistant-message-content'] {
   padding-left: var(--message-text-indent);
-  font-size: var(--conversation-text-font-size);
+  font-size: var(--transcript-font-size);
   line-height: 1.5;
 }
 
@@ -845,7 +847,7 @@ canvas {
 
 [data-slot='aui_user-message-root'],
 [data-slot='aui_edit-composer-root'] {
-  font-size: var(--conversation-text-font-size);
+  font-size: var(--transcript-font-size);
 }
 
 /* Sticky human bubbles clamp to ~2 lines with a soft bottom fade so a long
@@ -856,7 +858,7 @@ canvas {
    height instead of overshooting the cap. */
 .sticky-human-clamp {
   cursor: pointer;
-  max-height: calc(2 * var(--dt-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  max-height: calc(2 * var(--dt-line-height) * var(--transcript-font-size) + 0.15rem);
   overflow: hidden;
   transition: max-height 0.08s cubic-bezier(0.4, 0, 0.2, 1);
 }
@@ -950,7 +952,7 @@ canvas {
 
 [data-slot='composer-rich-input'] {
   color: var(--ui-text-primary);
-  font-size: var(--conversation-text-font-size);
+  font-size: var(--transcript-font-size);
 }
 
 [data-slot='composer-rich-input']:empty::before {
@@ -1063,8 +1065,9 @@ canvas {
 /* Tool / thinking blocks are scaffolding around the model's reply, so we
    keep them transparent and fade them slightly. The reading column (prose)
    stays at full strength; scaffolding lifts back to full opacity on
-   hover/focus so it stays legible when the user actually wants to read it. */
-[data-slot='tool-block'],
+   hover/focus so it stays legible when the user actually wants to read it.
+   An open tool row is exempt: it carries a soft fill instead of a border. */
+[data-slot='tool-block']:not([data-open]),
 [data-slot='aui_thinking-disclosure'] {
   background: transparent !important;
 }
