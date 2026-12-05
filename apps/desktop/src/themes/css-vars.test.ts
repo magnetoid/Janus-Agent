@@ -3,8 +3,8 @@ import { describe, expect, it } from 'vitest'
 import STYLES from '../styles.css?raw'
 
 import { LEGACY_MIXES, NEUTRALS, resolveTypography, TEXT_TIER_ALPHA, themeCssVars } from './css-vars'
-import { deriveTheme } from './palette'
-import { BUILTIN_THEME_LIST, DEFAULT_TYPOGRAPHY } from './presets'
+import { deriveTheme, normalizeSkin } from './palette'
+import { BUILTIN_THEME_LIST, classicTheme, DEFAULT_TYPOGRAPHY } from './presets'
 
 const MODES = ['light', 'dark'] as const
 const SURFACES = ['chrome', 'sidebar', 'card', 'elevated', 'bubble'] as const
@@ -99,5 +99,40 @@ describe('look switches have CSS behind them', () => {
     for (const v of ['--composer-surface-alpha', '--composer-surface-alpha-scrolled', '--composer-surface-alpha-focus']) {
       expect(rule).toMatch(new RegExp(`${v}:\\s*100%`))
     }
+  })
+})
+
+describe('the janus look', () => {
+  it.each(MODES)('janus/%s pins surfaces and turns the effects off', mode => {
+    const css = themeCssVars(deriveTheme('janus', mode), mode)
+
+    for (const k of SURFACES) {
+      expect(css.vars[`--theme-mix-${k}`]).toBe('100%')
+    }
+
+    expect(css.vars['--theme-accent-tint']).toBe('0')
+    expect(css.vars['--tool-row-rest-opacity']).toBe('1')
+    expect(Number(css.vars['--radius-scalar'])).toBeGreaterThan(0.2)
+    expect(css.vars['--dt-font-display']).toContain('Georgia')
+    expect(css.data).toMatchObject({ janusGlass: 'off', janusArcRing: 'off' })
+    expect(css.fontUrl).toBeUndefined()
+  })
+
+  it('classic keeps the old janus palette', () => {
+    expect(classicTheme.colors.primary).toBe('#0053FD')
+    expect(classicTheme.colors.background).toBe('#F8FAFF')
+    expect(classicTheme.darkColors?.background).toBe('#0D2F86')
+    expect(classicTheme.look).toBeUndefined()
+  })
+})
+
+describe('normalizeSkin', () => {
+  it('keeps built-ins, including classic', () => {
+    expect(normalizeSkin('classic')).toBe('classic')
+    expect(normalizeSkin('midnight')).toBe('midnight')
+  })
+
+  it.each(['default', 'gold', null, undefined, 'nope'])('sends %s to janus', name => {
+    expect(normalizeSkin(name)).toBe('janus')
   })
 })

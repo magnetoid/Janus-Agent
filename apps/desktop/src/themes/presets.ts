@@ -38,14 +38,91 @@ const PSYCHE_WARM = '#FFE6CB'
 const blueTint = (pct: number) => `color-mix(in srgb, ${JANUS_BLUE} ${pct}%, #FFFFFF)`
 const blueTintTransparent = (pct: number) => `color-mix(in srgb, ${JANUS_BLUE} ${pct}%, transparent)`
 
+const SERIF_DISPLAY = 'ui-serif, Georgia, "Times New Roman", serif, ' + EMOJI_FALLBACK
+
 /**
- * Janus — canonical desktop identity. The palette keeps the current glass
- * geometry neutral, then lets the old bb/gui blue and psyche cream return as
- * accent seeds.
+ * Janus — the default look: warm ivory / charcoal neutrals, one clay accent
+ * for the primary action, focus and live state, a serif for greetings and
+ * page titles, opaque surfaces and no decorative effects.
  */
 export const janusTheme: DesktopTheme = {
   name: 'janus',
   label: 'Janus',
+  description: 'Warm neutrals with a clay accent',
+  colors: {
+    background: '#FAF9F5',
+    foreground: '#1F1E1B',
+    card: '#FFFFFF',
+    cardForeground: '#1F1E1B',
+    muted: '#F0EEE7',
+    mutedForeground: '#6F6C64',
+    popover: '#FFFFFF',
+    popoverForeground: '#1F1E1B',
+    primary: '#B5583A',
+    primaryForeground: '#FFFFFF',
+    secondary: '#F0EEE7',
+    secondaryForeground: '#3D3A34',
+    accent: '#ECE9E1',
+    accentForeground: '#1F1E1B',
+    border: '#E6E3DA',
+    input: '#DEDAD0',
+    ring: '#B5583A',
+    midground: '#B5583A',
+    composerRing: '#B5583A',
+    destructive: '#B42318',
+    destructiveForeground: '#FFFFFF',
+    sidebarBackground: '#F3F1EA',
+    sidebarBorder: '#E6E3DA',
+    userBubble: '#EFEDE6',
+    userBubbleBorder: '#DEDAD0'
+  },
+  darkColors: {
+    background: '#262624',
+    foreground: '#F1EFE8',
+    card: '#30302D',
+    cardForeground: '#F1EFE8',
+    muted: '#2C2B29',
+    mutedForeground: '#A6A39A',
+    popover: '#30302D',
+    popoverForeground: '#F1EFE8',
+    primary: '#D4825F',
+    primaryForeground: '#262624',
+    secondary: '#33322F',
+    secondaryForeground: '#D9D6CE',
+    accent: '#3A3935',
+    accentForeground: '#F1EFE8',
+    border: '#3A3935',
+    input: '#45433F',
+    ring: '#D4825F',
+    midground: '#D4825F',
+    composerRing: '#D4825F',
+    destructive: '#E5675A',
+    destructiveForeground: '#1F1E1C',
+    sidebarBackground: '#1F1E1C',
+    sidebarBorder: '#3A3935',
+    userBubble: '#33322F',
+    userBubbleBorder: '#45433F'
+  },
+  typography: { fontSans: SYSTEM_SANS, fontMono: SYSTEM_MONO, fontDisplay: SERIF_DISPLAY },
+  look: {
+    pinSurfaces: true,
+    accentTint: 0,
+    radiusScalar: 0.6,
+    backdrop: false,
+    glass: false,
+    arcRing: false,
+    dimToolRows: false
+  }
+}
+
+/**
+ * Classic — the previous default: glass neutrals with the old bb/gui blue and
+ * psyche cream as accent seeds, Courier Prime for code, and the statue
+ * backdrop, blur and animated rings.
+ */
+export const classicTheme: DesktopTheme = {
+  name: 'classic',
+  label: 'Classic',
   description: 'Glass neutrals with blue accents',
   colors: {
     background: '#F8FAFF',
@@ -287,6 +364,7 @@ export const slateTheme: DesktopTheme = {
 
 export const BUILTIN_THEMES: Record<string, DesktopTheme> = {
   janus: janusTheme,
+  classic: classicTheme,
   midnight: midnightTheme,
   ember: emberTheme,
   mono: monoTheme,
