@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { COMPLETION_DRAWER_CLASS } from '../app/chat/composer/completion-drawer'
 import STYLES from '../styles.css?raw'
 
 import { LEGACY_MIXES, NEUTRALS, resolveTypography, TEXT_TIER_ALPHA, themeCssVars } from './css-vars'
@@ -152,6 +153,79 @@ describe('look switches have CSS behind them', () => {
 
     expect(Object.keys(sources).length).toBeGreaterThan(50)
     expect(offenders).toEqual([])
+  })
+})
+
+describe('conversation text size', () => {
+  const rem = (name: string) => parseFloat(declared(STYLES, name) ?? 'NaN')
+
+  it('the transcript reads larger than UI chrome', () => {
+    // Spec: conversation text 13px -> 14px, UI chrome keeps its size.
+    expect(rem('transcript-font-size')).toBeGreaterThan(rem('conversation-text-font-size'))
+  })
+
+  it('transcript surfaces use the transcript size', () => {
+    for (const slot of ['aui_assistant-message-content', 'aui_user-message-root', 'composer-rich-input']) {
+      const rules = [...STYLES.matchAll(new RegExp(`\\[data-slot='${slot}'\\][^{]*\\{([^}]*)\\}`, 'g'))]
+        .map(m => m[1])
+        .join('\n')
+
+      expect(rules, slot).toMatch(/font-size:\s*var\(--transcript-font-size\)/)
+    }
+
+    const transcript = import.meta.glob<string>(
+      ['../components/assistant-ui/thread.tsx', '../components/assistant-ui/markdown-text.tsx'],
+      { eager: true, import: 'default', query: '?raw' }
+    )
+
+    expect(Object.keys(transcript)).toHaveLength(2)
+
+    for (const [file, src] of Object.entries(transcript)) {
+      expect(src, file).not.toContain('--conversation-text-font-size')
+    }
+  })
+})
+
+describe('tool rows', () => {
+  it('an open row is exempt from the transparent scaffolding rule', () => {
+    // Tool rows are forced transparent with !important; without the exemption
+    // an open row's fill never paints.
+    const selectors = [...STYLES.matchAll(/([^{}]*)\{\s*background:\s*transparent\s*!important;\s*\}/g)]
+      .map(m => m[1])
+      .filter(sel => sel.includes("[data-slot='tool-block']"))
+
+    expect(selectors.length).toBeGreaterThan(0)
+
+    for (const sel of selectors) {
+      expect(sel).not.toMatch(/\[data-slot='tool-block'\](?!:not\(\[data-open\]\))/)
+    }
+  })
+})
+
+describe('empty session composer', () => {
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const body = (selector: string) => new RegExp(`${escape(selector)}\\s*\\{([^}]*)\\}`).exec(STYLES)?.[1] ?? ''
+  const EMPTY = "[data-slot='composer-root'][data-empty-session]"
+
+  it('sits mid-pane and drops the docked fade', () => {
+    expect(body(EMPTY)).toMatch(/top:[^;]*var\(--empty-composer-top/)
+    expect(body(EMPTY)).toMatch(/bottom:\s*auto/)
+    expect(body(`${EMPTY} > .pointer-events-none`)).toMatch(/display:\s*none/)
+  })
+
+  it('rides up instead of pushing its controls out of the pane', () => {
+    // A long draft or a stack of attachments grows the composer downward.
+    // The greeting above it follows the same clamped edge.
+    expect(body(EMPTY)).toMatch(/top:\s*var\(--empty-composer-top-fit\)/)
+    expect(declared(STYLES, 'empty-composer-top-fit')).toMatch(/^min\([^;]*var\(--composer-measured-height\)/)
+  })
+
+  it('caps upward drawers to the room above it', () => {
+    // Slash and @ drawers open upward; mid-pane there is only ~55% of the
+    // pane above the composer, and the pane clips.
+    expect(body(EMPTY)).toMatch(/--completion-drawer-max:[^;]*cqh/)
+    expect(body("[data-slot='chat-pane']")).toMatch(/container-type:\s*size/)
+    expect(COMPLETION_DRAWER_CLASS).toContain('var(--completion-drawer-max')
   })
 })
 

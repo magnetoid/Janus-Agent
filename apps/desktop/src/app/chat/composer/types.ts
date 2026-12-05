@@ -30,6 +30,8 @@ export interface ChatBarState {
 export interface ChatBarProps {
   busy: boolean
   disabled: boolean
+  /** Empty session: the composer sits under the greeting instead of docking at the bottom. */
+  emptySession?: boolean
   focusKey?: string | null
   maxRecordingSeconds?: number
   state: ChatBarState

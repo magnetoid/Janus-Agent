@@ -285,7 +285,17 @@
 
     --composer-shell-pad-block-end: 0.625rem;
     --message-text-indent: 0.75rem;
+    /* UI text in dialogs, menus and settings rows; the transcript has its own size. */
     --conversation-text-font-size: 0.8125rem;
+    --transcript-font-size: 0.875rem;
+    /* Empty session: where the composer's top edge sits in the chat pane, as
+       a share of the pane's height. The ratio feeds both a % (position) and
+       cqh (room left above it for upward drawers). */
+    --empty-composer-top-ratio: 0.55;
+    --empty-composer-top: calc(var(--empty-composer-top-ratio) * 100%);
+    /* ...unless a long draft or a stack of attachments would push its
+       controls out of the bottom of the pane; then it rides up. */
+    --empty-composer-top-fit: min(var(--empty-composer-top), 100% - var(--composer-measured-height) - 0.5rem);
     --conversation-tool-font-size: 0.6875rem;
     --conversation-caption-font-size: 0.75rem;
     --conversation-line-height: 1.125rem;
@@ -803,7 +813,7 @@ canvas {
 
 [data-slot='aui_assistant-message-content'] {
   padding-left: var(--message-text-indent);
-  font-size: var(--conversation-text-font-size);
+  font-size: var(--transcript-font-size);
   line-height: 1.5;
 }
 
@@ -843,7 +853,7 @@ canvas {
 
 [data-slot='aui_user-message-root'],
 [data-slot='aui_edit-composer-root'] {
-  font-size: var(--conversation-text-font-size);
+  font-size: var(--transcript-font-size);
 }
 
 /* Sticky human bubbles clamp to ~2 lines with a soft bottom fade so a long
@@ -854,7 +864,7 @@ canvas {
    height instead of overshooting the cap. */
 .sticky-human-clamp {
   cursor: pointer;
-  max-height: calc(2 * var(--dt-line-height) * var(--conversation-text-font-size) + 0.15rem);
+  max-height: calc(2 * var(--dt-line-height) * var(--transcript-font-size) + 0.15rem);
   overflow: hidden;
   transition: max-height 0.08s cubic-bezier(0.4, 0, 0.2, 1);
 }
@@ -899,6 +909,12 @@ canvas {
   max-width: min(var(--composer-width), 82vw);
 }
 
+/* Centred empty session: the composer sits just below the greeting, so the
+   greeting drops the clearance it keeps for a composer docked at the bottom. */
+[data-slot='aui_empty-intro'] [data-slot='aui_intro'] {
+  padding-bottom: 0;
+}
+
 [data-slot='aui_intro'] p:last-child {
   max-width: 34rem;
   margin-inline: auto;
@@ -907,61 +923,32 @@ canvas {
   line-height: 1.45;
 }
 
-.fit-text {
-  display: flex;
-  font-size: var(--fit-text-min, 1rem);
-  container-type: inline-size;
-  --captured-length: initial;
-  --support-sentinel: var(--captured-length, 9999px);
-}
-
-.fit-text > [aria-hidden='true'] {
-  visibility: hidden;
-}
-
-.fit-text > :not([aria-hidden='true']) {
-  flex-grow: 1;
-  container-type: inline-size;
-  --captured-length: 100cqi;
-  --available-space: var(--captured-length);
-}
-
-.fit-text > :not([aria-hidden='true']) > * {
-  display: block;
-  inline-size: var(--available-space);
-  line-height: var(--fit-text-line-height, 1);
-  --support-sentinel: inherit;
-  --captured-length: 100cqi;
-  --ratio: tan(atan2(var(--available-space), var(--available-space) - var(--captured-length)));
-  --font-size: clamp(
-    var(--fit-text-min, 1em),
-    1em * var(--ratio),
-    var(--fit-text-max, infinity * 1px) - var(--support-sentinel)
-  );
-  font-size: var(--font-size);
-}
-
-@container (inline-size > 0) {
-  .fit-text > :not([aria-hidden='true']) > * {
-    white-space: nowrap;
-  }
-}
-
-@property --captured-length {
-  syntax: '<length>';
-  initial-value: 0px;
-  inherits: true;
-}
-
-@property --captured-length2 {
-  syntax: '<length>';
-  initial-value: 0px;
-  inherits: true;
-}
-
 [data-slot='composer-root'] {
   width: min(var(--composer-width), calc(100% - 2rem));
   padding-bottom: var(--composer-shell-pad-block-end);
+}
+
+/* The chat pane is a size container so the centred composer's drawers can
+   size themselves against it (cqh). Its size never comes from its content. */
+[data-slot='chat-pane'] {
+  container-type: size;
+}
+
+/* Empty session: the composer sits under the greeting instead of docking at
+   the bottom, and drops the fade it uses over a scrolling thread. */
+[data-slot='composer-root'][data-empty-session] {
+  top: var(--empty-composer-top-fit);
+  bottom: auto;
+  background: none;
+  /* Slash/@ drawers open upward and the pane clips: cap them to the room
+     above the composer (its top, less the drawer's gap and a margin). */
+  --completion-drawer-max: calc(
+    min(var(--empty-composer-top-ratio) * 100cqh, 100cqh - var(--composer-measured-height) - 0.5rem) - 0.75rem
+  );
+}
+
+[data-slot='composer-root'][data-empty-session] > .pointer-events-none {
+  display: none;
 }
 
 [data-slot='composer-root'] > .pointer-events-none {
@@ -982,7 +969,7 @@ canvas {
 
 [data-slot='composer-rich-input'] {
   color: var(--ui-text-primary);
-  font-size: 0.8125rem;
+  font-size: var(--transcript-font-size);
 }
 
 [data-slot='composer-rich-input']:empty::before {
@@ -1095,8 +1082,9 @@ canvas {
 /* Tool / thinking blocks are scaffolding around the model's reply, so we
    keep them transparent and fade them slightly. The reading column (prose)
    stays at full strength; scaffolding lifts back to full opacity on
-   hover/focus so it stays legible when the user actually wants to read it. */
-[data-slot='tool-block'],
+   hover/focus so it stays legible when the user actually wants to read it.
+   An open tool row is exempt: it carries a soft fill instead of a border. */
+[data-slot='tool-block']:not([data-open]),
 [data-slot='aui_thinking-disclosure'] {
   background: transparent !important;
 }
