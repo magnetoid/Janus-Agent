@@ -1,0 +1,77 @@
+import { describe, expect, it } from 'vitest'
+
+import STYLES from '../styles.css?raw'
+
+import { LEGACY_MIXES, NEUTRALS, resolveTypography, TEXT_TIER_ALPHA, themeCssVars } from './css-vars'
+import { deriveTheme } from './palette'
+import { BUILTIN_THEME_LIST, DEFAULT_TYPOGRAPHY } from './presets'
+
+const MODES = ['light', 'dark'] as const
+const SURFACES = ['chrome', 'sidebar', 'card', 'elevated', 'bubble'] as const
+
+const declared = (block: string, name: string) => new RegExp(`--${name}:\\s*([^;]+);`).exec(block)?.[1].trim()
+
+describe('themeCssVars for skins without a look', () => {
+  const cases = BUILTIN_THEME_LIST.filter(t => !t.look).flatMap(t => MODES.map(m => [t.name, m] as const))
+
+  it.each(cases)('%s/%s emits today’s values', (name, mode) => {
+    const css = themeCssVars(deriveTheme(name, mode), mode)
+    const mixes = LEGACY_MIXES[css.colorScheme]
+
+    for (const k of SURFACES) {
+      expect(css.vars[`--theme-mix-${k}`]).toBe(`${mixes[k]}%`)
+    }
+
+    expect(css.vars['--theme-accent-tint']).toBe('1')
+    expect(css.vars['--radius-scalar']).toBe('0.2')
+    expect(css.vars['--tool-row-rest-opacity']).toBe('0.67')
+    expect(css.vars['--dt-font-display']).toBe(css.vars['--dt-font-sans'])
+    expect(css.data).toMatchObject({ janusGlass: 'on', janusArcRing: 'on' })
+  })
+})
+
+describe('theme typography', () => {
+  it('a skin never inherits another skin’s fonts', () => {
+    for (const t of BUILTIN_THEME_LIST) {
+      const typo = resolveTypography(t)
+
+      expect(typo.fontUrl).toBe(t.typography?.fontUrl)
+      expect(typo.fontMono).toBe(t.typography?.fontMono ?? DEFAULT_TYPOGRAPHY.fontMono)
+      expect(typo.fontSans).toBe(t.typography?.fontSans ?? DEFAULT_TYPOGRAPHY.fontSans)
+    }
+  })
+})
+
+describe('styles.css fallbacks mirror the TS constants', () => {
+  const [lightBlock, rest] = STYLES.split(':root.dark {')
+  const darkBlock = rest.slice(0, rest.indexOf('}'))
+
+  it('text tiers', () => {
+    for (const [tier, pct] of Object.entries(TEXT_TIER_ALPHA)) {
+      expect(STYLES).toContain(`--ui-text-${tier}: color-mix(in srgb, var(--ui-base) ${pct}%, transparent)`)
+    }
+  })
+
+  it('light neutrals and mixes', () => {
+    for (const k of ['chrome', 'sidebar', 'card'] as const) {
+      expect(declared(lightBlock, `theme-neutral-${k}`)?.toLowerCase()).toBe(NEUTRALS.light[k])
+    }
+
+    for (const k of SURFACES) {
+      expect(declared(lightBlock, `theme-mix-${k}`)).toBe(`${LEGACY_MIXES.light[k]}%`)
+    }
+  })
+
+  it('dark neutrals and mixes', () => {
+    for (const k of ['chrome', 'sidebar', 'card'] as const) {
+      expect(declared(darkBlock, `theme-neutral-${k}`)?.toLowerCase()).toBe(NEUTRALS.dark[k])
+    }
+
+    // The dark block leaves the sidebar mix to the light default (100%).
+    for (const k of ['chrome', 'card', 'elevated', 'bubble'] as const) {
+      expect(declared(darkBlock, `theme-mix-${k}`)).toBe(`${LEGACY_MIXES.dark[k]}%`)
+    }
+
+    expect(LEGACY_MIXES.dark.sidebar).toBe(LEGACY_MIXES.light.sidebar)
+  })
+})

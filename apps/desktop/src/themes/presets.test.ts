@@ -15,7 +15,8 @@ describe('theme typography emoji fallback (#40364)', () => {
       (
         [
           [`${theme.name}.fontSans`, theme.typography?.fontSans],
-          [`${theme.name}.fontMono`, theme.typography?.fontMono]
+          [`${theme.name}.fontMono`, theme.typography?.fontMono],
+          [`${theme.name}.fontDisplay`, theme.typography?.fontDisplay]
         ] as Array<[string, string | undefined]>
       ).filter((entry): entry is [string, string] => typeof entry[1] === 'string')
     )

@@ -5,8 +5,10 @@
  *   darkColors  — optional hand-tuned dark variant (else `colors` is reused
  *                 unchanged for dark, and a synth pass generates light).
  *   typography  — font families + optional stylesheet URL.
+ *   look        — optional surface, radius and effect switches (see
+ *                 `DesktopThemeLook`); a skin without one renders as before.
  *
- * Everything else (layout, sizing, radius, line-height) lives in styles.css.
+ * Everything else (layout, sizing, line-height) lives in styles.css.
  * Add new themes in `presets.ts` — no other code changes needed.
  */
 
@@ -50,6 +52,8 @@ export interface DesktopThemeColors {
 export interface DesktopThemeTypography {
   fontSans: string
   fontMono: string
+  /** Greeting / page-title face (`font-display`). Falls back to `fontSans`. */
+  fontDisplay?: string
   /** Google/Bunny/self-hosted font stylesheet URL. */
   fontUrl?: string
 }
@@ -63,4 +67,23 @@ export interface DesktopTheme {
   /** Hand-tuned dark palette. Skins like `janus` ship one. */
   darkColors?: DesktopThemeColors
   typography?: Partial<DesktopThemeTypography>
+  look?: DesktopThemeLook
+}
+
+/** Per-skin look switches. Every field is optional; defaults are today's look. */
+export interface DesktopThemeLook {
+  /** Surfaces render exactly as their seeds, not blended with the app's neutral greys. Default false. */
+  pinSurfaces?: boolean
+  /** 0–1 multiplier on how much the accent tints fills, hovers and hairlines. Default 1. */
+  accentTint?: number
+  /** Multiplier for every `--radius-*` token. Default 0.2. */
+  radiusScalar?: number
+  /** Statue image behind the chat. Default true. */
+  backdrop?: boolean
+  /** `backdrop-filter` blur on floating surfaces. Default true. */
+  glass?: boolean
+  /** Animated gradient ring on working sessions. Default true. */
+  arcRing?: boolean
+  /** Tool and thinking rows rest at reduced opacity until hovered. Default true. */
+  dimToolRows?: boolean
 }

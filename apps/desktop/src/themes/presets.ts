@@ -21,6 +21,16 @@ const SYSTEM_MONO =
 
 export const DEFAULT_TYPOGRAPHY: DesktopThemeTypography = { fontSans: SYSTEM_SANS, fontMono: SYSTEM_MONO }
 
+/**
+ * The original Janus fonts: Courier Prime for code. Skins that set no fonts
+ * used to inherit these from the default skin, so Mono names them itself.
+ */
+const CLASSIC_TYPOGRAPHY: DesktopThemeTypography = {
+  fontSans: SYSTEM_SANS,
+  fontMono: `"Courier Prime", ${SYSTEM_MONO}`,
+  fontUrl: 'https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap'
+}
+
 const JANUS_BLUE = '#0053FD'
 const PSYCHE_BLUE = '#1540B1'
 const PSYCHE_WARM = '#FFE6CB'
@@ -91,11 +101,7 @@ export const janusTheme: DesktopTheme = {
     userBubble: '#143B91',
     userBubbleBorder: '#3A63BD'
   },
-  typography: {
-    fontSans: SYSTEM_SANS,
-    fontMono: `"Courier Prime", ${SYSTEM_MONO}`,
-    fontUrl: 'https://fonts.googleapis.com/css2?family=Courier+Prime:wght@400;700&display=swap'
-  }
+  typography: CLASSIC_TYPOGRAPHY
 }
 
 /** Deep blue-violet with cool accents. Matches the dashboard midnight theme. */
@@ -202,7 +208,8 @@ export const monoTheme: DesktopTheme = {
     sidebarBorder: '#202020',
     userBubble: '#1a1a1a',
     userBubbleBorder: '#363636'
-  }
+  },
+  typography: CLASSIC_TYPOGRAPHY
 }
 
 /** Neon green on black. Matches the CLI cyberpunk skin and dashboard theme. */

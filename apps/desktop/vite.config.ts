@@ -45,6 +45,9 @@ export default defineConfig({
     // electron/ and scripts/ hold node:test suites (run by
     // `npm run test:desktop:platforms`); vitest's default include would collect
     // them too and fail each one with "No test suite found".
-    include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)']
+    include: ['src/**/*.{test,spec}.?(c|m)[jt]s?(x)'],
+    // Vitest blanks CSS imports by default; let `styles.css?raw` through so
+    // theme tests can check the CSS fallbacks against the TS constants.
+    css: { include: [/src\/styles\.css/] }
   }
 })
