@@ -36,6 +36,10 @@ def _pgid_still_alive(pgid: int) -> bool:
         return True
     except ProcessLookupError:
         return False
+    except PermissionError:
+        # macOS answers EPERM for a group whose only member is a zombie.
+        # The group still exists, as LocalEnvironment._kill_process also assumes.
+        return True
 
 
 def _process_group_snapshot(pgid: int) -> str:
@@ -94,6 +98,44 @@ def test_kill_process_uses_cached_pgid_if_wrapper_already_exited(monkeypatch):
     env._kill_process(proc)
 
     assert killpg_calls == [(67890, signal.SIGTERM), (67890, 0)]
+
+
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups only")
+def test_kill_process_reaps_wrapper_when_popen_waitpid_lock_is_stuck():
+    """Cleanup must reap the killed wrapper even when ``Popen.poll()`` cannot.
+
+    ``Popen.poll()`` takes an internal lock before it calls ``waitpid``. A
+    KeyboardInterrupt delivered right after that lock is taken, before
+    ``poll()`` enters its ``try``, leaves the lock held for good. From then on
+    ``poll()`` and ``wait()`` return without calling ``waitpid``. The killed
+    wrapper then stays a zombie, and a zombie still makes ``killpg(pgid, 0)``
+    report its process group alive. Seen as a CI flake in
+    ``test_wait_for_process_kills_subprocess_on_keyboardinterrupt``.
+    """
+    proc = subprocess.Popen(["bash", "-c", "sleep 30; true"], start_new_session=True)
+    pgid = os.getpgid(proc.pid)
+    lock = getattr(proc, "_waitpid_lock", None)
+    try:
+        if lock is None:
+            pytest.skip("this Python's Popen has no _waitpid_lock")
+        # Stand in for the interrupt that left the lock held.
+        assert lock.acquire(blocking=False)
+
+        env = object.__new__(LocalEnvironment)
+        env._kill_process(proc)
+
+        assert not _pgid_still_alive(pgid), (
+            f"process group {pgid} still exists after _kill_process\n"
+            f"{_process_group_snapshot(pgid)}"
+        )
+    finally:
+        if lock is not None and lock.locked():
+            lock.release()
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except (ProcessLookupError, PermissionError):
+            pass
+        proc.wait(timeout=5)
 
 
 # Its own waits add up to 50 s (find the subprocess 5 s, worker join 15 s,
