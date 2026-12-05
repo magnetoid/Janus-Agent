@@ -124,6 +124,9 @@
     --theme-accent-tint: 1;
 
     --ui-base: var(--theme-foreground);
+    /* Scrollbar thumbs: the accent in tinted skins, the text colour when
+       the skin turns accent tint off. */
+    --ui-scrollbar-base: color-mix(in srgb, var(--dt-midground) calc(100% * var(--theme-accent-tint, 1)), var(--ui-base));
     --ui-accent: var(--theme-midground);
     --ui-accent-secondary: var(--theme-primary);
     --ui-warm: var(--theme-warm);
@@ -724,7 +727,7 @@ canvas {
   .scrollbar-dt,
   .scrollbar-dt * {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--dt-midground) 18%, transparent) transparent;
+    scrollbar-color: color-mix(in srgb, var(--ui-scrollbar-base) 18%, transparent) transparent;
   }
 
   .scrollbar-dt::-webkit-scrollbar,
@@ -742,7 +745,7 @@ canvas {
 
   .scrollbar-dt::-webkit-scrollbar-thumb,
   .scrollbar-dt *::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--dt-midground) 18%, transparent);
+    background: color-mix(in srgb, var(--ui-scrollbar-base) 18%, transparent);
     border-radius: 9999rem;
     border: 0.125rem solid transparent;
     background-clip: padding-box;
@@ -750,7 +753,7 @@ canvas {
 
   .scrollbar-dt::-webkit-scrollbar-thumb:hover,
   .scrollbar-dt *::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--dt-midground) 40%, transparent);
+    background: color-mix(in srgb, var(--ui-scrollbar-base) 40%, transparent);
     background-clip: padding-box;
   }
 
@@ -765,7 +768,7 @@ canvas {
      container so its (and only its) internal scrollbar is themed. */
   .dt-portal-scrollbar {
     scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--dt-midground) 28%, transparent) transparent;
+    scrollbar-color: color-mix(in srgb, var(--ui-scrollbar-base) 28%, transparent) transparent;
   }
 
   .dt-portal-scrollbar::-webkit-scrollbar {
@@ -779,14 +782,14 @@ canvas {
   }
 
   .dt-portal-scrollbar::-webkit-scrollbar-thumb {
-    background: color-mix(in srgb, var(--dt-midground) 28%, transparent);
+    background: color-mix(in srgb, var(--ui-scrollbar-base) 28%, transparent);
     border-radius: 9999rem;
     border: 0.0625rem solid transparent;
     background-clip: padding-box;
   }
 
   .dt-portal-scrollbar::-webkit-scrollbar-thumb:hover {
-    background: color-mix(in srgb, var(--dt-midground) 50%, transparent);
+    background: color-mix(in srgb, var(--ui-scrollbar-base) 50%, transparent);
     background-clip: padding-box;
   }
 

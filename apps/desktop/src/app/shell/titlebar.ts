@@ -21,9 +21,6 @@ export const titlebarButtonClass =
 export const titlebarHeaderBaseClass =
   'pointer-events-none relative z-3 flex h-(--titlebar-height) shrink-0 items-center justify-start gap-3 border-b border-(--ui-stroke-tertiary) bg-(--ui-chat-surface-background) px-[max(0.75rem,var(--titlebar-content-inset,0rem))]'
 
-export const titlebarHeaderShadowClass =
-  "after:pointer-events-none after:absolute after:left-0 after:right-0 after:top-full after:h-4 after:bg-linear-to-b after:from-(--ui-chat-surface-background) after:to-transparent after:content-['']"
-
 export function titlebarControlsPosition(
   windowButtonPosition: JanusConnection['windowButtonPosition'] | undefined,
   isFullscreen = false
