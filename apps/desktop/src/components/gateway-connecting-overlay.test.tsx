@@ -144,3 +144,14 @@ describe('connecting overlay vs recovery surface', () => {
     expect(isConnectingShown()).toBe(false)
   })
 })
+
+describe('connecting overlay brand', () => {
+  it('shows the Janus mark above CONNECTING while the app starts', () => {
+    setGatewayState('connecting')
+
+    const { container } = render(<GatewayConnectingOverlay />)
+
+    expect(isConnectingShown()).toBe(true)
+    expect(container.querySelector('img[src$="janus.png"]')).not.toBeNull()
+  })
+})
