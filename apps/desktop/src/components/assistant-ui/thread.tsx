@@ -159,7 +159,7 @@ export const Thread: FC<{
       <div className="flex min-h-0 w-full flex-col items-center" data-slot="aui_empty-intro">
         <div
           className="flex w-full flex-col items-center"
-          style={{ height: 'calc(var(--empty-composer-top) - 0.25rem)', justifyContent: 'safe flex-end' }}
+          style={{ height: 'calc(var(--empty-composer-top-fit) - 0.25rem)', justifyContent: 'safe flex-end' }}
         >
           <Intro {...intro} />
         </div>

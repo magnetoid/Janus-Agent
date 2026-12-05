@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
+import { COMPLETION_DRAWER_CLASS } from '../app/chat/composer/completion-drawer'
 import STYLES from '../styles.css?raw'
 
 import { LEGACY_MIXES, NEUTRALS, resolveTypography, TEXT_TIER_ALPHA, themeCssVars } from './css-vars'
@@ -198,6 +199,33 @@ describe('tool rows', () => {
     for (const sel of selectors) {
       expect(sel).not.toMatch(/\[data-slot='tool-block'\](?!:not\(\[data-open\]\))/)
     }
+  })
+})
+
+describe('empty session composer', () => {
+  const escape = (text: string) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const body = (selector: string) => new RegExp(`${escape(selector)}\\s*\\{([^}]*)\\}`).exec(STYLES)?.[1] ?? ''
+  const EMPTY = "[data-slot='composer-root'][data-empty-session]"
+
+  it('sits mid-pane and drops the docked fade', () => {
+    expect(body(EMPTY)).toMatch(/top:[^;]*var\(--empty-composer-top/)
+    expect(body(EMPTY)).toMatch(/bottom:\s*auto/)
+    expect(body(`${EMPTY} > .pointer-events-none`)).toMatch(/display:\s*none/)
+  })
+
+  it('rides up instead of pushing its controls out of the pane', () => {
+    // A long draft or a stack of attachments grows the composer downward.
+    // The greeting above it follows the same clamped edge.
+    expect(body(EMPTY)).toMatch(/top:\s*var\(--empty-composer-top-fit\)/)
+    expect(declared(STYLES, 'empty-composer-top-fit')).toMatch(/^min\([^;]*var\(--composer-measured-height\)/)
+  })
+
+  it('caps upward drawers to the room above it', () => {
+    // Slash and @ drawers open upward; mid-pane there is only ~55% of the
+    // pane above the composer, and the pane clips.
+    expect(body(EMPTY)).toMatch(/--completion-drawer-max:[^;]*cqh/)
+    expect(body("[data-slot='chat-pane']")).toMatch(/container-type:\s*size/)
+    expect(COMPLETION_DRAWER_CLASS).toContain('var(--completion-drawer-max')
   })
 })
 

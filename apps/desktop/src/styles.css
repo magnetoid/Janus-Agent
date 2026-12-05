@@ -288,8 +288,14 @@
     /* UI text in dialogs, menus and settings rows; the transcript has its own size. */
     --conversation-text-font-size: 0.8125rem;
     --transcript-font-size: 0.875rem;
-    /* Empty session: where the composer's top edge sits in the chat pane. */
-    --empty-composer-top: 55%;
+    /* Empty session: where the composer's top edge sits in the chat pane, as
+       a share of the pane's height. The ratio feeds both a % (position) and
+       cqh (room left above it for upward drawers). */
+    --empty-composer-top-ratio: 0.55;
+    --empty-composer-top: calc(var(--empty-composer-top-ratio) * 100%);
+    /* ...unless a long draft or a stack of attachments would push its
+       controls out of the bottom of the pane; then it rides up. */
+    --empty-composer-top-fit: min(var(--empty-composer-top), 100% - var(--composer-measured-height) - 0.5rem);
     --conversation-tool-font-size: 0.6875rem;
     --conversation-caption-font-size: 0.75rem;
     --conversation-line-height: 1.125rem;
@@ -922,12 +928,23 @@ canvas {
   padding-bottom: var(--composer-shell-pad-block-end);
 }
 
+/* The chat pane is a size container so the centred composer's drawers can
+   size themselves against it (cqh). Its size never comes from its content. */
+[data-slot='chat-pane'] {
+  container-type: size;
+}
+
 /* Empty session: the composer sits under the greeting instead of docking at
    the bottom, and drops the fade it uses over a scrolling thread. */
 [data-slot='composer-root'][data-empty-session] {
-  top: var(--empty-composer-top);
+  top: var(--empty-composer-top-fit);
   bottom: auto;
   background: none;
+  /* Slash/@ drawers open upward and the pane clips: cap them to the room
+     above the composer (its top, less the drawer's gap and a margin). */
+  --completion-drawer-max: calc(
+    min(var(--empty-composer-top-ratio) * 100cqh, 100cqh - var(--composer-measured-height) - 0.5rem) - 0.75rem
+  );
 }
 
 [data-slot='composer-root'][data-empty-session] > .pointer-events-none {
