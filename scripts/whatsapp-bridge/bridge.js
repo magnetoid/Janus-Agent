@@ -192,6 +192,9 @@ async function startSocket() {
     // Required for Baileys 7.x: without this, incoming messages that need
     // E2EE session re-establishment are silently dropped (msg.message === null)
     getMessage: async (key) => {
+      // Retry receipts may only be answered with a message this account sent
+      // (Baileys 7.0.2, GHSA-mchp-4q3r-rw7m), so never answer for one it received.
+      if (!key?.fromMe) return undefined;
       // We don't maintain a message store, so return a placeholder.
       // This is enough for Baileys to complete the retry handshake.
       return { conversation: '' };
