@@ -907,58 +907,6 @@ canvas {
   line-height: 1.45;
 }
 
-.fit-text {
-  display: flex;
-  font-size: var(--fit-text-min, 1rem);
-  container-type: inline-size;
-  --captured-length: initial;
-  --support-sentinel: var(--captured-length, 9999px);
-}
-
-.fit-text > [aria-hidden='true'] {
-  visibility: hidden;
-}
-
-.fit-text > :not([aria-hidden='true']) {
-  flex-grow: 1;
-  container-type: inline-size;
-  --captured-length: 100cqi;
-  --available-space: var(--captured-length);
-}
-
-.fit-text > :not([aria-hidden='true']) > * {
-  display: block;
-  inline-size: var(--available-space);
-  line-height: var(--fit-text-line-height, 1);
-  --support-sentinel: inherit;
-  --captured-length: 100cqi;
-  --ratio: tan(atan2(var(--available-space), var(--available-space) - var(--captured-length)));
-  --font-size: clamp(
-    var(--fit-text-min, 1em),
-    1em * var(--ratio),
-    var(--fit-text-max, infinity * 1px) - var(--support-sentinel)
-  );
-  font-size: var(--font-size);
-}
-
-@container (inline-size > 0) {
-  .fit-text > :not([aria-hidden='true']) > * {
-    white-space: nowrap;
-  }
-}
-
-@property --captured-length {
-  syntax: '<length>';
-  initial-value: 0px;
-  inherits: true;
-}
-
-@property --captured-length2 {
-  syntax: '<length>';
-  initial-value: 0px;
-  inherits: true;
-}
-
 [data-slot='composer-root'] {
   width: min(var(--composer-width), calc(100% - 2rem));
   padding-bottom: var(--composer-shell-pad-block-end);
