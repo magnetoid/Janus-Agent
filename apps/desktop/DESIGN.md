@@ -44,8 +44,11 @@ Shapes and layout belong to the app and are the same in every skin: restyle
 components once, through tokens, never per skin name.
 
 - **`janus` (default):** warm ivory / charcoal neutrals, one clay accent,
-  `font-display` (serif) for greetings and page titles, opaque surfaces, no
-  backdrop, blur or animated rings.
+  `font-display` (serif) for greetings, page and section titles and the boot
+  screens, opaque surfaces, no backdrop, blur or animated rings. The glass-off
+  rule in `styles.css` declares only the standard `backdrop-filter`: the build
+  minifier keeps just the last of a prefixed/unprefixed `!important` pair
+  (`glass-off-build.test.ts` runs it).
 - **`classic`:** the previous glass look with blue accents.
 - **Adding a look switch:** add the field to `DesktopThemeLook`, emit it from
   `themeCssVars()` (`src/themes/css-vars.ts`), and add its CSS hook in
@@ -117,6 +120,11 @@ Notes:
   rows. Flat, flush-left; no per-row indentation that fights flush headers.
 - **No dividers between rows** unless the list genuinely needs them; prefer
   spacing. When you do need one, it's a single `--ui-stroke-tertiary` hairline.
+- **Section labels:** the small heading over a group of rows (menu sections,
+  palette groups, panel and page categories) uses `sectionLabelClass`
+  (`src/components/ui/section-label.ts`), or `dropdownMenuSectionLabel` inside
+  a menu: sentence case, tertiary text, no capitals or letter-spacing. Codes
+  that are uppercase by nature (language codes, device codes) stay uppercase.
 
 ## Feedback & empty/error/loading states
 

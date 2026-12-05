@@ -479,7 +479,7 @@ export function CommandPalette() {
               <CommandEmpty>{t.commandCenter.noResults}</CommandEmpty>
               {visibleGroups.map(group => (
                 <CommandGroup
-                  className="**:[[cmdk-group-heading]]:text-[0.64rem] **:[[cmdk-group-heading]]:font-semibold **:[[cmdk-group-heading]]:text-(--ui-text-tertiary)"
+                  className="**:[[cmdk-group-heading]]:bg-(--ui-chat-bubble-background) **:[[cmdk-group-heading]]:text-[0.64rem] **:[[cmdk-group-heading]]:font-semibold **:[[cmdk-group-heading]]:text-(--ui-text-tertiary)"
                   heading={group.heading}
                   key={group.heading}
                 >
