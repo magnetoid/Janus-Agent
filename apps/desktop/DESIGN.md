@@ -44,9 +44,14 @@ Shapes and layout belong to the app and are the same in every skin: restyle
 components once, through tokens, never per skin name.
 
 - **`janus` (default):** warm ivory / charcoal neutrals, one clay accent,
-  `font-display` (serif) for greetings and page titles, opaque surfaces, no
-  backdrop, blur or animated rings.
+  `font-display` (serif) for greetings, page and section titles and the boot
+  screens, opaque surfaces, no backdrop, blur or animated rings.
 - **`classic`:** the previous glass look with blue accents.
+- **`backdrop-filter` in `styles.css`:** declare only the standard property,
+  in the glass-off rule and in every blur rule. Of a `backdrop-filter` /
+  `-webkit-backdrop-filter` pair the build minifier keeps just the last, so a
+  trailing `-webkit-` copy leaves Chromium with no filter; the minifier adds
+  that copy itself (`glass-off-build.test.ts` runs every such rule through it).
 - **Adding a look switch:** add the field to `DesktopThemeLook`, emit it from
   `themeCssVars()` (`src/themes/css-vars.ts`), and add its CSS hook in
   `styles.css`; `css-vars.test.ts` checks the wiring.
@@ -117,6 +122,11 @@ Notes:
   rows. Flat, flush-left; no per-row indentation that fights flush headers.
 - **No dividers between rows** unless the list genuinely needs them; prefer
   spacing. When you do need one, it's a single `--ui-stroke-tertiary` hairline.
+- **Section labels:** the small heading over a group of rows (menu sections,
+  palette groups, panel and page categories) uses `sectionLabelClass`
+  (`src/components/ui/section-label.ts`), or `dropdownMenuSectionLabel` inside
+  a menu: sentence case, tertiary text, no capitals or letter-spacing. Codes
+  that are uppercase by nature (language codes, device codes) stay uppercase.
 
 ## Feedback & empty/error/loading states
 

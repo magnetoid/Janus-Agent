@@ -1,10 +1,11 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react'
-import { afterEach, describe, expect, it } from 'vitest'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import { $desktopOnboarding, type DesktopOnboardingState, type OnboardingContext } from '@/store/onboarding'
 import type { OAuthProvider } from '@/types/janus'
 
-import { Picker } from './desktop-onboarding-overlay'
+import { ConfirmingModelPanel, ConnectedLabel, Header, Picker } from './desktop-onboarding-overlay'
 
 function provider(id: string, name = id): OAuthProvider {
   return {
@@ -81,5 +82,54 @@ describe('onboarding Picker', () => {
     render(<Picker ctx={ctx} />)
 
     expect(screen.queryByRole('button', { name: "I'll choose a provider later" })).toBeNull()
+  })
+})
+
+describe('onboarding Header', () => {
+  it('sets the title in the serif display face, without the heavy weight', () => {
+    render(<Header />)
+
+    const title = screen.getByRole('heading', { level: 2 })
+    expect(title.className).toContain('font-display')
+    expect(title.className).not.toContain('font-semibold')
+  })
+})
+
+describe('onboarding connected screen', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('shows the connected line as steady serif text in its own case', () => {
+    vi.useFakeTimers()
+    render(<ConnectedLabel text="Anthropic connected" />)
+
+    for (let i = 0; i < 10; i++) {
+      act(() => vi.advanceTimersByTime(100))
+      expect(screen.queryByText('Anthropic connected')).not.toBeNull()
+    }
+
+    const label = screen.getByText('Anthropic connected')
+    expect(label.className).toContain('font-display')
+    expect(label.className).not.toMatch(/\buppercase\b|tracking-|font-mono/)
+  })
+
+  it('makes Begin a plain primary button and keeps the model readable while leaving', () => {
+    vi.useFakeTimers()
+
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
+        <ConfirmingModelPanel
+          flow={{ currentModel: 'model-x', label: 'Anthropic', providerSlug: 'anthropic', saving: false, status: 'confirming_model' }}
+          leaving
+          onBegin={() => undefined}
+        />
+      </QueryClientProvider>
+    )
+    act(() => vi.advanceTimersByTime(500))
+
+    const begin = screen.getByRole('button', { name: 'Begin' })
+    expect(begin.getAttribute('data-slot')).toBe('button')
+    expect(begin.textContent).toBe('Begin')
+    expect(screen.queryByText('model-x')).not.toBeNull()
+    expect(screen.getByText('Default model').className).not.toMatch(/\buppercase\b|tracking-|font-mono/)
   })
 })

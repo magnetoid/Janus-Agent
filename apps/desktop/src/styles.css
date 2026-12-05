@@ -623,8 +623,11 @@
 :root[data-janus-glass='off'] *,
 :root[data-janus-glass='off'] *::before,
 :root[data-janus-glass='off'] *::after {
+  /* The standard property only, here and in every blur rule: of a
+     backdrop-filter / -webkit-backdrop-filter pair, lightningcss (the build
+     minifier) keeps just the last, so with the -webkit- copy last Chromium
+     gets nothing. It adds the -webkit- copy itself. */
   backdrop-filter: none !important;
-  -webkit-backdrop-filter: none !important;
 }
 
 /* No focus rings, anywhere. Kills the native outline plus Tailwind's
@@ -658,7 +661,6 @@ button {
   background: color-mix(in srgb, var(--ui-bg-elevated) 96%, transparent);
   box-shadow: var(--shadow-md);
   backdrop-filter: blur(0.75rem) saturate(1.08);
-  -webkit-backdrop-filter: blur(0.75rem) saturate(1.08);
 }
 
 [data-slot='dropdown-menu-item']:focus,

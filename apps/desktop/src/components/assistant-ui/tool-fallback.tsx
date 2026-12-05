@@ -16,6 +16,7 @@ import { BrailleSpinner } from '@/components/ui/braille-spinner'
 import { Codicon } from '@/components/ui/codicon'
 import { CopyButton } from '@/components/ui/copy-button'
 import { FadeText } from '@/components/ui/fade-text'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { useI18n } from '@/i18n'
 import { PrettyLink, LinkifiedText as SharedLinkifiedText, urlSlugTitleLabel } from '@/lib/external-link'
 import { AlertCircle, CheckCircle2 } from '@/lib/icons'
@@ -59,10 +60,10 @@ const TOOL_HEADER_SUBTITLE_CLASS =
 
 const TOOL_HEADER_GLYPH_WRAP_CLASS = 'grid size-3.5 shrink-0 place-items-center self-center'
 
-// Glass-style section label that sits above any pre/JSON/output block.
-// Lowercase tracking + tiny size so it reads as a quiet field label rather
-// than a chrome heading. Used for "COMMAND OUTPUT", "INPUT", "OUTPUT", etc.
-const TOOL_SECTION_LABEL_CLASS = 'mb-1 text-[0.65rem] font-medium uppercase tracking-[0.08em] text-(--ui-text-tertiary)'
+// The quiet field label above any pre/JSON/output block ("Command output",
+// "Input", "Output"): the app's shared section label, so it reads like every
+// other group heading rather than a chrome heading.
+const TOOL_SECTION_LABEL_CLASS = `mb-1 ${sectionLabelClass}`
 
 // Inset scroll surface for any detail body. The expanded tool row owns the
 // border; the payload itself is just clipped raw text.

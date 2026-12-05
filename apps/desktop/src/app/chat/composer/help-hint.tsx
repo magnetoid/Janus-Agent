@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react'
 
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { useI18n } from '@/i18n'
 
 import { COMPLETION_DRAWER_CLASS } from './completion-drawer'
@@ -35,7 +36,7 @@ export function HelpHint() {
 function Section({ children, title }: { children: ReactNode; title: string }) {
   return (
     <div className="grid gap-0.5 pt-0.5">
-      <p className="px-2.5 pb-0.5 pt-1 text-[0.65rem] font-medium uppercase tracking-wide text-muted-foreground/75">
+      <p className={`px-2.5 pt-1 pb-0.5 ${sectionLabelClass}`}>
         {title}
       </p>
       {children}

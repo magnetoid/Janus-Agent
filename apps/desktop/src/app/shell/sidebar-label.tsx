@@ -1,5 +1,6 @@
 import type * as React from 'react'
 
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { cn } from '@/lib/utils'
 
 interface SidebarPanelLabelProps extends React.ComponentProps<'span'> {
@@ -10,7 +11,8 @@ export function SidebarPanelLabel({ children, className, dotClassName, ...props 
   return (
     <span
       className={cn(
-        'flex min-w-0 items-center gap-2 pl-2 text-[0.64rem] font-semibold text-(--ui-text-tertiary)',
+        'flex min-w-0 items-center gap-2 pl-2',
+        sectionLabelClass,
         className
       )}
       {...props}

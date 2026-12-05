@@ -12,6 +12,7 @@ import {
   DialogTitle
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { Textarea } from '@/components/ui/textarea'
 import { useI18n } from '@/i18n'
 import {
@@ -351,7 +352,7 @@ function ProfileDetail({
 function DetailRow({ children, label }: { children: React.ReactNode; label: string }) {
   return (
     <div className="flex flex-wrap items-baseline gap-2">
-      <dt className="text-[0.65rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">{label}</dt>
+      <dt className={sectionLabelClass}>{label}</dt>
       <dd className="text-sm text-foreground">{children}</dd>
     </div>
   )
@@ -416,7 +417,7 @@ function SoulEditor({ profileName }: { profileName: string }) {
     <section className="space-y-2">
       <div className="flex flex-wrap items-baseline justify-between gap-2">
         <div>
-          <h4 className="text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">SOUL.md</h4>
+          <h4 className={sectionLabelClass}>SOUL.md</h4>
           <p className="text-xs text-muted-foreground">{p.soulDesc}</p>
         </div>
         {dirty && <span className="text-[0.65rem] text-muted-foreground">{p.unsavedChanges}</span>}

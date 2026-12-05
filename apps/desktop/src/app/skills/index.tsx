@@ -5,6 +5,7 @@ import { PageLoader } from '@/components/page-loader'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { Switch } from '@/components/ui/switch'
 import { TextTab, TextTabMeta } from '@/components/ui/text-tab'
 import { useI18n } from '@/i18n'
@@ -249,7 +250,7 @@ export function SkillsView({ setStatusbarItemGroup: _setStatusbarItemGroup, ...p
               {skillGroups.map(([category, list]) => (
                 <div className="space-y-1.5" key={category}>
                   {activeCategory === null && (
-                    <div className="text-[0.68rem] font-semibold uppercase tracking-[0.12em] text-muted-foreground">
+                    <div className={sectionLabelClass}>
                       {prettyName(category)}
                     </div>
                   )}
