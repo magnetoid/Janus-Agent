@@ -1,6 +1,6 @@
 ---
 name: run-desktop-app
-description: Build, launch, and verify the Electron desktop app in apps/desktop — full workspace install, complete the allow-scripts-blocked Electron binary, build the renderer, run the main-process and renderer tests, and launch it headlessly via playwright-core _electron with a screenshot in the light or dark look. Use when asked to run, build, screenshot, or verify the Janus desktop/GUI app.
+description: Build, test, launch and screenshot the Electron desktop app.
 ---
 
 # Run / verify the Janus desktop app (`apps/desktop`)
@@ -26,9 +26,13 @@ naive `npm start` fails.
    those before launching or Electron runs as headless Node / loads the packaged path. The
    driver in step 4 does this for you.
 4. **`JANUS_DESKTOP_BOOT_FAKE=1` does not skip the backend.** It only paces the boot-progress
-   steps. The main process still starts a real backend from this checkout's source. The driver
-   points `JANUS_DESKTOP_USER_DATA_DIR` at a throwaway dir, so that backend's `JANUS_HOME` is
-   `<that dir>/janus-home`, never `~/.janus`, and it is stopped when the app closes.
+   steps. The main process still starts a real backend from this checkout's source, and it is
+   stopped when the app closes. The driver sets `JANUS_HOME` to `<throwaway dir>/janus-home`
+   and points `JANUS_DESKTOP_USER_DATA_DIR` at that throwaway dir. It sets `JANUS_HOME`
+   explicitly because `resolveJanusHome()` in `electron/main.cjs` reads an inherited
+   `JANUS_HOME` before the user-data dir. It also drops inherited `JANUS_DESKTOP_REMOTE_URL` /
+   `_TOKEN`, so the app never talks to a real remote backend. Never launch the app by hand
+   without the same isolation.
 5. **Disk.** The full install is about 1 GB, plus about 350 MB for the Electron binary. Check
    free space first (`df -h`).
 

@@ -59,11 +59,18 @@ async function screenshot(app, win) {
   delete env.ELECTRON_FORCE_IS_PACKAGED; // else it loads the packaged path, not dist/
   delete env.ELECTRON_NO_ATTACH_CONSOLE;
   // Fake mode only paces the boot-progress steps. The main process still starts
-  // a real backend from this checkout, with JANUS_HOME under the throwaway
-  // user-data dir below, and stops it when the app closes.
+  // a real backend from this checkout, and stops it when the app closes.
   env.JANUS_DESKTOP_BOOT_FAKE = '1';
   env.JANUS_DESKTOP_BOOT_FAKE_STEP_MS = '120';
-  env.JANUS_DESKTOP_USER_DATA_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'janus-desktop-'));
+  // Keep that backend's state in a throwaway dir. resolveJanusHome() in
+  // electron/main.cjs reads JANUS_HOME before the user-data dir, so an
+  // inherited JANUS_HOME would otherwise point it at the user's real home.
+  const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'janus-desktop-'));
+  env.JANUS_DESKTOP_USER_DATA_DIR = userData;
+  env.JANUS_HOME = path.join(userData, 'janus-home');
+  // And never connect to a real remote backend.
+  delete env.JANUS_DESKTOP_REMOTE_URL;
+  delete env.JANUS_DESKTOP_REMOTE_TOKEN;
 
   let app;
   try {
@@ -91,6 +98,7 @@ async function screenshot(app, win) {
       nodes: document.querySelectorAll('*').length,
       text: document.body ? document.body.innerText.replace(/\s+/g, ' ').slice(0, 500) : '(no body)',
     })).catch(e => ({ err: e.message }));
+    console.log('JANUS_HOME: ' + env.JANUS_HOME);
     console.log('TITLE: ' + title);
     console.log('INFO: ' + JSON.stringify(info));
     const via = await screenshot(app, win);
