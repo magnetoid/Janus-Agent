@@ -609,22 +609,40 @@ class LocalEnvironment(BaseEnvironment):
                 # The group exists, even if this process cannot signal it.
                 return True
 
+        def _reap_wrapper() -> None:
+            # Reap the wrapper promptly. A dead but unreaped group leader
+            # still makes killpg(pgid, 0) report the group as alive.
+            try:
+                if proc.poll() is not None:
+                    return
+            except Exception:
+                pass
+            # Popen.poll() takes an internal lock before it calls waitpid. An
+            # interrupt that lands right after the lock is taken leaves it
+            # held, and from then on poll() and wait() return None without
+            # reaping. Reap the wrapper directly so its zombie cannot outlive
+            # the cleanup.
+            pid = getattr(proc, "pid", None)
+            if not isinstance(pid, int):
+                return
+            try:
+                reaped, status = os.waitpid(pid, os.WNOHANG)  # windows-footgun: ok — POSIX-only branch (guarded by _IS_WINDOWS)
+            except (ChildProcessError, OSError):
+                return
+            if reaped == pid:
+                try:
+                    proc.returncode = os.waitstatus_to_exitcode(status)
+                except (AttributeError, ValueError):
+                    pass
+
         def _wait_for_group_exit(pgid: int, timeout: float) -> bool:
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
-                # Reap the wrapper promptly. A dead but unreaped group leader
-                # still makes killpg(pgid, 0) report the group as alive.
-                try:
-                    proc.poll()
-                except Exception:
-                    pass
+                _reap_wrapper()
                 if not _group_alive(pgid):
                     return True
                 time.sleep(0.05)
-            try:
-                proc.poll()
-            except Exception:
-                pass
+            _reap_wrapper()
             return not _group_alive(pgid)
 
         try:
