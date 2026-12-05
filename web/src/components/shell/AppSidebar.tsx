@@ -68,7 +68,7 @@ export function AppSidebar({
           aria-label={t.app.brand}
           className="flex min-w-0 items-center gap-2.5 rounded-md outline-none focus-visible:ring-2 focus-visible:ring-ring"
         >
-          <BrandMark className="text-primary" />
+          <BrandMark />
           {!collapsed && (
             <span className="truncate font-display text-[1.1875rem] leading-none text-foreground">
               Janus

@@ -135,9 +135,12 @@ Notes:
 
 - **`Codicon`** is the icon set. No mixing icon libraries inline.
 - **`BrandMark`** (`src/components/brand-mark.tsx`) is the brand glyph — the
-  Janus mark (`public/janus.png`) on a white tile, softly rounded, identical in light/dark.
-  It replaced scattered Sparkles glyphs in updates / onboarding / about. Use it
-  for hero/brand moments; don't reintroduce decorative star/sparkle icons.
+  two-faced Janus head (`public/janus.png`), cut out of its ground so it sits
+  straight on any surface, light or dark. It shows on the CONNECTING screen at
+  launch, in the update dialog and on About. Use it for hero/brand moments;
+  don't reintroduce decorative star/sparkle icons. The app icon
+  (`assets/icon.*`, `public/apple-touch-icon.png`) is the same head on its dark
+  purple ground.
 
 ## Motion
 
