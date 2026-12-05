@@ -9577,6 +9577,24 @@ def _update_node_dependencies() -> None:
         if stderr:
             print(f"    {stderr.splitlines()[-1]}")
 
+    # Step 3: the WhatsApp bridge has its own lockfile, outside the
+    # workspaces. Pairing and the gateway adapter install it once, when
+    # node_modules is missing, and never again, so a Baileys security fix
+    # would not reach anyone already using WhatsApp. Refresh it here, but
+    # only where it is installed: everyone else never needs it.
+    bridge_dir = PROJECT_ROOT / "scripts" / "whatsapp-bridge"
+    if (bridge_dir / "node_modules").is_dir():
+        bridge_result = _run_npm_install_deterministic(
+            npm,
+            bridge_dir,
+            extra_args=tuple(extra_args),
+            capture_output=False,
+        )
+        if bridge_result.returncode == 0:
+            print("  ✓ WhatsApp bridge")
+        else:
+            print("  ⚠ npm install failed for the WhatsApp bridge")
+
 
 class _UpdateOutputStream:
     """Stream wrapper used during ``janus update`` to survive terminal loss.
