@@ -334,7 +334,9 @@ export function ToolsetConfigPanel({ toolset, onConfiguredChange }: ToolsetConfi
       providers.find(p => providerConfigured(p, envState)) ??
       providers[0]
 
-    setActiveProvider(selected.name)
+    // Only fill an empty selection. When a click on a provider lands before
+    // this effect has run, the click's update is already queued and must win.
+    setActiveProvider(current => current ?? selected.name)
   }, [activeProvider, providers, envState, cfg])
 
   async function handleSelect(provider: ToolProvider) {
