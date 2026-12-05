@@ -100,6 +100,45 @@ describe('look switches have CSS behind them', () => {
       expect(rule).toMatch(new RegExp(`${v}:\\s*100%`))
     }
   })
+
+  it('glass off keeps the focused composer on its resting card surface', () => {
+    // The focus rule wins over the composer's own focus class (!important), so
+    // it must take the glass-off surface, not the user-bubble colour.
+    const focus = /\[data-slot='composer-root'\]:focus-within[^{]*\{([^}]*)\}/.exec(STYLES)?.[1] ?? ''
+    const rule = /:root\[data-janus-glass='off'\]\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? ''
+
+    expect(focus).toMatch(/background:\s*var\(--composer-focus-surface, var\(--ui-chat-bubble-background\)\)/)
+    expect(rule).toMatch(
+      /--composer-focus-surface:\s*color-mix\(in srgb, var\(--dt-card\) var\(--composer-surface-alpha-focus\), transparent\)/
+    )
+  })
+
+  it('glass off gives sticky bars an opaque surface', () => {
+    const rule = /:root\[data-janus-glass='off'\]\s*\{([^}]*)\}/.exec(STYLES)?.[1] ?? ''
+
+    expect(STYLES).toMatch(/--sticky-bar-surface:\s*transparent/)
+    expect(rule).toMatch(/--sticky-bar-surface:\s*var\(--dt-background\)/)
+  })
+
+  it('no surface relies on blur alone to separate it from what scrolls under it', () => {
+    // With glass off, backdrop-filter is gone; a transparent blurred bar would
+    // show content straight through. Use --sticky-bar-surface instead.
+    const sources = import.meta.glob<string>(['../**/*.tsx', '!../**/*.test.tsx'], {
+      eager: true,
+      import: 'default',
+      query: '?raw'
+    })
+
+    const offenders = Object.entries(sources).flatMap(([file, src]) =>
+      [...src.matchAll(/(["'`])([^"'`\n]*)\1/g)]
+        .map(m => m[2])
+        .filter(cls => /\bbackdrop-blur/.test(cls) && /\bbg-transparent\b/.test(cls))
+        .map(cls => `${file}: ${cls}`)
+    )
+
+    expect(Object.keys(sources).length).toBeGreaterThan(50)
+    expect(offenders).toEqual([])
+  })
 })
 
 describe('the janus look', () => {

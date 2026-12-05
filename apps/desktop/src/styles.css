@@ -312,6 +312,8 @@
     --composer-surface-alpha: 72%;
     --composer-surface-alpha-scrolled: 48%;
     --composer-surface-alpha-focus: 85%;
+    /* Sticky bars that separate from scrolling content by blur alone. */
+    --sticky-bar-surface: transparent;
     --composer-surface-pad-x: 0.5rem;
     --composer-surface-pad-y: 0.3125rem;
     --composer-input-min-height: 1.625rem;
@@ -600,6 +602,9 @@
   --composer-surface-alpha: 100%;
   --composer-surface-alpha-scrolled: 100%;
   --composer-surface-alpha-focus: 100%;
+  /* Opaque surfaces don't change on focus: stay on the resting card colour. */
+  --composer-focus-surface: color-mix(in srgb, var(--dt-card) var(--composer-surface-alpha-focus), transparent);
+  --sticky-bar-surface: var(--dt-background);
 }
 
 :root[data-janus-glass='off'] *,
@@ -982,7 +987,7 @@ canvas {
 }
 
 [data-slot='composer-root']:focus-within [data-slot='composer-surface'] > [aria-hidden='true'] {
-  background: var(--ui-chat-bubble-background) !important;
+  background: var(--composer-focus-surface, var(--ui-chat-bubble-background)) !important;
 }
 
 /* Tool/thinking blocks now live at message-text alignment (no leading
