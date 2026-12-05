@@ -2,6 +2,7 @@ import { IconLayoutDashboard } from '@tabler/icons-react'
 
 import { StatusDot, type StatusTone } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { Tip } from '@/components/ui/tooltip'
 import { useI18n } from '@/i18n'
 import { Activity, AlertCircle } from '@/lib/icons'
@@ -144,7 +145,5 @@ export function GatewayMenuPanel({
 }
 
 function SectionLabel({ children }: { children: string }) {
-  return (
-    <div className="text-[0.62rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground/80">{children}</div>
-  )
+  return <div className={sectionLabelClass}>{children}</div>
 }

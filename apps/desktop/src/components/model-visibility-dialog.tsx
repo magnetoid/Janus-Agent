@@ -5,6 +5,7 @@ import { useMemo, useState } from 'react'
 import { BrailleSpinner } from '@/components/ui/braille-spinner'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { Switch } from '@/components/ui/switch'
 import { useI18n } from '@/i18n'
 import type { JanusGateway } from '@/janus'
@@ -109,7 +110,7 @@ export function ModelVisibilityDialog({
 
               return (
                 <div className="py-0.5" key={provider.slug}>
-                  <div className="px-3 pb-0.5 pt-1 text-[0.625rem] font-medium uppercase tracking-wide text-(--ui-text-tertiary)">
+                  <div className={`px-3 pb-0.5 pt-1 ${sectionLabelClass}`}>
                     {provider.name}
                   </div>
                   {models.map(family => {
