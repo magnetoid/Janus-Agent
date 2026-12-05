@@ -1,5 +1,6 @@
 import { cleanup, render, screen } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { act } from 'react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { $desktopBoot } from '@/store/boot'
 import { $desktopOnboarding } from '@/store/onboarding'
@@ -48,11 +49,11 @@ function resetStores() {
 beforeEach(resetStores)
 afterEach(cleanup)
 
-// The connecting overlay renders "CONN" + a scrambled tail inside one
-// uppercase span; match that node specifically so the recovery overlay's
-// "Lost connection…" copy doesn't read as a false positive.
-const isConnectingShown = () =>
-  screen.queryAllByText((_, el) => /^CONN[/\\|\-_=+<>~:*A-Z]*$/.test(el?.textContent?.trim() ?? '')).length > 0
+// The connecting overlay renders "Connecting" in one label span; match the
+// innermost node with that text (its wrappers match too) so the recovery overlay's "Lost connection…" copy doesn't
+// read as a false positive.
+const connectingLabel = () => screen.queryAllByText((_, el) => (el?.textContent?.trim() ?? '') === 'Connecting').at(-1)
+const isConnectingShown = () => Boolean(connectingLabel())
 
 const isRecoveryShown = () =>
   Boolean(screen.queryByText(/use local gateway/i) || screen.queryByText(/retry/i) || screen.queryByText(/sign in/i))
@@ -153,5 +154,41 @@ describe('connecting overlay brand', () => {
 
     expect(isConnectingShown()).toBe(true)
     expect(container.querySelector('img[src$="janus.png"]')).not.toBeNull()
+  })
+})
+
+describe('connecting overlay label', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('is a steady serif word in the secondary text colour, with the accent cursor', () => {
+    vi.useFakeTimers()
+    setGatewayState('connecting')
+
+    const { container } = render(<GatewayConnectingOverlay />)
+
+    // Long enough for the old decode loop to scramble and re-resolve twice.
+    for (let i = 0; i < 20; i++) {
+      act(() => vi.advanceTimersByTime(100))
+      expect(connectingLabel()?.textContent?.trim()).toBe('Connecting')
+    }
+
+    const label = connectingLabel()!
+    expect(label.className).toContain('font-display')
+    expect(label.className).toContain('text-(--ui-text-secondary)')
+    expect(label.className).not.toMatch(/\buppercase\b|tracking-|font-mono|--theme-primary/)
+    expect(container.querySelector('.dither')).not.toBeNull()
+  })
+})
+
+describe('boot failure title', () => {
+  it('uses the serif display face, like the other boot screen titles', () => {
+    $desktopBoot.set({ ...$desktopBoot.get(), error: 'Janus backend did not become ready', running: false, visible: true })
+    setGatewayState('error')
+
+    render(<BootFailureOverlay />)
+
+    const title = screen.getByRole('heading', { level: 2 })
+    expect(title.className).toContain('font-display')
+    expect(title.className).not.toContain('font-semibold')
   })
 })
