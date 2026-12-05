@@ -45,11 +45,13 @@ components once, through tokens, never per skin name.
 
 - **`janus` (default):** warm ivory / charcoal neutrals, one clay accent,
   `font-display` (serif) for greetings, page and section titles and the boot
-  screens, opaque surfaces, no backdrop, blur or animated rings. The glass-off
-  rule in `styles.css` declares only the standard `backdrop-filter`: the build
-  minifier keeps just the last of a prefixed/unprefixed `!important` pair
-  (`glass-off-build.test.ts` runs it).
+  screens, opaque surfaces, no backdrop, blur or animated rings.
 - **`classic`:** the previous glass look with blue accents.
+- **`backdrop-filter` in `styles.css`:** declare only the standard property,
+  in the glass-off rule and in every blur rule. Of a `backdrop-filter` /
+  `-webkit-backdrop-filter` pair the build minifier keeps just the last, so a
+  trailing `-webkit-` copy leaves Chromium with no filter; the minifier adds
+  that copy itself (`glass-off-build.test.ts` runs every such rule through it).
 - **Adding a look switch:** add the field to `DesktopThemeLook`, emit it from
   `themeCssVars()` (`src/themes/css-vars.ts`), and add its CSS hook in
   `styles.css`; `css-vars.test.ts` checks the wiring.

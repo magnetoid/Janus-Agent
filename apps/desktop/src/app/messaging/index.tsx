@@ -6,6 +6,7 @@ import { StatusDot, type StatusTone } from '@/components/status-dot'
 import { Button } from '@/components/ui/button'
 import { DisclosureCaret } from '@/components/ui/disclosure-caret'
 import { Input } from '@/components/ui/input'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { Switch } from '@/components/ui/switch'
 import { type Translations, useI18n } from '@/i18n'
 import {
@@ -449,7 +450,10 @@ function PlatformDetail({
           {hiddenCount > 0 && (
             <section>
               <button
-                className="flex w-full items-center justify-between gap-2 py-0.5 text-left text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground transition-colors hover:text-foreground"
+                className={cn(
+                  'flex w-full items-center justify-between gap-2 py-0.5 text-left transition-colors hover:text-foreground',
+                  sectionLabelClass
+                )}
                 onClick={() => setShowAdvanced(value => !value)}
                 type="button"
               >
@@ -600,7 +604,7 @@ function MessagingField({
 }
 
 function SectionTitle({ children }: { children: React.ReactNode }) {
-  return <h4 className="text-[0.7rem] font-semibold uppercase tracking-[0.14em] text-muted-foreground">{children}</h4>
+  return <h4 className={sectionLabelClass}>{children}</h4>
 }
 
 function PlatformHint({ platform }: { platform: MessagingPlatformInfo }) {

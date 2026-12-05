@@ -2,13 +2,10 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
+import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $desktopBoot } from '@/store/boot'
 import { $gatewayState } from '@/store/session'
-
-// A steady word, not a decode effect: the boot screen should read calm. Not
-// run through i18n (the old "CONNECTING" never was either).
-const LABEL = 'Connecting'
 
 // Exit choreography (ms): text fades down + out, hold, then the overlay fades.
 const TEXT_OUT_MS = 360
@@ -39,6 +36,7 @@ export function GatewayConnectingOverlay() {
   const boot = useStore($desktopBoot)
   const [previewing] = useState(forcedPreview)
   const [phase, setPhase] = useState<Phase>('live')
+  const { t } = useI18n()
 
   const connecting = gatewayState !== 'open' && !boot.error
   // Latches once we've actually shown the overlay, so the brief frame where
@@ -123,10 +121,13 @@ export function GatewayConnectingOverlay() {
       >
         <BrandMark className="size-28" />
         <span className="inline-flex items-center font-display text-[0.9375rem] text-(--ui-text-secondary)">
-          {LABEL}
+          {/* A steady word, not a decode effect: the boot screen should read calm.
+              The saved language comes from the backend's /api/config, so a cold
+              boot can read in English until it answers; reconnects use it. */}
+          {t.common.connecting}
           <span
             aria-hidden="true"
-            className="dither ml-0.5 inline-block size-2 shrink-0 -translate-y-px rounded-[1px]"
+            className="dither ml-0.5 inline-block size-2 shrink-0 -translate-y-px rounded-[1px] text-primary"
             style={{ animation: 'gco-cursor 1s step-end infinite' }}
           />
         </span>

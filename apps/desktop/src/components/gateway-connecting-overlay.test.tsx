@@ -2,6 +2,7 @@ import { cleanup, render, screen } from '@testing-library/react'
 import { act } from 'react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { I18nProvider } from '@/i18n'
 import { $desktopBoot } from '@/store/boot'
 import { $desktopOnboarding } from '@/store/onboarding'
 import { setGatewayState } from '@/store/session'
@@ -176,7 +177,26 @@ describe('connecting overlay label', () => {
     expect(label.className).toContain('font-display')
     expect(label.className).toContain('text-(--ui-text-secondary)')
     expect(label.className).not.toMatch(/\buppercase\b|tracking-|font-mono|--theme-primary/)
-    expect(container.querySelector('.dither')).not.toBeNull()
+    // The cursor paints in currentColor, so without its own colour it would
+    // inherit the label's grey; it carries the accent, as on the onboarding card.
+    const cursor = container.querySelector('.dither')
+    expect(cursor).not.toBeNull()
+    expect(cursor!.className).toContain('text-primary')
+  })
+})
+
+describe('connecting overlay language', () => {
+  it('says "connecting" in the display language', () => {
+    setGatewayState('connecting')
+
+    render(
+      <I18nProvider configClient={null} initialLocale="ja">
+        <GatewayConnectingOverlay />
+      </I18nProvider>
+    )
+
+    expect(screen.getByText('接続中')).toBeTruthy()
+    expect(isConnectingShown()).toBe(false)
   })
 })
 

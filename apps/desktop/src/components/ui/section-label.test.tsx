@@ -24,4 +24,31 @@ describe('section labels', () => {
       expect(label.className).toContain(cls)
     }
   })
+
+  it('no label in the app is set in letter-spaced capitals any more', () => {
+    // Codes, badges and table column headers may stay in capitals; everything
+    // else that labels a group of rows uses sectionLabelClass.
+    const allowed: Record<string, RegExp> = {
+      '../../app/artifacts/index.tsx': /^border-b .* bg-\(--ui-bg-quinary\) /, // table column headers
+      '../chat/compact-markdown.tsx': /^px-2 py-1 text-left /, // markdown table headers
+      '../model-picker.tsx': /^shrink-0 rounded-sm px-1 py-0\.5 / // "Free" price badge
+    }
+
+    const sources = import.meta.glob<string>(['../../**/*.{ts,tsx}', '!../../**/*.test.{ts,tsx}'], {
+      eager: true,
+      import: 'default',
+      query: '?raw'
+    })
+
+    const offenders = Object.entries(sources).flatMap(([file, src]) =>
+      [...src.matchAll(/(["'`])([^"'`\n]*)\1/g)]
+        .map(m => m[2])
+        .filter(cls => /\buppercase\b/.test(cls) && /\btracking-/.test(cls))
+        .filter(cls => !allowed[file]?.test(cls))
+        .map(cls => `${file}: ${cls}`)
+    )
+
+    expect(Object.keys(sources).length).toBeGreaterThan(100)
+    expect(offenders).toEqual([])
+  })
 })
