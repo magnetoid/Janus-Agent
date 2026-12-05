@@ -300,7 +300,7 @@ function PreviewToggle({ asSource, onToggle }: { asSource: boolean; onToggle: ()
   const { t } = useI18n()
 
   return (
-    <div className="sticky top-0 z-10 flex justify-end border-b border-border/40 bg-transparent px-3 py-1 backdrop-blur">
+    <div className="sticky top-0 z-10 flex justify-end border-b border-border/40 bg-(--sticky-bar-surface) px-3 py-1 backdrop-blur">
       <button
         className="text-[0.625rem] font-bold text-muted-foreground underline decoration-current/20 underline-offset-4 transition-colors hover:text-foreground"
         onClick={onToggle}

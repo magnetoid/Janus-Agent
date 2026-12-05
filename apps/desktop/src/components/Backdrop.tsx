@@ -54,16 +54,6 @@ export function Backdrop() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [])
 
-  const shape = useControls(
-    'UI / Shape',
-    { radiusScalar: { value: 0.2, min: 0, max: 2, step: 0.1, label: 'radius scalar' } },
-    { collapsed: true }
-  )
-
-  useEffect(() => {
-    document.documentElement.style.setProperty('--radius-scalar', String(shape.radiusScalar))
-  }, [shape.radiusScalar])
-
   const statue = useControls(
     'Backdrop / Statue',
     {

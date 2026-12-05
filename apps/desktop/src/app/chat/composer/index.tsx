@@ -1511,12 +1511,12 @@ export function ChatBar({
                 aria-hidden
                 className={cn(
                   'pointer-events-none absolute inset-0 -z-10 rounded-[inherit]',
-                  'bg-[color-mix(in_srgb,var(--dt-card)_72%,transparent)]',
+                  'bg-[color-mix(in_srgb,var(--dt-card)_var(--composer-surface-alpha),transparent)]',
                   'backdrop-blur-[0.75rem] backdrop-saturate-[1.12]',
                   '[-webkit-backdrop-filter:blur(0.75rem)_saturate(1.12)]',
                   'transition-[background-color] duration-150 ease-out',
-                  'group-data-[thread-scrolled-up]/composer:bg-[color-mix(in_srgb,var(--dt-card)_48%,transparent)]',
-                  'group-focus-within/composer:bg-[color-mix(in_srgb,var(--dt-card)_85%,transparent)]'
+                  'group-data-[thread-scrolled-up]/composer:bg-[color-mix(in_srgb,var(--dt-card)_var(--composer-surface-alpha-scrolled),transparent)]',
+                  'group-focus-within/composer:bg-[color-mix(in_srgb,var(--dt-card)_var(--composer-surface-alpha-focus),transparent)]'
                 )}
               />
               <div
@@ -1599,12 +1599,12 @@ export function ChatBarFallback() {
           aria-hidden
           className={cn(
             'pointer-events-none absolute inset-0 -z-10 rounded-[inherit]',
-            'bg-[color-mix(in_srgb,var(--dt-card)_72%,transparent)]',
+            'bg-[color-mix(in_srgb,var(--dt-card)_var(--composer-surface-alpha),transparent)]',
             'backdrop-blur-[0.75rem] backdrop-saturate-[1.12]',
             '[-webkit-backdrop-filter:blur(0.75rem)_saturate(1.12)]',
             'transition-[background-color] duration-150 ease-out',
-            'group-data-[thread-scrolled-up]/composer:bg-[color-mix(in_srgb,var(--dt-card)_48%,transparent)]',
-            'group-focus-within/composer:bg-[color-mix(in_srgb,var(--dt-card)_85%,transparent)]'
+            'group-data-[thread-scrolled-up]/composer:bg-[color-mix(in_srgb,var(--dt-card)_var(--composer-surface-alpha-scrolled),transparent)]',
+            'group-focus-within/composer:bg-[color-mix(in_srgb,var(--dt-card)_var(--composer-surface-alpha-focus),transparent)]'
           )}
         />
       </div>

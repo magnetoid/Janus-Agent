@@ -31,10 +31,9 @@
 
   --font-sans: var(--dt-font-sans);
   --font-mono: var(--dt-font-mono);
-  /* Wordmark / hero headings (`font-display`). The bundled Collapse face is
-     gone with the old design-system package; headings use the sans stack,
-     as web/ does. */
-  --font-display: var(--dt-font-sans);
+  /* Greeting / page-title face (`font-display`). A skin sets it through
+     `typography.fontDisplay`; otherwise headings use the sans stack. */
+  --font-display: var(--dt-font-display, var(--dt-font-sans));
 
   --spacing-mul: var(--dt-spacing-mul, 1);
 
@@ -107,19 +106,22 @@
     --theme-mix-card: 22%;
     --theme-mix-elevated: 28%;
     --theme-mix-bubble: 0%;
-    --theme-fill-primary-accent-mix: 16%;
-    --theme-fill-secondary-accent-mix: 11%;
-    --theme-fill-tertiary-accent-mix: 8%;
-    --theme-fill-quaternary-accent-mix: 5%;
-    --theme-fill-quinary-accent-mix: 3%;
-    --theme-stroke-primary-accent-mix: 24%;
-    --theme-stroke-secondary-accent-mix: 16%;
-    --theme-stroke-tertiary-accent-mix: 10%;
-    --theme-stroke-quaternary-accent-mix: 6%;
-    --theme-row-hover-accent-mix: 4%;
-    --theme-row-active-accent-mix: 8%;
-    --theme-control-hover-accent-mix: 6%;
-    --theme-control-active-accent-mix: 8%;
+    --theme-fill-primary-accent-mix: calc(16% * var(--theme-accent-tint, 1));
+    --theme-fill-secondary-accent-mix: calc(11% * var(--theme-accent-tint, 1));
+    --theme-fill-tertiary-accent-mix: calc(8% * var(--theme-accent-tint, 1));
+    --theme-fill-quaternary-accent-mix: calc(5% * var(--theme-accent-tint, 1));
+    --theme-fill-quinary-accent-mix: calc(3% * var(--theme-accent-tint, 1));
+    --theme-stroke-primary-accent-mix: calc(24% * var(--theme-accent-tint, 1));
+    --theme-stroke-secondary-accent-mix: calc(16% * var(--theme-accent-tint, 1));
+    --theme-stroke-tertiary-accent-mix: calc(10% * var(--theme-accent-tint, 1));
+    --theme-stroke-quaternary-accent-mix: calc(6% * var(--theme-accent-tint, 1));
+    --theme-row-hover-accent-mix: calc(4% * var(--theme-accent-tint, 1));
+    --theme-row-active-accent-mix: calc(8% * var(--theme-accent-tint, 1));
+    --theme-control-hover-accent-mix: calc(6% * var(--theme-accent-tint, 1));
+    --theme-control-active-accent-mix: calc(8% * var(--theme-accent-tint, 1));
+    /* 0–1, set per skin by `applyTheme()` (look.accentTint): how much the
+       accent tints fills, hovers and hairlines. */
+    --theme-accent-tint: 1;
 
     --ui-base: var(--theme-foreground);
     --ui-accent: var(--theme-midground);
@@ -148,7 +150,7 @@
       var(--theme-elevated-seed) var(--theme-mix-elevated),
       var(--theme-neutral-card)
     );
-    --ui-bg-card: color-mix(in srgb, var(--ui-accent) 4%, color-mix(in srgb, var(--ui-base) 4%, transparent));
+    --ui-bg-card: color-mix(in srgb, var(--ui-accent) calc(4% * var(--theme-accent-tint, 1)), color-mix(in srgb, var(--ui-base) 4%, transparent));
     --ui-bg-input: #fcfcfc;
     --ui-bg-primary: color-mix(
       in srgb,
@@ -219,8 +221,8 @@
       var(--ui-accent) var(--theme-stroke-quaternary-accent-mix),
       color-mix(in srgb, var(--ui-base) 3%, transparent)
     );
-    --ui-sash-hover-border: color-mix(in srgb, var(--ui-accent) 18%, var(--ui-stroke-tertiary));
-    --ui-sash-hover-background: color-mix(in srgb, var(--ui-accent) 6%, transparent);
+    --ui-sash-hover-border: color-mix(in srgb, var(--ui-accent) calc(18% * var(--theme-accent-tint, 1)), var(--ui-stroke-tertiary));
+    --ui-sash-hover-background: color-mix(in srgb, var(--ui-accent) calc(6% * var(--theme-accent-tint, 1)), transparent);
     --ui-surface-background: var(--ui-bg-editor);
     --ui-sidebar-surface-background: var(--ui-bg-sidebar);
     --ui-chat-surface-background: var(--ui-bg-chrome);
@@ -272,7 +274,8 @@
     --dt-spacing-mul: 1;
 
     --radius: 0.75rem;
-    --radius-scalar: 0.6;
+    /* Set per skin by `applyTheme()` (look.radiusScalar). */
+    --radius-scalar: 0.2;
 
     /* Space under last message vs overlay composer — driven by the measured composer height (see composer/index.tsx). */
     --thread-last-message-clearance: calc(var(--composer-measured-height) + 2rem);
@@ -304,6 +307,13 @@
     --composer-control-gap: 0.25rem;
     --composer-row-gap: 0.25rem;
     --composer-ring-strength: 1;
+    /* Composer card opacity at rest / scrolled up / focused. Glass-off skins
+       make all three opaque (see `data-janus-glass` below). */
+    --composer-surface-alpha: 72%;
+    --composer-surface-alpha-scrolled: 48%;
+    --composer-surface-alpha-focus: 85%;
+    /* Sticky bars that separate from scrolling content by blur alone. */
+    --sticky-bar-surface: transparent;
     --composer-surface-pad-x: 0.5rem;
     --composer-surface-pad-y: 0.3125rem;
     --composer-input-min-height: 1.625rem;
@@ -578,6 +588,30 @@
   .arc-border::before {
     animation: none;
   }
+}
+
+/* Skins with look.arcRing off show a still accent hairline instead. */
+:root[data-janus-arc-ring='off'] .arc-border::before {
+  animation: none;
+  background: color-mix(in srgb, var(--ui-accent) 55%, transparent);
+}
+
+/* Skins with look.glass off: no blur anywhere, and the composer's card is
+   opaque so the transcript never shows through it. */
+:root[data-janus-glass='off'] {
+  --composer-surface-alpha: 100%;
+  --composer-surface-alpha-scrolled: 100%;
+  --composer-surface-alpha-focus: 100%;
+  /* Opaque surfaces don't change on focus: stay on the resting card colour. */
+  --composer-focus-surface: color-mix(in srgb, var(--dt-card) var(--composer-surface-alpha-focus), transparent);
+  --sticky-bar-surface: var(--dt-background);
+}
+
+:root[data-janus-glass='off'] *,
+:root[data-janus-glass='off'] *::before,
+:root[data-janus-glass='off'] *::after {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
 }
 
 /* No focus rings, anywhere. Kills the native outline plus Tailwind's
@@ -953,7 +987,7 @@ canvas {
 }
 
 [data-slot='composer-root']:focus-within [data-slot='composer-surface'] > [aria-hidden='true'] {
-  background: var(--ui-chat-bubble-background) !important;
+  background: var(--composer-focus-surface, var(--ui-chat-bubble-background)) !important;
 }
 
 /* Tool/thinking blocks now live at message-text alignment (no leading
@@ -1065,7 +1099,7 @@ canvas {
 }
 
 [data-slot='aui_assistant-message-content'] > :is([data-slot='tool-block'], [data-slot='aui_thinking-disclosure']) {
-  opacity: 0.67;
+  opacity: var(--tool-row-rest-opacity, 0.67);
   transition: opacity 120ms ease-out;
 }
 

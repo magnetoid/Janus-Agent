@@ -35,6 +35,26 @@ Both are CSS vars in `src/styles.css` — tune in one place, everything inherits
 Don't add per-overlay `shadow-[…]` or `border-(--ui-stroke-secondary)`
 one-offs; if elevation needs to change, change the token.
 
+## Skins and the look
+
+Skins (`src/themes/presets.ts`) are data: colours, fonts, and an optional
+`look` — pinned surfaces, accent tint, radius scalar, and the backdrop /
+glass / animated-ring / tool-row-dimming switches (`DesktopThemeLook`).
+Shapes and layout belong to the app and are the same in every skin: restyle
+components once, through tokens, never per skin name.
+
+- **`janus` (default):** warm ivory / charcoal neutrals, one clay accent,
+  `font-display` (serif) for greetings and page titles, opaque surfaces, no
+  backdrop, blur or animated rings.
+- **`classic`:** the previous glass look with blue accents.
+- **Adding a look switch:** add the field to `DesktopThemeLook`, emit it from
+  `themeCssVars()` (`src/themes/css-vars.ts`), and add its CSS hook in
+  `styles.css`; `css-vars.test.ts` checks the wiring.
+- **Contrast:** `src/themes/contrast.test.ts` holds every built-in skin, as
+  rendered, to 4.5:1 for body text and text on the accent, 3:1 for muted
+  text and the accent itself. Older skins' synthesized light modes have a
+  pinned list of known misses there; a new miss fails the test.
+
 ## Stroke & color tokens
 
 | Token | Use |
@@ -45,7 +65,7 @@ one-offs; if elevation needs to change, change the token.
 | `--ui-text-primary / -secondary / -tertiary` | text hierarchy |
 | `--ui-bg-quaternary` | soft control fill (secondary button) |
 | `--chrome-action-hover` | hover fill for quiet controls |
-| `--theme-primary`, `--ui-accent` | brand/accent |
+| `--theme-primary`, `--ui-accent` | brand/accent — the primary action, the composer / input focus glow, and live state; nothing decorative |
 
 Never hardcode `border-gray-*`, `bg-white`, `text-black`, etc. The white tile in
 `BrandMark` is the one sanctioned literal (the mark needs a fixed backdrop).
@@ -67,7 +87,9 @@ family `icon` / `icon-xs` / `icon-sm` / `icon-lg` / `icon-titlebar`.
 
 Notes:
 - Text buttons are square (no radius) and sized by padding + line-height (no
-  fixed heights). Only icon buttons carry the shared 4px radius.
+  fixed heights). Only icon buttons carry the shared 4px radius. These are
+  fixed values; the `rounded-*` tokens elsewhere scale with the skin's
+  `look.radiusScalar` (0.2 by default, rounder in `janus`).
 - SVGs inherit `size-3.5` (`size-3` at `xs`). Don't re-set icon size.
 - Polymorph with `asChild` when the button must render as a link/Slot.
 
