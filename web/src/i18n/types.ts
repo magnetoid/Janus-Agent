@@ -305,6 +305,19 @@ export interface Translations {
     pause: string;
     resume: string;
     triggerNow: string;
+    // Added with the page redesign. Optional so a locale that has not
+    // translated them yet falls back to the English text in the page.
+    editJob?: string;
+    noJobsHint?: string;
+    loadFailed?: string;
+    profile?: string;
+    allProfiles?: string;
+    stateLabels?: {
+      paused?: string;
+      disabled?: string;
+      error?: string;
+      completed?: string;
+    };
     delivery: {
       local: string;
       telegram: string;
