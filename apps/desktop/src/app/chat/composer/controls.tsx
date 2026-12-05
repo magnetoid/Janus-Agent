@@ -14,14 +14,14 @@ export const GHOST_ICON_BTN = cn(
   ICON_BTN,
   'text-(--ui-text-tertiary) hover:bg-(--chrome-action-hover) hover:text-foreground'
 )
-// Send/voice-conversation primary: solid foreground-on-background circle
-// (reads as black-on-white in light mode, white-on-black in dark mode) to
-// match the reference composer's high-contrast CTA. Keeps the pill itself
+// Send/voice-conversation primary: a solid accent circle — the composer's
+// one accent element (the skin's `primary` / `primary-foreground` pair,
+// held to 4.5:1 for janus by contrast.test.ts). Keeps the pill itself
 // neutral and lets the action visually dominate the row.
 export const PRIMARY_ICON_BTN = cn(
   'size-(--composer-control-primary-size,var(--composer-control-size)) shrink-0 rounded-full p-0',
-  'bg-foreground text-background hover:bg-foreground/90',
-  'disabled:bg-foreground/30 disabled:text-background disabled:opacity-100'
+  'bg-primary text-primary-foreground hover:bg-primary/90',
+  'disabled:bg-primary/30 disabled:text-primary-foreground disabled:opacity-100'
 )
 
 interface ConversationProps {

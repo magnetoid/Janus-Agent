@@ -156,3 +156,26 @@ describe('flat tool list approval surfacing', () => {
     })
   })
 })
+
+describe('open tool row look', () => {
+  it('fills an open row instead of boxing it with hairlines', async () => {
+    $toolDisclosureStates.set({ 'tool-entry:assistant-group-1:tool:read-1': true })
+
+    const { container } = render(<GroupHarness message={groupedPendingMessage()} />)
+
+    await waitFor(() => {
+      expect(container.querySelectorAll('[data-slot="tool-block"]').length).toBeGreaterThan(0)
+    })
+
+    // The outer tool-block is the flat list wrapper; the first row inside it is
+    // the read_file entry opened above.
+    const openRow = container.querySelector<HTMLElement>('[data-slot="tool-block"] [data-slot="tool-block"]')
+    const header = openRow?.firstElementChild as HTMLElement | null
+
+    expect(openRow?.hasAttribute('data-open')).toBe(true)
+    expect(openRow?.className).toContain('bg-(--ui-bg-quinary)')
+    expect(openRow?.className).not.toMatch(/(^|\s)border(\s|$)/)
+    expect(header?.className).toContain('px-2')
+    expect(header?.className).not.toContain('border-b')
+  })
+})

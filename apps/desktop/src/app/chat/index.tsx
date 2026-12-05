@@ -342,6 +342,7 @@ export function ChatView({
 
       <div
         className="relative min-h-0 max-w-full flex-1 overflow-hidden bg-(--ui-chat-surface-background) contain-[layout_paint]"
+        data-slot="chat-pane"
         {...dropHandlers}
       >
         <AssistantRuntimeProvider runtime={runtime}>
@@ -357,11 +358,12 @@ export function ChatView({
             sessionKey={threadKey}
           />
           {showChatBar && (
-            <Suspense fallback={<ChatBarFallback />}>
+            <Suspense fallback={<ChatBarFallback emptySession={showIntro} />}>
               <ChatBar
                 busy={busy}
                 cwd={currentCwd}
                 disabled={!gatewayOpen}
+                emptySession={showIntro}
                 focusKey={activeSessionId}
                 gateway={gateway}
                 maxRecordingSeconds={maxVoiceRecordingSeconds}

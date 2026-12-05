@@ -5,7 +5,8 @@ import type { ReactNode } from 'react'
 export const COMPLETION_DRAWER_CLASS = [
   'absolute bottom-[calc(100%+0.25rem)] left-0 z-50',
   'w-60 max-w-[calc(100vw-2rem)]',
-  'max-h-[min(23rem,calc(100vh-8rem))] overflow-y-auto overscroll-contain',
+  // --completion-drawer-max: the room above a mid-pane (empty session) composer.
+  'max-h-[min(23rem,calc(100vh-8rem),var(--completion-drawer-max,23rem))] overflow-y-auto overscroll-contain',
   'rounded-lg border border-(--ui-stroke-secondary)',
   'bg-[color-mix(in_srgb,var(--ui-bg-elevated)_96%,transparent)]',
   'p-1 text-xs text-popover-foreground shadow-md',
