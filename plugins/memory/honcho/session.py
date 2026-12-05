@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import atexit
 import hashlib
 import queue
 import re
 import logging
 import threading
+import time
+import weakref
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, TYPE_CHECKING
@@ -20,6 +23,29 @@ logger = logging.getLogger(__name__)
 
 # Sentinel to signal the async writer thread to shut down
 _ASYNC_SHUTDOWN = object()
+
+# Managers that started an async writer. Python kills daemon threads when it
+# finalizes, and on Linux with Python 3.11 a thread killed mid-wait can abort
+# the whole process ("FATAL: exception not rethrown"). Atexit hooks run before
+# that, so this one stops any writer nobody shut down, after it writes what is
+# still queued. Weak, so it never keeps a manager alive.
+_LIVE_WRITERS: weakref.WeakSet = weakref.WeakSet()
+_EXIT_JOIN_SECONDS = 5.0
+
+
+def _stop_writers_at_exit() -> None:
+    managers = [
+        m for m in list(_LIVE_WRITERS)
+        if m._async_thread is not None and m._async_thread.is_alive()
+    ]
+    for mgr in managers:
+        mgr._async_queue.put(_ASYNC_SHUTDOWN)
+    deadline = time.monotonic() + _EXIT_JOIN_SECONDS
+    for mgr in managers:
+        mgr._async_thread.join(timeout=max(0.0, deadline - time.monotonic()))
+
+
+atexit.register(_stop_writers_at_exit)
 _PEER_ID_HASH_LEN = 8
 _PEER_ID_HASH_ESCALATION_LENGTHS = (_PEER_ID_HASH_LEN, 12, 16, 24, 32, 64)
 
@@ -151,6 +177,7 @@ class HonchoSessionManager:
                 daemon=True,
             )
             self._async_thread.start()
+            _LIVE_WRITERS.add(self)
 
     @property
     def honcho(self) -> Honcho:
@@ -543,9 +570,9 @@ class HonchoSessionManager:
                     break
 
     def shutdown(self) -> None:
-        """Gracefully shut down the async writer thread."""
+        """Flush pending writes, then stop the async writer thread if there is one."""
+        self.flush_all()
         if self._async_queue is not None and self._async_thread is not None:
-            self.flush_all()
             self._async_queue.put(_ASYNC_SHUTDOWN)
             self._async_thread.join(timeout=10)
 

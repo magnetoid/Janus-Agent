@@ -10,7 +10,11 @@ Covers:
 """
 
 import json
+import subprocess
+import sys
+import textwrap
 import time
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 
@@ -205,7 +209,8 @@ class TestSaveRouting:
             mgr.save(sess)
             # flush_session should NOT be called synchronously
             mock_flush.assert_not_called()
-        assert not mgr._async_queue.empty()
+            assert not mgr._async_queue.empty()
+            mgr.shutdown()
 
     def test_int_frequency_flushes_on_nth_turn(self):
         mgr = _make_manager(write_frequency=3)
@@ -258,6 +263,7 @@ class TestFlushAll:
             mgr.flush_all()
             # Called at least once for the queued item
             assert mock_flush.call_count >= 1
+            mgr.shutdown()
 
     def test_flush_all_tolerates_errors(self):
         mgr = _make_manager(write_frequency="session")
@@ -318,6 +324,69 @@ class TestAsyncWriterThread:
         mgr.shutdown()
         thread.join(timeout=3)
         assert not thread.is_alive()
+
+    def test_shutdown_flushes_without_a_writer(self):
+        # The provider ends a session through shutdown(), whatever the write
+        # mode, so "session" and N-turn modes must still flush there.
+        mgr = _make_manager(write_frequency="session")
+        sess = _make_session()
+        sess.add_message("user", "pending")
+        mgr._cache = {sess.key: sess}
+
+        with patch.object(mgr, "_flush_session") as mock_flush:
+            mgr.shutdown()
+            mock_flush.assert_called_once_with(sess)
+
+    def test_provider_shutdown_stops_the_writer(self):
+        # Gateways shut a provider down for every agent they evict; a writer
+        # left running here outlives the agent until the process exits.
+        from plugins.memory.honcho import HonchoMemoryProvider
+
+        provider = HonchoMemoryProvider()
+        provider._manager = _make_manager(write_frequency="async")
+        thread = provider._manager._async_thread
+
+        provider.shutdown()
+
+        assert not thread.is_alive()
+
+    def test_writer_stops_before_the_interpreter_exits(self):
+        # Nobody calls shutdown() here, as in a process that exits without
+        # ending its session. A writer still running when Python finalizes
+        # is killed mid-wait; on Linux with Python 3.11 that can abort the
+        # process ("FATAL: exception not rethrown") after every test passed.
+        script = textwrap.dedent(
+            """
+            import atexit, threading
+
+            def report():  # registered first, so it runs after the module's hooks
+                alive = [t.name for t in threading.enumerate()
+                         if t.name == "honcho-async-writer" and t.is_alive()]
+                print("ALIVE:" + ",".join(alive), flush=True)
+
+            atexit.register(report)
+
+            from unittest.mock import MagicMock
+            from plugins.memory.honcho.client import HonchoClientConfig
+            from plugins.memory.honcho.session import HonchoSessionManager
+
+            mgr = HonchoSessionManager(config=HonchoClientConfig(
+                write_frequency="async", api_key="test-key", enabled=True))
+            mgr._honcho = MagicMock()
+            """
+        )
+        repo_root = Path(__file__).resolve().parents[2]
+
+        result = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=repo_root,
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+
+        assert result.returncode == 0, result.stderr
+        assert "ALIVE:\n" in result.stdout, result.stdout
 
 
 # ---------------------------------------------------------------------------
