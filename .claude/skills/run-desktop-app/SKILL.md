@@ -1,13 +1,14 @@
 ---
 name: run-desktop-app
-description: Build, launch, and verify the Electron desktop app in apps/desktop — full workspace install, complete the allow-scripts-blocked Electron binary, build the renderer, run the 102 main-process tests, and launch it headlessly via playwright-core _electron with a screenshot. Use when asked to run, build, screenshot, or verify the Janus desktop/GUI app.
+description: Build, test, launch and screenshot the Electron desktop app.
 ---
 
 # Run / verify the Janus desktop app (`apps/desktop`)
 
-Verified recipe (2026-06-29, Electron 40, macOS x64). The app is an Electron + Vite/React
-GUI whose main process boots the Python backend; you can **fake** that boot for a UI-only
-launch. Follow the steps in order — the gotchas below are why naive `npm start` fails.
+Verified recipe (2026-12-05, Electron 45.1.0, playwright-core 1.65.2, Node 26, macOS x64;
+first written 2026-06-29 on Electron 40). The app is an Electron + Vite/React GUI whose main
+process starts the Python backend. Follow the steps in order — the gotchas below are why
+naive `npm start` fails.
 
 ## Gotchas this skill exists to skip
 
@@ -15,7 +16,7 @@ launch. Follow the steps in order — the gotchas below are why naive `npm start
    install (someone ran `npm install --workspaces=false` / `install:root`), so `apps/desktop`'s
    deps (`@tanstack/react-query`, `katex`, the `unified`/`hast` stack, `node-pty`, `electron`)
    are missing. `apps/desktop/scripts/assert-root-install.cjs` only checks for `vite`, so it
-   **falsely reports OK**. Always do a full root `npm install` first.
+   **falsely reports OK**. Always do a full root install first.
 2. **`allow-scripts` hardening blocks native installs.** npm is configured to block install
    scripts, so Electron's binary download and `node-pty`'s native build don't run. You must
    complete Electron manually (step 2). **`node-pty` is NOT required** — `electron/main.cjs`
@@ -24,55 +25,100 @@ launch. Follow the steps in order — the gotchas below are why naive `npm start
    `ELECTRON_RUN_AS_NODE`, `ELECTRON_FORCE_IS_PACKAGED`, `ICUBE_*`, `VSCODE_*`). You MUST strip
    those before launching or Electron runs as headless Node / loads the packaged path. The
    driver in step 4 does this for you.
+4. **`JANUS_DESKTOP_BOOT_FAKE=1` does not skip the backend.** It only paces the boot-progress
+   steps. The main process still starts a real backend from this checkout's source, and it is
+   stopped when the app closes. The driver sets `JANUS_HOME` to `<throwaway dir>/janus-home`
+   and points `JANUS_DESKTOP_USER_DATA_DIR` at that throwaway dir. It sets `JANUS_HOME`
+   explicitly because `resolveJanusHome()` in `electron/main.cjs` reads an inherited
+   `JANUS_HOME` before the user-data dir. It also drops inherited `JANUS_DESKTOP_REMOTE_URL` /
+   `_TOKEN`, so the app never talks to a real remote backend. Never launch the app by hand
+   without the same isolation.
+5. **Disk.** The full install is about 1 GB, plus about 350 MB for the Electron binary. Check
+   free space first (`df -h`).
 
 ## 1. Install the workspace (from repo ROOT)
 
 ```bash
-npm install          # full workspace link — NOT install:root / --workspaces=false
+npm ci --ignore-scripts --no-audit --no-fund   # what CI's desktop job runs; full workspace link
 ```
+
+`npm install` also works; never `install:root` / `--workspaces=false`.
 
 ## 2. Complete the Electron binary (allow-scripts blocked it)
 
 ```bash
 node node_modules/electron/install.js || true
-# If node_modules/electron/path.txt is still missing, extract the cached zip.
-# The arch in the filename MUST match `uname -m` (x64 ↔ x86_64, arm64 ↔ arm64):
-ZIP=$(ls ~/Library/Caches/electron/electron-v*-darwin-*.zip | head -1)
-rm -rf node_modules/electron/dist && mkdir -p node_modules/electron/dist
-unzip -q "$ZIP" -d node_modules/electron/dist
-printf 'Electron.app/Contents/MacOS/Electron' > node_modules/electron/path.txt
 ```
 
-## 3. Static checks + renderer build + main-process tests (from `apps/desktop`)
+If `node_modules/electron/path.txt` is still missing, download the zip yourself (ask the user
+first: about 125 MB) and check it against the checksum the npm package ships. The arch MUST
+match `uname -m` (x64 ↔ x86_64, arm64 ↔ arm64):
+
+```bash
+V=$(node -p "require('./node_modules/electron/package.json').version")
+ARCH=$( [ "$(uname -m)" = arm64 ] && echo arm64 || echo x64 )
+ZIP=electron-v$V-darwin-$ARCH.zip
+DL=$(mktemp -d)   # a fresh, empty directory for the download
+curl -fsSL -o "$DL/$ZIP" "https://github.com/electron/electron/releases/download/v$V/$ZIP"
+WANT=$(node -p "require('./node_modules/electron/checksums.json')['$ZIP']")
+if [ "$(shasum -a 256 "$DL/$ZIP" | cut -d' ' -f1)" = "$WANT" ]; then
+  rm -rf node_modules/electron/dist && mkdir -p node_modules/electron/dist
+  unzip -q "$DL/$ZIP" -d node_modules/electron/dist
+  printf 'Electron.app/Contents/MacOS/Electron' > node_modules/electron/path.txt
+  node_modules/.bin/electron --version   # → v$V
+else
+  echo "checksum mismatch: not installing $ZIP"
+fi
+rm -rf "$DL"
+```
+
+A zip already in `~/Library/Caches/electron/` can be used the same way, after the same
+checksum check.
+
+## 3. Static checks + renderer build + tests (from `apps/desktop`)
 
 ```bash
 cd apps/desktop
-npm run type-check                 # tsc -b — must be clean
-npm run lint                       # eslint; style-only, `npm run lint:fix` is safe
-npx vite build                     # renderer bundle → dist/ (skips native-dep staging)
-npm run test:desktop:platforms     # 102 main-process unit tests (probes, hardening, IPC)
+npm run type-check                          # tsc -b — must be clean
+npm run lint                                # eslint; 0 errors (warnings exist); `npm run lint:fix` is safe
+npx vite build                              # renderer bundle → dist/ (skips native-dep staging)
+npm run test:desktop:platforms              # main-process unit tests (probes, hardening, IPC)
+npx vitest run --environment jsdom --maxWorkers=2   # renderer tests (= `npm run test:ui`)
 ```
 
+`--maxWorkers=2` keeps vitest from starving a busy laptop; CI runs `npm run test:ui`.
 `npm run build` also works but runs `stage-native-deps.cjs`, which needs `node-pty` present;
 `npx vite build` is the quickest path to a renderer bundle.
 
 ## 4. Launch headlessly + screenshot
 
 ```bash
-# Install the driver dep anywhere resolvable (a scratch dir is fine):
-#   npm install playwright-core    # then export PW_CORE=/abs/path/to/node_modules/playwright-core
+# Install the driver dep in its own scratch dir (no browsers are downloaded):
+#   npm install --ignore-scripts playwright-core
+#   export PW_CORE=/abs/path/to/node_modules/playwright-core
 # From the repo ROOT:
 JANUS_ROOT="$PWD" SHOT=/tmp/janus-desktop.png \
   node .claude/skills/run-desktop-app/drive-electron.cjs
+# The dark look (or MODE=system):
+JANUS_ROOT="$PWD" SHOT=/tmp/janus-desktop-dark.png MODE=dark \
+  node .claude/skills/run-desktop-app/drive-electron.cjs
 ```
 
-The driver strips the IDE Electron env, sets `JANUS_DESKTOP_BOOT_FAKE=1` (no real Python
-backend) + a throwaway user-data dir, loads the built `dist/index.html`, waits, and writes a
-PNG. **A rendered window (title "Janus", the "Let's get you setup" onboarding card, the
-sidebar/status-bar chrome) = success. A blank frame = failure to launch.** Then `Read` the PNG.
+The driver strips the IDE Electron env, uses a throwaway user-data dir, loads the built
+`dist/index.html`, optionally sets the colour mode and reloads, waits, and writes a PNG. It
+prints `TITLE`, `INFO` (URL, `mode`, page text) and how the screenshot was taken. **A rendered
+window (title "Janus", the "Let's get you setup" onboarding card) = success. A blank frame =
+failure to launch.** Then `Read` the PNG.
+
+On Electron 45, Playwright's `page.screenshot()` with default options once hung for 30 s after
+"fonts loaded". The driver turns animations off, and falls back to Electron's own
+`webContents.capturePage()` if that fails too.
 
 ## What "working" looks like
 
-- `type-check`: clean · `vite build`: `✓ built` · `test:desktop:platforms`: 102/102 pass.
-- Launch renders the onboarding/boot screen; it stalls at "Waiting for Janus backend… 90%"
-  *only because* the backend is faked. A real `janus desktop` connects past it.
+- `type-check`: clean · `lint`: 0 errors · `vite build`: `✓ built`.
+- `test:desktop:platforms`: all pass (107 on 2026-12-05) · vitest: all pass (424 tests in 64 files).
+- Launch renders the onboarding card over the boot screen and stalls at "Waiting for Janus
+  backend to become ready… 90%": the backend started from source does not get ready before the
+  driver screenshots and closes the app. A real `janus desktop` connects past it.
+- `MODE=dark` prints `"mode":"dark"` and the screenshot shows the dark look.
