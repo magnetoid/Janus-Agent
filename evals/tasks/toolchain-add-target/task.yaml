@@ -1,0 +1,23 @@
+name: toolchain-add-target
+kind: capability
+family: toolchain
+est_minutes: 15
+max_iterations: 40
+prompt: |
+  This folder is built with brick, a small build tool: `python brick.py <brick>`.
+  Its manual is BRICK.md and the build is described in Brickfile.
+
+  Add a brick named `release` to the Brickfile. Running `python brick.py release`
+  on a fresh checkout (no build/ folder yet) must write build/MANIFEST: a
+  manifest, as brick's `manifest` action writes it, of build/notes.txt and then
+  build/version.txt, in that order. Both of those files must be built by their
+  existing bricks, unchanged. Don't modify brick.py.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 90

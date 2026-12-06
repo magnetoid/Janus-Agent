@@ -1,0 +1,1 @@
+(def count (words-without stopwords))

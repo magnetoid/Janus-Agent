@@ -1,0 +1,1 @@
+Quill adds smart quotes, word counts and a stop-word filter to the editor.

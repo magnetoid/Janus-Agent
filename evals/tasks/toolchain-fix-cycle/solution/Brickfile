@@ -1,0 +1,35 @@
+# The Lighthouse handbook.
+# Build everything with: python brick.py all    (docs: BRICK.md)
+
+let out := build
+let name := Lighthouse
+let version := 0.9
+
+brick title
+  take  tpl/title.tpl
+  emit  {out}/title.txt
+  via   template
+  with  name = {name}
+  with  version = {version}
+
+brick chapters
+  take  src/ch1.txt src/ch2.txt src/ch3.txt
+  emit  {out}/chapters.txt
+  via   concat
+
+brick glossary
+  take  src/terms-*.txt
+  emit  {out}/glossary.txt
+  via   sortlines
+
+brick book <- title, chapters, glossary
+  take  {out}/title.txt {out}/chapters.txt {out}/glossary.txt
+  emit  {out}/book.txt
+  via   concat
+
+brick checksums <- book
+  take  {out}/book.txt {out}/chapters.txt
+  emit  {out}/SHA256SUMS
+  via   manifest
+
+brick all <- book, checksums

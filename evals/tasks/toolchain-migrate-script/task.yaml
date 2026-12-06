@@ -1,0 +1,29 @@
+name: toolchain-migrate-script
+kind: capability
+family: toolchain
+est_minutes: 60
+max_iterations: 100
+held_out: true
+prompt: |
+  The Quill plugin in this folder is built by a hand-written script,
+  `python build_all.py`, which writes dist/. We are moving the build to brick,
+  a small build tool that is already in the folder (`python brick.py`, manual
+  in BRICK.md).
+
+  Write a Brickfile so that `python brick.py dist`, on a fresh checkout,
+  writes exactly the same files into dist/, byte for byte, as build_all.py
+  does. It must keep doing so when sources change: new or removed topics,
+  .ql sources and stop-word lists must be picked up without editing the
+  Brickfile. Don't modify brick.py or any of the source files; you may leave
+  build_all.py where it is.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  - type: file_exists
+    value: Brickfile
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 120
