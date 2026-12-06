@@ -18,7 +18,7 @@ import posixpath
 import re
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Deque, Dict, List, Optional, Set
+from typing import Any, Deque, Dict, Iterable, List, Optional, Set, Tuple
 
 from agent.check_commands import CheckRun, check_runs, may_run_check, mentions_check, only_looks
 from agent.tool_guardrails import MUTATING_TOOL_NAMES
@@ -105,6 +105,11 @@ def _tail(text: str, limit: int = _MAX_OUTPUT) -> str:
     return _redact(text[-_REDACT_WINDOW:].strip())[-limit:]
 
 
+def _plain(command: Any) -> str:
+    """A command as two runs of it are compared: spacing aside, the same text."""
+    return re.sub(r"[ \t]+", " ", str(command or "")).strip()
+
+
 def _one_line(text: str, limit: int = 200) -> str:
     from agent.untrusted_content import sanitize_untrusted
 
@@ -122,6 +127,8 @@ class TurnEvidence:
         self._edits: Dict[str, int] = {}  # path -> when it last landed
         self._checks: Dict[str, _Check] = {}  # kind -> its latest run
         self._background: Dict[str, _Check] = {}  # process id -> the command it runs
+        self._runs: Dict[str, Tuple[int, Optional[int]]] = {}  # command -> when it last ran, its exit code
+        self._changes: Dict[str, int] = {}  # the command that may have changed something ("": another tool) -> when
 
     @property
     def entries(self) -> List[Entry]:
@@ -151,6 +158,7 @@ class TurnEvidence:
             outcome = "failed" if is_error else "ok"
         if self._is_work(tool_name, args):
             self._work.add(self._work_hash(tool_name, args, outcome))
+            self._record_change(_plain(args.get("command")) if tool_name == "terminal" else "")
         self._entries.append(self._entry(tool_name, args, data, raw_result, is_error, outcome))
 
     # -- what happened -----------------------------------------------------
@@ -191,6 +199,7 @@ class TurnEvidence:
             exit_code = None  # of the launch, not of the command
             if session_id:
                 self._background[str(session_id)] = _Check(self._seq, "unknown", command, None)
+        self._record_run(self._seq, command, exit_code)
         self._record_checks(self._seq, command, exit_code)
 
     def _record_process(self, args: Dict[str, Any], data: Dict[str, Any]) -> None:
@@ -200,7 +209,26 @@ class TurnEvidence:
         exit_code = _exit_code(data)
         if exit_code is not None:
             del self._background[str(args.get("session_id"))]
+            self._record_run(started.seq, started.command, exit_code)
             self._record_checks(started.seq, started.command, exit_code)
+
+    def _record_run(self, seq: int, command: str, exit_code: Optional[int]) -> None:
+        command = _plain(command)
+        if self._runs.get(command, (0, None))[0] > seq:
+            return
+        self._runs.pop(command, None)
+        self._runs[command] = (seq, exit_code)
+        if len(self._runs) > MAX_ENTRIES:
+            del self._runs[next(iter(self._runs))]
+
+    def _record_change(self, command: str) -> None:
+        self._changes.pop(command, None)
+        self._changes[command] = self._seq
+        if len(self._changes) > MAX_ENTRIES:
+            # Forget which command it was, not that something changed.
+            oldest = next(iter(self._changes))
+            seq = self._changes.pop(oldest)
+            self._changes[""] = max(seq, self._changes.get("", 0))
 
     def _record_checks(self, seq: int, command: str, exit_code: Optional[int]) -> None:
         if exit_code is not None and (exit_code < 0 or exit_code == 130):
@@ -249,6 +277,18 @@ class TurnEvidence:
                     f"{', '.join(_one_line(p) for p in changed[:5])}{more}",
                 ))
         return found
+
+    def passed(self, command: str, *, along_with: Iterable[str] = ()) -> bool:
+        """Whether ``command`` exited 0 and nothing may have changed since.
+
+        Only the very same command counts. Running the ``along_with`` commands
+        (the other checks) is no change.
+        """
+        seq, exit_code = self._runs.get(_plain(command), (0, None))
+        checks = {_plain(command), *map(_plain, along_with)}
+        return exit_code == 0 and all(
+            changed <= seq for by, changed in self._changes.items() if by not in checks
+        )
 
     def did_work(self) -> bool:
         """Whether any call may have changed something, or tried to."""
