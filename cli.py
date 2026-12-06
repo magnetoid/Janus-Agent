@@ -7535,9 +7535,12 @@ class JanusCLI:
             return None
         
         # Walk backwards to find the last user message
+        from agent.completion_gate import is_check_message
+
         last_user_idx = None
         for i in range(len(self.conversation_history) - 1, -1, -1):
-            if self.conversation_history[i].get("role") == "user":
+            message = self.conversation_history[i]
+            if message.get("role") == "user" and not is_check_message(message):
                 last_user_idx = i
                 break
         
@@ -7583,9 +7586,12 @@ class JanusCLI:
             n = 1
 
         # Walk backwards collecting the indices of the last N user messages.
+        from agent.completion_gate import is_check_message
+
         user_indices = []
         for i in range(len(self.conversation_history) - 1, -1, -1):
-            if self.conversation_history[i].get("role") == "user":
+            message = self.conversation_history[i]
+            if message.get("role") == "user" and not is_check_message(message):
                 user_indices.append(i)
                 if len(user_indices) >= n:
                     break

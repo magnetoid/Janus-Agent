@@ -10172,10 +10172,12 @@ class GatewayRunner:
         history = self.session_store.load_transcript(session_entry.session_id)
         
         # Find the last user message
+        from agent.completion_gate import is_check_message
+
         last_user_msg = None
         last_user_idx = None
         for i in range(len(history) - 1, -1, -1):
-            if history[i].get("role") == "user":
+            if history[i].get("role") == "user" and not is_check_message(history[i]):
                 last_user_msg = history[i].get("content", "")
                 last_user_idx = i
                 break

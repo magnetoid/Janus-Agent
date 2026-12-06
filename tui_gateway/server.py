@@ -2963,11 +2963,13 @@ def _coerce_message_text(content: Any) -> str:
 
 
 def _history_to_messages(history: list[dict]) -> list[dict]:
+    from agent.completion_gate import is_check_message
+
     messages = []
     tool_call_args = {}
 
     for m in history:
-        if not isinstance(m, dict):
+        if not isinstance(m, dict) or is_check_message(m):
             continue
         role = m.get("role")
         if role not in {"user", "assistant", "tool", "system"}:
@@ -3820,6 +3822,8 @@ def _(rid, params: dict) -> dict:
 
 @method("session.undo")
 def _(rid, params: dict) -> dict:
+    from agent.completion_gate import is_check_message
+
     session, err = _sess(params, rid)
     if err:
         return err
@@ -3835,7 +3839,7 @@ def _(rid, params: dict) -> dict:
     removed = 0
     with session["history_lock"]:
         history = session.get("history", [])
-        while history and history[-1].get("role") in {"assistant", "tool"}:
+        while history and (history[-1].get("role") in {"assistant", "tool"} or is_check_message(history[-1])):
             history.pop()
             removed += 1
         if history and history[-1].get("role") == "user":
@@ -4393,7 +4397,11 @@ def _(rid, params: dict) -> dict:
             except (TypeError, ValueError):
                 return _err(rid, 4004, "truncate_before_user_ordinal must be an integer")
             history = session.get("history", [])
-            user_indices = [i for i, m in enumerate(history) if m.get("role") == "user"]
+            from agent.completion_gate import is_check_message
+
+            user_indices = [
+                i for i, m in enumerate(history) if m.get("role") == "user" and not is_check_message(m)
+            ]
             if ordinal >= len(user_indices):
                 return _err(rid, 4018, "target user message is no longer in session history")
             truncated = history[: user_indices[ordinal]]
@@ -6744,9 +6752,11 @@ def _(rid, params: dict) -> dict:
         if not history:
             return _err(rid, 4018, "no previous user message to retry")
         # Walk backwards to find the last user message
+        from agent.completion_gate import is_check_message
+
         last_user_idx = None
         for i in range(len(history) - 1, -1, -1):
-            if history[i].get("role") == "user":
+            if history[i].get("role") == "user" and not is_check_message(history[i]):
                 last_user_idx = i
                 break
         if last_user_idx is None:
