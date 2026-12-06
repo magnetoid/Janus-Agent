@@ -22,6 +22,13 @@ Check types: ``contains``, ``not_contains``, ``regex``, ``min_length``,
 ``max_length``, ``tool_called``, ``tool_not_called``. String matching is
 case-insensitive unless ``case_sensitive: true``.
 
+Workspace checks look at the files a task left behind: ``file_exists``,
+``file_contains`` (``path`` plus ``value``) and ``command`` (``value`` is the
+command line; optional ``expect_exit``, default 0, and ``timeout`` in
+seconds). The harness runs them, never the agent's tools. They fail when the
+run has no workspace, and ``command`` also fails unless the caller passes
+``allow_commands=True``.
+
 Runs are hermetic by default (``skip_memory`` / ``skip_context_files``) so
 results are reproducible; set ``use_memory: true`` / ``use_context_files:
 true`` per spec when the eval is *about* memory or context behavior.
@@ -33,12 +40,15 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import signal
+import subprocess
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from janus_constants import get_janus_home
 
@@ -49,6 +59,13 @@ from agent.outcome_tracker import tool_failure_rate as _tool_failure_rate
 
 logger = logging.getLogger(__name__)
 
+# Checks that read or run things in the task's workspace. The harness runs
+# them, never the agent's tools, and they fail when the run has no workspace.
+# A ``command`` check also needs the caller to allow commands: the agent can
+# write specs under $JANUS_HOME/evals, so a spec alone must never be enough
+# to run a command.
+WORKSPACE_CHECK_TYPES = frozenset({"command", "file_exists", "file_contains"})
+
 CHECK_TYPES = frozenset({
     "contains",
     "not_contains",
@@ -57,7 +74,11 @@ CHECK_TYPES = frozenset({
     "max_length",
     "tool_called",
     "tool_not_called",
-})
+}) | WORKSPACE_CHECK_TYPES
+
+COMMAND_TIMEOUT_DEFAULT_S = 60
+COMMAND_TIMEOUT_MAX_S = 600
+_COMMAND_OUTPUT_TAIL_CHARS = 2000
 
 
 @dataclass
@@ -98,6 +119,32 @@ def results_dir() -> Path:
 # Spec loading
 # ---------------------------------------------------------------------------
 
+def _validate_workspace_check(name: str, check: Dict[str, Any]) -> None:
+    ctype = check["type"]
+    value = check["value"]
+    if ctype in ("command", "file_exists") and (not isinstance(value, str) or not value.strip()):
+        what = "the command line" if ctype == "command" else "a path"
+        raise ValueError(f"eval '{name}': {ctype} check needs {what} as 'value'")
+    if ctype == "file_contains":
+        path = check.get("path")
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError(f"eval '{name}': file_contains check needs a 'path'")
+    if ctype == "command":
+        expect = check.get("expect_exit", 0)
+        if isinstance(expect, bool) or not isinstance(expect, int):
+            raise ValueError(f"eval '{name}': command 'expect_exit' must be an integer")
+        timeout = check.get("timeout", COMMAND_TIMEOUT_DEFAULT_S)
+        if (
+            isinstance(timeout, bool)
+            or not isinstance(timeout, (int, float))
+            or not 0 < timeout <= COMMAND_TIMEOUT_MAX_S
+        ):
+            raise ValueError(
+                f"eval '{name}': command 'timeout' must be more than 0 and at most "
+                f"{COMMAND_TIMEOUT_MAX_S} seconds"
+            )
+
+
 def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
     name = str(raw.get("name", "")).strip()
     prompt = str(raw.get("prompt", "")).strip()
@@ -117,6 +164,8 @@ def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
             )
         if "value" not in (check or {}):
             raise ValueError(f"eval '{name}': check {ctype!r} missing 'value'")
+        if ctype in WORKSPACE_CHECK_TYPES:
+            _validate_workspace_check(name, check)
 
     toolsets = raw.get("toolsets")
     if toolsets is not None and not isinstance(toolsets, list):
@@ -212,15 +261,117 @@ def _called_tools(messages: List[Dict[str, Any]]) -> List[str]:
     return names
 
 
+def _inside(root: Path, rel: Any) -> Optional[Path]:
+    """``rel`` resolved under ``root``; None when it leads outside (``..``, absolute, symlink)."""
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    target = (root / rel).resolve()
+    return target if target.is_relative_to(root) else None
+
+
+def _command_env() -> Dict[str, str]:
+    """The harness's environment without the provider secrets Janus manages."""
+    from tools.environments.local import _sanitize_subprocess_env
+
+    return _sanitize_subprocess_env(dict(os.environ))
+
+
+def _kill_process_tree(proc: subprocess.Popen) -> None:
+    """Kill a command check's shell and everything it started."""
+    if os.name != "nt":
+        try:
+            # start_new_session made the shell's pid its process group id.
+            os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok - POSIX branch
+        except ProcessLookupError:
+            pass  # the whole group has already exited
+        return
+    import psutil
+
+    try:
+        children = psutil.Process(proc.pid).children(recursive=True)
+    except psutil.NoSuchProcess:
+        children = []
+    for child in children:
+        try:
+            child.kill()
+        except psutil.NoSuchProcess:
+            pass  # exited on its own
+    proc.kill()
+
+
+def _run_command_check(check: Dict[str, Any], root: Path) -> Tuple[bool, str]:
+    expect = int(check.get("expect_exit", 0))
+    timeout = min(float(check.get("timeout", COMMAND_TIMEOUT_DEFAULT_S)), COMMAND_TIMEOUT_MAX_S)
+    proc = subprocess.Popen(
+        str(check["value"]),
+        shell=True,
+        cwd=str(root),
+        env=_command_env(),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        # Its own process group, so a timeout kills everything it started; a
+        # grandchild left alive would hold the pipe and hang the check.
+        start_new_session=True,
+    )
+    try:
+        output, _ = proc.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        _kill_process_tree(proc)
+        try:
+            proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            # Something left the process group and still holds the pipe.
+            logger.warning("eval command check: output pipe still open after kill: %s", check["value"])
+            if proc.stdout is not None:
+                proc.stdout.close()
+        return False, f"timed out after {timeout:g}s"
+    if proc.returncode == expect:
+        return True, ""
+    tail = (output or b"").decode("utf-8", errors="replace")[-_COMMAND_OUTPUT_TAIL_CHARS:].strip()
+    return False, f"exit {proc.returncode} (expected {expect}): {tail}"
+
+
+def _workspace_check(check: Dict[str, Any], workspace: Any, allow_commands: bool) -> Tuple[bool, str]:
+    if not workspace:
+        return False, "needs a workspace, and this run had none"
+    root = Path(workspace).resolve()
+    ctype = check.get("type")
+    if ctype == "command":
+        if not allow_commands:
+            return False, "command checks are off for this run"
+        return _run_command_check(check, root)
+    rel = check.get("value") if ctype == "file_exists" else check.get("path")
+    target = _inside(root, rel)
+    if target is None:
+        return False, f"{rel!r} is outside the workspace"
+    if not target.is_file():
+        return False, f"{rel} does not exist"
+    if ctype == "file_exists":
+        return True, ""
+    text = target.read_text(encoding="utf-8", errors="replace")
+    needle = str(check.get("value"))
+    if not check.get("case_sensitive", False):
+        text, needle = text.lower(), needle.lower()
+    found = needle in text
+    return found, "" if found else f"{check.get('value')!r} not in {rel}"
+
+
 def evaluate_checks(
     checks: List[Dict[str, Any]],
     final_response: str,
     messages: Optional[List[Dict[str, Any]]] = None,
+    *,
+    workspace: Optional[Any] = None,
+    allow_commands: bool = False,
 ) -> List[Dict[str, Any]]:
     """Run every check; returns one result dict per check.
 
     Each result: ``{"type", "value", "passed", "detail"}``. Never raises —
     a check that errors counts as failed with the error in ``detail``.
+
+    Workspace checks look inside ``workspace`` and fail without one; a
+    ``command`` check also fails unless ``allow_commands`` is True.
     """
     response = final_response or ""
     tools = _called_tools(messages or [])
@@ -259,6 +410,8 @@ def evaluate_checks(
             elif ctype == "tool_not_called":
                 passed = str(value) not in tools
                 detail = "" if passed else f"tool {value!r} was called"
+            elif ctype in WORKSPACE_CHECK_TYPES:
+                passed, detail = _workspace_check(check, workspace, allow_commands)
             else:
                 detail = f"unknown check type {ctype!r}"
         except Exception as exc:
@@ -296,12 +449,18 @@ def run_evals(
     agent_runner: Optional[Callable[[EvalSpec], Dict[str, Any]]] = None,
     on_progress: Optional[Callable[[str], None]] = None,
     save_results: bool = True,
+    *,
+    allow_commands: bool = False,
 ) -> Dict[str, Any]:
     """Run every spec, returning a summary dict.
 
     ``agent_runner`` is injectable for tests; it takes a spec and returns a
-    ``run_conversation``-shaped dict (``final_response`` + ``messages``).
+    ``run_conversation``-shaped dict (``final_response`` + ``messages``, and
+    ``workspace`` when the task ran in one).
     An exception from one eval marks it failed and the suite continues.
+
+    ``allow_commands`` lets ``command`` checks run. Leave it off for specs the
+    agent can write, such as those in ``$JANUS_HOME/evals``.
     """
     runner = agent_runner or _default_agent_runner
     say = on_progress or (lambda _msg: None)
@@ -321,6 +480,8 @@ def run_evals(
                 spec.checks,
                 run.get("final_response") or "",
                 run_messages,
+                workspace=run.get("workspace"),
+                allow_commands=allow_commands,
             )
         except Exception as exc:
             logger.warning("eval '%s' errored: %s", spec.name, exc)
