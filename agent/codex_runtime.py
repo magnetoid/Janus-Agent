@@ -88,6 +88,10 @@ def run_codex_app_server_turn(
             "error": str(exc),
         }
 
+    # Codex runs the turn on its own account and reports no usage or cost,
+    # so the turn has no dollar price (see session_cost_unpriced_calls).
+    agent.session_cost_unpriced_calls = getattr(agent, "session_cost_unpriced_calls", 0) + 1
+
     # If the turn signalled the underlying client is wedged (deadline
     # blown, post-tool watchdog tripped, OAuth refresh died, subprocess
     # exited), retire the session so the next turn respawns codex
