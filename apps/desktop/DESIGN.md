@@ -156,6 +156,10 @@ Notes:
 
 - Quick, functional transitions (~100ms on controls). Respect
   `prefers-reduced-motion` for anything beyond a fade.
+- The boot screens' blinking cursor is one component, `BlinkCursor`
+  (`components/ui/blink-cursor.tsx`). Its blink is the `.blink-cursor` rule in
+  `styles.css`, which stops under reduced motion; don't inject keyframes per
+  screen.
 - Choreographed exits (e.g. onboarding's "matrix" fade-down) stagger per-element
   then settle the surface — the outer container's fade is *delayed* so it
   doesn't swallow the inner animation. Don't let a global fade race the detail.

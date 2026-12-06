@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from '@/components/ui/command'
+import { sectionLabelClass } from '@/components/ui/section-label'
 import { useI18n } from '@/i18n'
 import { getJanusConfigRecord, listSessions } from '@/janus'
 import { sessionTitle } from '@/lib/chat-runtime'
@@ -479,8 +480,8 @@ export function CommandPalette() {
               <CommandEmpty>{t.commandCenter.noResults}</CommandEmpty>
               {visibleGroups.map(group => (
                 <CommandGroup
-                  className="**:[[cmdk-group-heading]]:bg-(--ui-chat-bubble-background) **:[[cmdk-group-heading]]:text-[0.64rem] **:[[cmdk-group-heading]]:font-semibold **:[[cmdk-group-heading]]:text-(--ui-text-tertiary)"
-                  heading={group.heading}
+                  className="**:[[cmdk-group-heading]]:bg-(--ui-chat-bubble-background)"
+                  heading={<span className={sectionLabelClass}>{group.heading}</span>}
                   key={group.heading}
                 >
                   {group.items.map(item => {

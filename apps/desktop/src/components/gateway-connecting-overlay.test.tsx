@@ -185,6 +185,18 @@ describe('connecting overlay label', () => {
   })
 })
 
+describe('connecting overlay for screen readers', () => {
+  it('is a status region that reads the word, not the cursor', () => {
+    setGatewayState('connecting')
+
+    render(<GatewayConnectingOverlay />)
+
+    const status = screen.getByRole('status')
+    expect(status.textContent?.trim()).toBe('Connecting')
+    expect(status.querySelector('[aria-hidden="true"]')).not.toBeNull()
+  })
+})
+
 describe('connecting overlay language', () => {
   it('says "connecting" in the display language', () => {
     setGatewayState('connecting')

@@ -3,6 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { ModelPickerDialog } from '@/components/model-picker'
+import { BlinkCursor } from '@/components/ui/blink-cursor'
 import { Button } from '@/components/ui/button'
 import { Codicon } from '@/components/ui/codicon'
 import { ErrorIcon } from '@/components/ui/error-state'
@@ -910,12 +911,7 @@ export function ConnectedLabel({ leaving, text }: { leaving?: boolean; text: str
       )}
     >
       {text}
-      <span
-        aria-hidden="true"
-        className="dither ml-1.5 -mr-[0.875rem] inline-block size-2 shrink-0 -translate-y-px rounded-[1px] text-primary"
-        style={{ animation: 'ob-decode-cursor 1s step-end infinite' }}
-      />
-      <style>{'@keyframes ob-decode-cursor { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }'}</style>
+      <BlinkCursor className="ml-1.5 -mr-[0.875rem]" />
     </span>
   )
 }
