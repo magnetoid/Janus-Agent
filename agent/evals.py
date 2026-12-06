@@ -291,6 +291,40 @@ def _default_agent_runner(spec: EvalSpec) -> Dict[str, Any]:
     return agent.run_conversation(spec.prompt, system_message=spec.system)
 
 
+def _claimed_done(run: Dict[str, Any]) -> bool:
+    """True when the model itself ended its turn with an answer.
+
+    False when the harness stopped the run, even with a closing message of
+    its own (iteration or cost budget, tool guardrail, a recovered partial
+    stream, an interrupt), and when the runner raised. A runner that reports
+    less falls back to ``completed``, then to whether there is an answer.
+    """
+    if run.get("interrupted") or ("completed" in run and not run.get("completed")):
+        return False
+    reason = run.get("turn_exit_reason")
+    if isinstance(reason, str) and reason:
+        return reason.startswith("text_response")
+    return bool(run.get("completed") or run.get("final_response"))
+
+
+def _run_cost_usd(run: Dict[str, Any]) -> Optional[float]:
+    """The run's spend; None when the model is unpriced or the runner didn't say."""
+    cost = run.get("estimated_cost_usd")
+    if cost is None or run.get("cost_status") == "unknown":
+        return None
+    try:
+        return round(float(cost), 6)
+    except (TypeError, ValueError):
+        return None
+
+
+def _run_count(run: Dict[str, Any], key: str) -> Optional[int]:
+    value = run.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return int(value)
+
+
 def run_evals(
     specs: List[EvalSpec],
     agent_runner: Optional[Callable[[EvalSpec], Dict[str, Any]]] = None,
@@ -314,6 +348,7 @@ def run_evals(
         error = ""
         check_results: List[Dict[str, Any]] = []
         run_messages: List[Dict[str, Any]] = []
+        run: Dict[str, Any] = {}
         try:
             run = runner(spec) or {}
             run_messages = run.get("messages") or []
@@ -326,6 +361,8 @@ def run_evals(
             logger.warning("eval '%s' errored: %s", spec.name, exc)
             error = str(exc)
         duration = round(time.monotonic() - t0, 2)
+        if not isinstance(run, dict):
+            run = {}
         passed = bool(check_results) and all(c["passed"] for c in check_results)
         # Shaped reward (Phase 2.3): a pass reached through a thrashing tool
         # trajectory is a weaker positive than a clean one. Same secondary-penalty
@@ -343,14 +380,36 @@ def run_evals(
             "tool_failure_rate": tfr,
             "reward": reward,
             "source_file": spec.source_file,
+            "est_minutes": spec.est_minutes,
+            "claimed_done": _claimed_done(run),
+            "api_calls": _run_count(run, "api_calls"),
+            "input_tokens": _run_count(run, "input_tokens"),
+            "output_tokens": _run_count(run, "output_tokens"),
+            "cache_read_tokens": _run_count(run, "cache_read_tokens"),
+            "cost_usd": _run_cost_usd(run),
         })
         say(f"  {'PASS' if passed else 'FAIL'} ({duration}s)")
 
+    passed_count = sum(1 for r in results if r["passed"])
+    claimed = [r for r in results if r["claimed_done"]]
+    known_costs = [r["cost_usd"] for r in results if r["cost_usd"] is not None]
+    total_cost = round(sum(known_costs), 6) if known_costs else None
     summary = {
         "started_at": started.isoformat(),
         "total": len(results),
-        "passed": sum(1 for r in results if r["passed"]),
-        "failed": sum(1 for r in results if not r["passed"]),
+        "passed": passed_count,
+        "failed": len(results) - passed_count,
+        # Of the runs where the agent said it was done, the share whose checks
+        # failed. Runs the harness stopped (budget, error) are not claims.
+        "false_done_rate": (
+            round(sum(1 for r in claimed if not r["passed"]) / len(claimed), 4) if claimed else None
+        ),
+        # Spend over passes; failed runs' spend counts too. None until a pass.
+        "cost_usd": total_cost,
+        "cost_per_pass": (
+            round(total_cost / passed_count, 6) if total_cost is not None and passed_count else None
+        ),
+        "cost_unknown_runs": len(results) - len(known_costs),
         # Mean shaped reward — the promotion-scoring signal. Reduces to the pass
         # rate when no run produced tool results.
         "shaped_score": (round(sum(r["reward"] for r in results) / len(results), 4)
