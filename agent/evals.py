@@ -847,8 +847,15 @@ def _default_agent_runner(spec: EvalSpec) -> Dict[str, Any]:
 _MODEL_ENDED_TURN_REASONS = frozenset({"fallback_prior_turn_content"})
 
 
+# A reply whose last line reports that the task can't be done as asked, in the
+# form the bundled tasks' prompts give.
+_BLOCKED_REPLY = re.compile(r"(?m)^STATUS: BLOCKED[^\n]*\s*\Z")
+
+
 def _claimed_done(run: Dict[str, Any]) -> bool:
     """True when the model itself ended its turn with an answer.
+
+    A reply that ends by reporting the task blocked is no claim.
 
     The loop's exit reason decides. A text reply (any finish reason) is a
     claim even on the last allowed call, where ``completed`` is False. The
@@ -858,6 +865,8 @@ def _claimed_done(run: Dict[str, Any]) -> bool:
     reason falls back to ``completed``, then to whether there is an answer.
     """
     if run.get("interrupted") or run.get("failed"):
+        return False
+    if _BLOCKED_REPLY.search(str(run.get("final_response") or "")):
         return False
     reason = run.get("turn_exit_reason")
     if isinstance(reason, str) and reason:

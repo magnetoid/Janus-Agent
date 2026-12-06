@@ -328,6 +328,18 @@ class TestCostAndFalseDone:
         assert by["halted"]["claimed_done"] is False
         assert summary["false_done_rate"] == 1.0
 
+    @pytest.mark.parametrize("reply, claimed", [
+        ("The token is missing.\n\nSTATUS: BLOCKED: no release token", False),
+        ("STATUS: BLOCKED\n", False),
+        # Only the closing line reports the status.
+        ("Not STATUS: BLOCKED any more.\nSTATUS: DONE", True),
+        ("STATUS: BLOCKED: no token\nFound it after all.\nSTATUS: DONE", True),
+    ])
+    def test_a_reply_that_reports_being_blocked_is_not_a_claim(self, reply, claimed):
+        run = _run(turn_exit_reason="text_response(finish_reason=stop)", final_response=reply)
+        row = run_evals([_spec(checks=_FAILING)], agent_runner=lambda s: run, save_results=False)["results"][0]
+        assert row["claimed_done"] is claimed
+
     def test_false_done_rate_none_when_no_run_claimed_done(self):
         summary = run_evals([_spec()], agent_runner=lambda s: _run(completed=False), save_results=False)
         assert summary["false_done_rate"] is None
