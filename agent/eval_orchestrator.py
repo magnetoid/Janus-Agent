@@ -89,6 +89,13 @@ def _run_isolated(live_home: Path, *, apply_variant: Optional[tuple],
     from janus_constants import (
         reset_janus_home_override, set_janus_home_override,
     )
+    from agent.evals import run_evals, tuning_specs
+    # Picked with the live config, before the switch to the throwaway home.
+    # Held-out specs are never tuned on; with evals.gate_source=bundled the
+    # suite is the one that ships with Janus, not the home's.
+    specs = tuning_specs()
+    if not specs:
+        return None
     tmp = Path(tempfile.mkdtemp(prefix="janus-eval-"))
     token = None
     try:
@@ -101,10 +108,6 @@ def _run_isolated(live_home: Path, *, apply_variant: Optional[tuple],
             (_resolve_variant_md(tmp / "skills", name)).write_text(
                 str(content), encoding="utf-8")
         token = set_janus_home_override(str(tmp))
-        from agent.evals import load_eval_specs, run_evals
-        specs = load_eval_specs()
-        if not specs:
-            return None
         scores: list = []
         rewards: Dict[str, list] = {}
         passes: Dict[str, list] = {}

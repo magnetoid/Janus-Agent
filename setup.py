@@ -9,11 +9,26 @@ from setuptools import setup
 REPO_ROOT = Path(__file__).parent.resolve()
 
 
+# A task folder's reference solution (``solution/`` and ``solution.md`` beside
+# its ``task.yaml``) stays in the source tree, where the tests check it, and
+# out of the wheel, where an agent under test could look it up.
+_SOLUTION_NAMES = {"solution", "solution.md"}
+
+
+def _is_task_solution(path: Path, root: Path) -> bool:
+    for parent in path.parents:
+        if parent == root:
+            return False
+        if (parent / "task.yaml").is_file():
+            return path.relative_to(parent).parts[0] in _SOLUTION_NAMES
+    return False
+
+
 def _data_file_tree(root_name: str) -> list[tuple[str, list[str]]]:
     root = REPO_ROOT / root_name
     grouped: defaultdict[str, list[str]] = defaultdict(list)
     for path in sorted(root.rglob("*")):
-        if not path.is_file():
+        if not path.is_file() or _is_task_solution(path, root):
             continue
         rel_path = path.relative_to(REPO_ROOT)
         grouped[str(rel_path.parent)].append(str(rel_path))

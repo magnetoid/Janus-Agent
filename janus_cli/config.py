@@ -2129,6 +2129,10 @@ DEFAULT_CONFIG = {
             "trials": 3,
         },
         "autopin": False,           # failed session -> draft regression-pin eval
+        # Which suite the trend, the regression gate and the self-improvement
+        # gate measure: "home" ($JANUS_HOME/evals, which the agent can write)
+        # or "bundled" (the specs and task folders that ship with Janus).
+        "gate_source": "home",
     },
 
     # Skill graph + verifiable-reward promotion (agent/skill_graph.py). Skills

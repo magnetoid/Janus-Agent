@@ -319,3 +319,47 @@ def test_regression_gate_ok_without_history(monkeypatch):
     monkeypatch.setattr(et, "learning_curve", lambda window=None: {
         "regressed": [], "learned": [], "points": [], "suite_hash": None})
     assert et.regression_gate()["ok"] is True
+
+
+# --- suite hash v2 (plan step 0.4) -------------------------------------------
+
+def _task(tmp_path, **kw):
+    for sub in ("fixture", "grader"):
+        d = tmp_path / sub
+        d.mkdir(exist_ok=True)
+        if not any(d.iterdir()):
+            (d / "file.txt").write_text(f"{sub} v1", encoding="utf-8")
+    base = dict(name="t", prompt="p", checks=[{"type": "contains", "value": "x"}],
+                fixture=str(tmp_path / "fixture"), grader=str(tmp_path / "grader"), isolated=True)
+    base.update(kw)
+    return EvalSpec(**base)
+
+
+def test_a_suite_without_task_fields_keeps_its_hash():
+    # Its trend history stays comparable: editing only a prompt never reset
+    # the window, and still doesn't.
+    plain = _specs()
+    reworded = [EvalSpec(name=s.name, prompt="other words", checks=s.checks) for s in plain]
+    assert et._suite_hash(plain) == et._suite_hash(reworded)
+
+
+def test_a_tasks_prompt_and_followups_are_part_of_the_hash(tmp_path):
+    base = et._suite_hash([_task(tmp_path)])
+    assert et._suite_hash([_task(tmp_path, prompt="harder")]) != base
+    assert et._suite_hash([_task(tmp_path, followups=[{"prompt": "and?", "new_session": False}])]) != base
+    plain_followup = EvalSpec(name="f", prompt="p", checks=[{"type": "contains", "value": "x"}],
+                              followups=[{"prompt": "a", "new_session": True}])
+    reworded = EvalSpec(name="f", prompt="p", checks=[{"type": "contains", "value": "x"}],
+                        followups=[{"prompt": "b", "new_session": True}])
+    assert et._suite_hash([plain_followup]) != et._suite_hash([reworded])
+
+
+def test_editing_a_fixture_or_grader_file_changes_the_hash(tmp_path):
+    spec = _task(tmp_path)
+    before = et._suite_hash([spec])
+    (tmp_path / "grader" / "file.txt").write_text("grader v2", encoding="utf-8")
+    after_grader = et._suite_hash([spec])
+    (tmp_path / "fixture" / "new.txt").write_text("added", encoding="utf-8")
+    after_fixture = et._suite_hash([spec])
+
+    assert len({before, after_grader, after_fixture}) == 3
