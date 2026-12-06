@@ -712,13 +712,39 @@ def evaluate_checks(
 # Runner
 # ---------------------------------------------------------------------------
 
+def _configured_model() -> tuple:
+    """``(model, provider)`` from this home's config; ``("", None)`` when unset."""
+    try:
+        from janus_cli.config import load_config
+
+        cfg = load_config().get("model")
+    except Exception:
+        return "", None
+    if isinstance(cfg, str):
+        return cfg.strip(), None
+    if isinstance(cfg, dict):
+        provider = cfg.get("provider")
+        return str(cfg.get("default") or "").strip(), (str(provider) if provider else None)
+    return "", None
+
+
 def _make_eval_agent(spec: EvalSpec) -> Any:
-    """A fresh AIAgent configured for ``spec``."""
+    """A fresh AIAgent configured for ``spec``.
+
+    A spec without a ``model`` runs on the home's configured model (and its
+    provider, unless the spec names one), as a cron job does; AIAgent
+    doesn't read ``model.default`` itself.
+    """
     from run_agent import AIAgent
 
+    model, provider = spec.model or "", spec.provider
+    if not model:
+        model, configured_provider = _configured_model()
+        if provider is None:
+            provider = configured_provider
     return AIAgent(
-        model=spec.model or "",
-        provider=spec.provider,
+        model=model,
+        provider=provider,
         max_iterations=spec.max_iterations,
         enabled_toolsets=spec.toolsets,
         quiet_mode=True,
@@ -863,6 +889,7 @@ def run_evals(
     home: Optional[Path] = None,
     timeout_s: Optional[float] = None,
     overrides: Optional[Dict[str, Any]] = None,
+    base_home: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run every spec, returning a summary dict.
 
@@ -889,7 +916,8 @@ def run_evals(
 
     ``overrides`` (dotted config keys to values, as ``prepare_home`` takes
     them) are set in each spec's fresh home. They need an isolated run, and
-    no shared ``home``.
+    no shared ``home``. ``base_home`` is the home those fresh homes are made
+    from (default: this one); command checks are still judged against this one.
     """
     if isolated and agent_runner is not None:
         raise ValueError("an isolated run uses the eval worker; it takes no agent_runner")
@@ -914,7 +942,9 @@ def run_evals(
         else:
             # A fresh home per spec: what one task leaves in its home
             # (memories, sessions, a changed config) must not reach the next.
-            spec_home = eval_worker.prepare_home(get_janus_home(), overrides=overrides)
+            spec_home = eval_worker.prepare_home(
+                base_home if base_home is not None else get_janus_home(), overrides=overrides
+            )
             scratch.append(spec_home)
         workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
         scratch.append(workspace)

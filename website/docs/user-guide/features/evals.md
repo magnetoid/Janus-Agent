@@ -112,18 +112,33 @@ Each task makes real model calls, up to its `max_iterations`; the long ones cost
 
 ## Comparing settings
 
-`janus evals ab --set` runs the suite twice: once with your config ("base") and once with the overrides you give ("variant"). Every run is isolated, in a fresh home made from your config, so the overrides never touch your real one.
+`janus evals ab --set` runs the suite twice: once with your config ("base") and once with the overrides you give ("variant"). Your config and skills are copied once when it starts. Every run is isolated, in a fresh home made from that copy, so the overrides never touch your real home. With `--trials`, the two arms take turns going first.
 
 ```bash
-janus evals ab --set agent.max_turns=40 --bundled --filter toolchain
-janus evals ab --set learning.reflexion=true --trials 3
+janus evals ab --set model.default=gpt-5.5 --bundled --filter toolchain
+janus evals ab --set learning.reflexion=false --trials 3
 ```
 
 Values are YAML (`7`, `true`, `enforce`). Before it starts, `ab` prints how many agent runs it will make, two per spec per trial. Each is a real agent run.
 
-For each arm it reports the pass rate (with `--trials`, a spec passes only if it passed every trial), the false-done rate, the cost, the cost per pass and the time horizon, then the specs whose result changed. A key that isn't a known setting is run anyway, with a warning.
+For each arm it reports:
 
-Two kinds of override are refused because they wouldn't change anything: `terminal.*` settings (the run takes its terminal from the environment, not the config), and a key whose `JANUS_FLAG_*` variable is set (it wins over the config in both arms).
+- the pass rate (with `--trials`, a spec passes only if it passed every trial);
+- the false-done rate;
+- the cost, and the cost per pass (left out when any run's cost is unknown);
+- the time horizon;
+- how many runs errored.
+
+Then it lists the specs whose result changed. A key that isn't a known setting is run anyway, with a warning. An override that can't be set on your config (a key below a plain value) is an error before anything runs.
+
+Some overrides are refused because the eval agent would never see them, so the A/B would compare nothing:
+
+- `terminal.*`: the terminal comes from the environment;
+- `agent.max_turns` and `agent.reasoning_effort`: only the interactive CLI reads them, and an eval's budget is its spec's `max_iterations`;
+- `security.redact_secrets` and `network.force_ipv4`: they are applied at startup;
+- a key whose `JANUS_FLAG_*` variable is set: it wins over the config in both arms.
+
+`memory.provider` is refused too: an external provider keeps memories by account, so the runs would read and write your real memories.
 
 `janus evals ab <flag>` still compares a feature flag on vs. off in this process.
 

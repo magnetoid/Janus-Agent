@@ -273,6 +273,9 @@ def _cmd_ab(args) -> int:
         print("evals: ab takes a feature flag or one or more --set key=value, not both",
               file=sys.stderr)
         return 2
+    if flag and (getattr(args, "filter", None) or (getattr(args, "trials", None) or 1) != 1):
+        print("evals: --filter and --trials work with --set only", file=sys.stderr)
+        return 2
     if flag:
         out = et.compare_feature(flag, path=_resolve_path(args))
         if out.get("error"):
@@ -288,7 +291,7 @@ def _cmd_ab(args) -> int:
         overrides = _parse_overrides(sets)
         where = _resolve_path(args)
         specs = load_eval_specs(where) if where is not None else gate_specs()
-    except ValueError as exc:
+    except Exception as exc:  # bad YAML in a value, a missing path, a bad spec
         print(f"evals: ab failed — {exc}", file=sys.stderr)
         return 1
     name_filter = getattr(args, "filter", None)
@@ -315,6 +318,13 @@ def _cmd_ab(args) -> int:
         print(f"{arm:10}{_fmt(a['pass_rate'], '.2f'):>8}{_fmt(a['false_done_rate'], '.2f'):>12}"
               f"{_fmt(a['cost_usd'], '.4f'):>10}{_fmt(a['cost_per_pass'], '.4f'):>10}"
               f"{_fmt(a['horizon_minutes'], '.0f'):>9}")
+    for arm in ("base", "variant"):
+        a = out[arm]
+        if a.get("errors"):
+            print(f"{arm}: {a['errors']} run(s) errored and count as failed")
+        if a.get("cost_unknown_runs"):
+            print(f"{arm}: cost unknown for {a['cost_unknown_runs']} run(s); "
+                  "its cost is a floor and $/pass is not shown")
     print(f"delta pass^k: {_fmt(out['delta'], '+.4f')}")
     flips = {n: v for n, v in out["per_eval"].items() if v["base"] != v["variant"]}
     for name, v in sorted(flips.items()):
@@ -388,7 +398,11 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_ab.add_argument("--set", action="append", metavar="KEY=VALUE",
                       help="A config override for the variant arm (repeatable; value is YAML)")
     ab_where = p_ab.add_mutually_exclusive_group()
-    ab_where.add_argument("--path", help="Spec file or directory (default: evals.gate_source)")
+    ab_where.add_argument(
+        "--path",
+        help="Spec file or directory (default: evals.gate_source with --set, "
+             "$JANUS_HOME/evals/ with a flag)",
+    )
     ab_where.add_argument("--bundled", action="store_true",
                           help="The specs and task folders that ship with Janus")
     p_ab.add_argument("--filter", default=None,

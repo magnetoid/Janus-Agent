@@ -27,7 +27,7 @@ def _setup_specs():
 def _fake_result(overrides, **_):
     arm = {"pass_rate": 0.5, "passed": 1, "total": 2, "runs": 2, "false_done_rate": 0.5,
            "cost_usd": 1.0, "cost_per_pass": 1.0, "cost_unknown_runs": 0,
-           "horizon_minutes": 5.0}
+           "horizon_minutes": 5.0, "errors": 0}
     return {"overrides": overrides, "unknown_keys": [], "trials": 1, "base": arm,
             "variant": dict(arm, pass_rate=1.0), "delta": 0.5,
             "per_eval": {"memory-a": {"base": 0.0, "variant": 1.0}}, "suite_hash": "h"}
@@ -106,6 +106,39 @@ def test_unknown_keys_are_warned_about(monkeypatch, capsys):
     ns = _parser().parse_args(["ab", "--set", "agnet.max_turns=7"])
     assert ns.func(ns) == 0
     assert "agnet.max_turns" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("argv", [
+    ["ab", "--set", "display.skin=[x"],
+    ["ab", "--set", "learning.reflexion=true", "--path", "/nonexistent/specs"],
+])
+def test_bad_input_is_an_error_not_a_traceback(argv, capsys):
+    _setup_specs()
+    ns = _parser().parse_args(argv)
+    assert ns.func(ns) == 1
+    assert "evals: ab failed" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("extra", [["--filter", "x"], ["--trials", "3"]])
+def test_flag_mode_refuses_options_it_does_not_use(extra):
+    ns = _parser().parse_args(["ab", "learning.reflexion", *extra])
+    assert ns.func(ns) == 2
+
+
+def test_errors_and_unknown_costs_are_shown(monkeypatch, capsys):
+    _setup_specs()
+
+    def fake(overrides, specs=None, **kwargs):
+        out = _fake_result(overrides)
+        out["variant"] = dict(out["variant"], errors=2, cost_unknown_runs=1, cost_per_pass=None)
+        return out
+
+    monkeypatch.setattr(et, "compare_config", fake)
+    ns = _parser().parse_args(["ab", "--set", "learning.reflexion=true"])
+    assert ns.func(ns) == 0
+    out = capsys.readouterr().out
+    assert "variant: 2 run(s) errored" in out
+    assert "variant: cost unknown for 1 run(s)" in out
 
 
 def test_bundled_is_accepted():
