@@ -56,7 +56,10 @@ janus evals run                       # everything in ~/.janus/evals/
 janus evals run path/to/specs/        # a different file or directory
 janus evals run --filter dialectic    # name substring filter
 janus evals run --model gpt-5.5       # same suite, different model — instant A/B
+janus evals run --bundled --model anthropic/claude-sonnet-5.5 --provider openrouter
 ```
+
+A spec without a `model` runs on your configured model and provider, including `model.base_url`. With `--model` for a model your configured provider doesn't serve, add `--provider`.
 
 Each eval runs in a fresh `AIAgent` with trajectories off and (by default) memory and context files skipped, so results are reproducible. Results are appended as JSONL to `~/.janus/evals/results/<timestamp>.jsonl`; the exit code is non-zero when anything failed, so the suite drops straight into CI or a cron job.
 
@@ -109,6 +112,38 @@ janus evals run --bundled --filter memory    # each task is a full agent run, so
 Each task makes real model calls, up to its `max_iterations`; the long ones cost the most. Bundled tasks are never copied into your home.
 
 `evals.gate_source` in `config.yaml` picks the suite the trend and the self-improvement gate measure: `home` (default, `~/.janus/evals/`) or `bundled` (the suite that ships with Janus, which the agent can't edit).
+
+## Comparing settings
+
+`janus evals ab --set` runs the suite twice: once with your config ("base") and once with the overrides you give ("variant"). Your config and skills are copied once when it starts. Every run is isolated, in a fresh home made from that copy, so the overrides never touch your real home. With `--trials`, the two arms take turns going first.
+
+```bash
+janus evals ab --set model.default=gpt-5.5 --bundled --filter toolchain
+janus evals ab --set learning.reflexion=false --trials 3
+```
+
+Values are YAML (`7`, `true`, `enforce`). Before it starts, `ab` prints how many agent runs it will make, two per spec per trial. Each is a real agent run.
+
+For each arm it reports:
+
+- the pass rate (with `--trials`, a spec passes only if it passed every trial);
+- the false-done rate;
+- the cost, and the cost per pass (left out when any run's cost is unknown);
+- the time horizon;
+- how many runs errored.
+
+Then it lists the specs whose result changed. A key that isn't a known setting is run anyway, with a warning. An override that can't be set on your config (a key below a plain value) is an error before anything runs.
+
+Some overrides are refused because the eval agent would never see them, so the A/B would compare nothing:
+
+- `terminal.*`: the terminal comes from the environment;
+- `agent.max_turns` and `agent.reasoning_effort`: only the interactive CLI reads them, and an eval's budget is its spec's `max_iterations`;
+- `security.redact_secrets` and `network.force_ipv4`: they are applied at startup;
+- a key whose `JANUS_FLAG_*` variable is set: it wins over the config in both arms.
+
+`memory.provider` is refused too: an external provider keeps memories by account, so the runs would read and write your real memories.
+
+`janus evals ab <flag>` still compares a feature flag on vs. off in this process.
 
 ## The workflow that matters
 

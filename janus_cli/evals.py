@@ -132,9 +132,12 @@ def _cmd_run(args) -> int:
             return 1
 
     model = getattr(args, "model", None)
-    if model:
-        for spec in specs:
+    provider = getattr(args, "provider", None)
+    for spec in specs:
+        if model:
             spec.model = model
+        if provider:
+            spec.provider = provider
 
     print(f"running {len(specs)} eval(s)...")
     summary = run_evals(specs, on_progress=print)
@@ -246,15 +249,89 @@ def _cmd_horizon(args) -> int:
     return 0
 
 
+def _parse_overrides(items) -> dict:
+    """``["agent.max_turns=7", ...]`` to ``{"agent.max_turns": 7}``; values are YAML."""
+    import yaml
+
+    overrides = {}
+    for item in items or []:
+        key, sep, raw = item.partition("=")
+        key = key.strip()
+        if not sep or not key or not raw.strip():
+            raise ValueError(f"--set wants key=value, got {item!r} (use key=null for null)")
+        overrides[key] = yaml.safe_load(raw)
+    return overrides
+
+
+def _fmt(value, spec=""):
+    return "-" if value is None else format(value, spec)
+
+
 def _cmd_ab(args) -> int:
     from agent import eval_trend as et
 
-    out = et.compare_feature(args.flag, path=_resolve_path(args))
-    if out.get("error"):
-        print(f"evals: ab failed — {out['error']}", file=sys.stderr)
+    flag = getattr(args, "flag", None)
+    sets = getattr(args, "set", None) or []
+    if bool(flag) == bool(sets):
+        print("evals: ab takes a feature flag or one or more --set key=value, not both",
+              file=sys.stderr)
+        return 2
+    if flag and (getattr(args, "filter", None) or (getattr(args, "trials", None) or 1) != 1):
+        print("evals: --filter and --trials work with --set only", file=sys.stderr)
+        return 2
+    if flag:
+        out = et.compare_feature(flag, path=_resolve_path(args))
+        if out.get("error"):
+            print(f"evals: ab failed — {out['error']}", file=sys.stderr)
+            return 1
+        print(f"A/B {out['flag']}: ON={out['pass_rate_on']} OFF={out['pass_rate_off']} "
+              f"delta={out['delta']:+.4f}")
+        return 0
+
+    from agent.evals import gate_specs, load_eval_specs
+
+    try:
+        overrides = _parse_overrides(sets)
+        where = _resolve_path(args)
+        specs = load_eval_specs(where) if where is not None else gate_specs()
+    except Exception as exc:  # bad YAML in a value, a missing path, a bad spec
+        print(f"evals: ab failed — {exc}", file=sys.stderr)
         return 1
-    print(f"A/B {out['flag']}: ON={out['pass_rate_on']} OFF={out['pass_rate_off']} "
-          f"delta={out['delta']:+.4f}")
+    name_filter = getattr(args, "filter", None)
+    if name_filter:
+        specs = [s for s in specs if name_filter in s.name]
+    if not specs:
+        print("evals: no specs to compare", file=sys.stderr)
+        return 1
+    trials = max(1, int(getattr(args, "trials", None) or 1))
+    print(f"A/B {', '.join(f'{k}={v!r}' for k, v in overrides.items())}: "
+          f"{len(specs)} spec(s) x {trials} trial(s) x 2 arms = "
+          f"{len(specs) * trials * 2} agent runs, each in a fresh home")
+    try:
+        out = et.compare_config(overrides, specs=specs, trials=trials, on_progress=print)
+    except ValueError as exc:
+        print(f"evals: ab failed — {exc}", file=sys.stderr)
+        return 1
+    for key in out.get("unknown_keys") or []:
+        print(f"evals: warning — {key} is not a known setting; check the spelling",
+              file=sys.stderr)
+    print(f"{'':10}{'pass^k':>8}{'false-done':>12}{'cost $':>10}{'$/pass':>10}{'horizon':>9}")
+    for arm in ("base", "variant"):
+        a = out[arm]
+        print(f"{arm:10}{_fmt(a['pass_rate'], '.2f'):>8}{_fmt(a['false_done_rate'], '.2f'):>12}"
+              f"{_fmt(a['cost_usd'], '.4f'):>10}{_fmt(a['cost_per_pass'], '.4f'):>10}"
+              f"{_fmt(a['horizon_minutes'], '.0f'):>9}")
+    for arm in ("base", "variant"):
+        a = out[arm]
+        if a.get("errors"):
+            print(f"{arm}: {a['errors']} run(s) errored and count as failed")
+        if a.get("cost_unknown_runs"):
+            print(f"{arm}: cost unknown for {a['cost_unknown_runs']} run(s); "
+                  "its cost is a floor and $/pass is not shown")
+    print(f"delta pass^k: {_fmt(out['delta'], '+.4f')}")
+    flips = {n: v for n, v in out["per_eval"].items() if v["base"] != v["variant"]}
+    for name, v in sorted(flips.items()):
+        print(f"  {name}: {v['base']:.2f} -> {v['variant']:.2f}")
     return 0
 
 
@@ -280,6 +357,10 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_run.add_argument(
         "--model", default=None,
         help="Override the model for every eval in this run",
+    )
+    p_run.add_argument(
+        "--provider", default=None,
+        help="The provider for --model (e.g. openrouter); default: the configured one",
     )
     p_run.set_defaults(func=_cmd_run)
 
@@ -316,9 +397,25 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
         "horizon", help="Show the METR-style time-horizon KPI over trend points")
     p_hz.set_defaults(func=_cmd_horizon)
 
-    p_ab = subs.add_parser("ab", help="A/B a feature flag: suite pass-rate ON vs OFF")
-    p_ab.add_argument("flag", help="section.key flag, e.g. memory.write_time_reconcile")
-    p_ab.add_argument("--path", help="Spec file or directory (default $JANUS_HOME/evals/)")
+    p_ab = subs.add_parser(
+        "ab", help="A/B the suite: a feature flag ON vs OFF, or --set key=value vs your config",
+    )
+    p_ab.add_argument("flag", nargs="?", default=None,
+                      help="section.key flag, e.g. memory.write_time_reconcile")
+    p_ab.add_argument("--set", action="append", metavar="KEY=VALUE",
+                      help="A config override for the variant arm (repeatable; value is YAML)")
+    ab_where = p_ab.add_mutually_exclusive_group()
+    ab_where.add_argument(
+        "--path",
+        help="Spec file or directory (default: evals.gate_source with --set, "
+             "$JANUS_HOME/evals/ with a flag)",
+    )
+    ab_where.add_argument("--bundled", action="store_true",
+                          help="The specs and task folders that ship with Janus")
+    p_ab.add_argument("--filter", default=None,
+                      help="Only compare evals whose name contains this substring")
+    p_ab.add_argument("--trials", type=int, default=1,
+                      help="Runs per spec per arm; a spec passes only if every run passed")
     p_ab.set_defaults(func=_cmd_ab)
 
 

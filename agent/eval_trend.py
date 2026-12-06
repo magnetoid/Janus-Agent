@@ -253,6 +253,178 @@ def compare_feature(
         return {"flag": flag, "error": str(exc)}
 
 
+def _known_key(dotted: str) -> bool:
+    """True when ``dotted`` names a setting in ``DEFAULT_CONFIG``, or lies under
+    one that is free-form there (an empty mapping, or ``model``'s ``""``)."""
+    try:
+        from janus_cli.config import DEFAULT_CONFIG
+    except Exception:
+        return True
+    node: Any = DEFAULT_CONFIG
+    for part in dotted.split("."):
+        if not isinstance(node, dict):
+            return node in ("", None)
+        if part not in node:
+            return not node
+        node = node[part]
+    return True
+
+
+# Settings an A/B can't move, so a run would compare nothing (or worse).
+_NOT_COMPARABLE = {
+    "terminal": "the eval worker takes its terminal backend from the environment it inherits",
+    "agent.max_turns": "only the interactive CLI reads it; an eval's budget is the spec's max_iterations",
+    "agent.reasoning_effort": "only the interactive CLI reads it",
+    "security.redact_secrets": "it reaches the agent through an environment variable set at startup",
+    "network.force_ipv4": "it is applied once at startup, from the real config",
+    "memory.provider": "an external provider keys memories by account, so runs would use your real memories",
+}
+
+
+def _leaves(overrides: Dict[str, Any]) -> List[str]:
+    """Dotted keys of every value the overrides set, nested mappings flattened."""
+    out: List[str] = []
+    for key, value in overrides.items():
+        if isinstance(value, dict) and value:
+            out.extend(f"{key}.{leaf}" for leaf in _leaves(value))
+        else:
+            out.append(key)
+    return out
+
+
+def _check_comparable(overrides: Dict[str, Any]) -> None:
+    for leaf in _leaves(overrides):
+        for prefix, why in _NOT_COMPARABLE.items():
+            if leaf == prefix or leaf.startswith(prefix + "."):
+                raise ValueError(f"{leaf} can't be compared: {why}")
+    # A JANUS_FLAG_* variable beats config.yaml and reaches both arms.
+    masked = sorted(
+        _flag_env_var(k) for k in _leaves(overrides)
+        if "." in k and os.environ.get(_flag_env_var(k)) is not None
+    )
+    if masked:
+        raise ValueError(
+            "unset " + ", ".join(masked) + " first: it overrides the config in both arms"
+        )
+
+
+def _arm_stats(rows: List[Dict[str, Any]], per_eval: Dict[str, float],
+               minutes: Dict[str, float]) -> Dict[str, Any]:
+    """One arm's numbers over every run of every trial."""
+    passed = sum(1 for frac in per_eval.values() if frac >= 1.0)
+    total = len(per_eval)
+    claimed = [r for r in rows if r.get("claimed_done")]
+    costs = [r["cost_usd"] for r in rows if r.get("cost_usd") is not None]
+    unknown = len(rows) - len(costs)
+    cost = round(sum(costs), 6) if costs else None
+    passing_runs = sum(1 for r in rows if r.get("passed"))
+    return {
+        # pass^k: a spec counts only when it passed every trial.
+        "pass_rate": round(passed / total, 4) if total else None,
+        "passed": passed,
+        "total": total,
+        "runs": len(rows),
+        "errors": sum(1 for r in rows if r.get("error")),
+        "false_done_rate": (
+            round(sum(1 for r in claimed if not r.get("passed")) / len(claimed), 4)
+            if claimed else None
+        ),
+        # Spend known for only some runs is a floor, not a total.
+        "cost_usd": cost,
+        "cost_per_pass": (
+            round(cost / passing_runs, 6)
+            if cost is not None and passing_runs and not unknown else None
+        ),
+        "cost_unknown_runs": unknown,
+        "horizon_minutes": time_horizon(per_eval, minutes),
+    }
+
+
+def compare_config(
+    overrides: Dict[str, Any],
+    specs: Optional[list] = None,
+    *,
+    trials: int = 1,
+    path: Optional[Path] = None,
+    on_progress: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """The suite under this home's config ("base") vs. with ``overrides`` ("variant").
+
+    ``overrides`` maps dotted config keys to values (``{"learning.reflexion": True}``).
+    The home's config and skills are copied once, at the start, so a change
+    to them during the run reaches neither arm. Every spec then runs
+    isolated, in a fresh throwaway home per run made from that copy, with the
+    overrides on the variant's; the real home is never changed. The arms
+    take turns going first, one trial each.
+
+    Raises ValueError, before any run, for no overrides, for settings the
+    eval agent never sees (``_NOT_COMPARABLE``), for a key whose
+    ``JANUS_FLAG_*`` variable is set (it beats the config in both arms), for
+    an override that clashes with the config's shape, and for duplicate spec
+    names. Keys not in ``DEFAULT_CONFIG`` still run, listed in ``unknown_keys``.
+    """
+    if not overrides:
+        raise ValueError("compare_config needs at least one override")
+    _check_comparable(overrides)
+    from agent import eval_worker
+    from agent.evals import gate_specs, load_eval_specs, run_evals
+    from janus_constants import get_janus_home
+    if specs is None:
+        specs = load_eval_specs(path) if path is not None else gate_specs()
+    if not specs:
+        raise ValueError("no eval specs to compare")
+    names = [s.name for s in specs]
+    dupes = sorted({n for n in names if names.count(n) > 1})
+    if dupes:
+        raise ValueError("duplicate spec names: " + ", ".join(dupes))
+    k = max(1, int(trials))
+
+    import shutil
+    snapshot = eval_worker.prepare_home(get_janus_home())
+    try:
+        # Raises now, rather than failing every variant run, when an
+        # override can't be set on this config.
+        shutil.rmtree(eval_worker.prepare_home(snapshot, overrides=overrides), ignore_errors=True)
+        arms: Dict[str, Optional[Dict[str, Any]]] = {"base": None, "variant": dict(overrides)}
+        rows: Dict[str, List[Dict[str, Any]]] = {name: [] for name in arms}
+        passes: Dict[str, Dict[str, int]] = {name: {n: 0 for n in names} for name in arms}
+        for trial in range(k):
+            order = ["base", "variant"] if trial % 2 == 0 else ["variant", "base"]
+            for arm in order:
+                if on_progress:
+                    on_progress(f"trial {trial + 1}/{k}: {arm}")
+                summary = run_evals(
+                    specs, on_progress=on_progress, save_results=False,
+                    isolated=True, overrides=arms[arm], base_home=snapshot,
+                )
+                for r in summary["results"]:
+                    rows[arm].append(r)
+                    if r["passed"]:
+                        passes[arm][r["name"]] += 1
+    finally:
+        shutil.rmtree(snapshot, ignore_errors=True)
+    minutes = {s.name: float(getattr(s, "est_minutes", 0) or 0) for s in specs}
+    per_arm = {arm: {name: round(n / k, 4) for name, n in passes[arm].items()} for arm in arms}
+    base = _arm_stats(rows["base"], per_arm["base"], minutes)
+    variant = _arm_stats(rows["variant"], per_arm["variant"], minutes)
+    return {
+        "overrides": dict(overrides),
+        "unknown_keys": sorted(key for key in _leaves(overrides) if not _known_key(key)),
+        "trials": k,
+        "base": base,
+        "variant": variant,
+        "delta": (
+            round(variant["pass_rate"] - base["pass_rate"], 4)
+            if base["pass_rate"] is not None and variant["pass_rate"] is not None else None
+        ),
+        "per_eval": {
+            name: {"base": per_arm["base"][name], "variant": per_arm["variant"][name]}
+            for name in names
+        },
+        "suite_hash": _suite_hash(specs),
+    }
+
+
 def _state_path() -> Path:
     from agent.evals import evals_dir
     return evals_dir() / "trend_state.json"
