@@ -241,6 +241,20 @@ def _run_agent_tool_execution_middleware(
     return result, observed_args
 
 
+def _record_turn_evidence(agent, function_name: str, function_args: dict, result: Any, is_error: bool) -> None:
+    """Add a call that ran to the turn's evidence ledger (``agent.evidence``).
+
+    Call it with the tool's own result, before anything is appended to it.
+    """
+    ledger = getattr(agent, "_turn_evidence", None)
+    if ledger is None:
+        return
+    try:
+        ledger.record(function_name, function_args, result, is_error=is_error)
+    except Exception as exc:
+        logger.debug("evidence ledger: could not record %s: %s", function_name, exc)
+
+
 def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effective_task_id: str, api_call_count: int = 0) -> None:
     """Execute multiple tool calls concurrently using a thread pool.
 
@@ -669,6 +683,7 @@ def execute_tool_calls_concurrent(agent, assistant_message, messages: list, effe
             function_name, function_args, function_result, tool_duration, is_error, blocked, middleware_trace = r
 
             if not blocked:
+                _record_turn_evidence(agent, function_name, function_args, function_result, is_error)
                 function_result = agent._append_guardrail_observation(
                     function_name,
                     function_args,
@@ -1310,6 +1325,7 @@ def execute_tool_calls_sequential(agent, assistant_message, messages: list, effe
                 middleware_trace=list(middleware_trace),
             )
         if not _execution_blocked:
+            _record_turn_evidence(agent, function_name, function_args, function_result, _is_error_result)
             function_result = agent._append_guardrail_observation(
                 function_name,
                 function_args,
