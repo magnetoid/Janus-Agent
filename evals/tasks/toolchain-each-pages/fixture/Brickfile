@@ -1,0 +1,12 @@
+# The Fernwood Garden Club website.
+# Build with: python brick.py site    (docs: BRICK.md)
+
+let out := site
+let sitename := Fernwood Garden Club
+
+brick style
+  take  assets/base.css assets/print.css
+  emit  {out}/style.css
+  via   concat
+
+brick site <- style

@@ -1,0 +1,17 @@
+# Release bundle for the widget library.
+# Build with: python brick.py <brick>    (docs: BRICK.md)
+
+let out := build
+let version := 2.3.1
+
+brick notes
+  take  src/header.txt src/changes.txt
+  emit  {out}/notes.txt
+  via   concat
+
+brick version
+  take  tpl/version.tpl
+  emit  {out}/version.txt
+  via   template
+  with  version = {version}
+  with  codename = Heron

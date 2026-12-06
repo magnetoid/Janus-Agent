@@ -77,3 +77,13 @@ def test_preexisting_user_file_with_bundled_name_is_left_alone(bundled):
     assert "USER OWNED" in (home / "a.yaml").read_text(encoding="utf-8")
     # b.yaml (no conflict) still seeds
     assert "b.yaml" in out["copied"]
+
+
+def test_task_folders_are_not_seeded_into_the_home(bundled):
+    # Tasks stay where the agent can't edit them; the home gets flat specs only.
+    task = bundled / "tasks" / "t"
+    (task / "fixture").mkdir(parents=True)
+    (task / "task.yaml").write_text("name: t\nprompt: p\nchecks:\n  - type: contains\n    value: x\n",
+                                    encoding="utf-8")
+    evals_sync.sync_evals(quiet=True)
+    assert not (_home_evals() / "tasks").exists()

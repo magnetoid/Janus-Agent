@@ -1,0 +1,14 @@
+( FizzBuzz from 1 to 15 )
+: fizz? 3 mod 0 = ;
+: buzz? 5 mod 0 = ;
+: fizzbuzz
+  16 1 do
+    i fizz? i buzz? and-both
+  loop ;
+: and-both ( fizz buzz -- )
+  if
+    if ." FizzBuzz" else ." Buzz" then cr
+  else
+    if ." Fizz" cr else i . then
+  then ;
+fizzbuzz

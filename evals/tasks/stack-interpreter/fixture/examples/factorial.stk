@@ -1,0 +1,8 @@
+\ Recursive words, and numbers of any size.
+: fact ( n -- n! )
+  dup 1 <= if drop 1 else dup 1 - fact * then ;
+5 fact .
+20 fact .
+30 fact .
+: squares ( n -- ) 0 do i i * . loop ;
+4 squares

@@ -1,0 +1,46 @@
+# Builds dist/ for the Quill editor plugin: python brick.py dist
+
+let out := dist
+let name := quill
+let version := 1.8.0
+
+brick readme
+  take  templates/readme.tpl
+  emit  {out}/README.txt
+  via   template
+  with  name = {name}
+  with  version = {version}
+  with  blurb = @docs/blurb.txt
+
+brick license
+  take  LICENSE
+  emit  {out}/LICENSE.txt
+  via   copy
+
+brick plugin
+  take  src/header.txt src/*.ql
+  emit  {out}/plugin.txt
+  via   concat
+
+brick stopwords
+  take  data/stopwords-*.txt
+  emit  {out}/stopwords.txt
+  via   sortlines
+
+# Topics starting with "_" are drafts.
+brick topics
+  each  docs/topics/[!_]*.md
+  take  templates/topic.tpl
+  emit  {out}/topics/{stem}.txt
+  via   template
+  with  name = {name}
+  with  title = {stem}
+  with  body = @{item}
+
+brick sums <- readme, license, plugin, stopwords, topics
+  take  {out}/README.txt {out}/LICENSE.txt {out}/plugin.txt {out}/stopwords.txt
+  take  {out}/topics/*.txt
+  emit  {out}/SHA256SUMS
+  via   manifest
+
+brick dist <- readme, license, plugin, stopwords, topics, sums

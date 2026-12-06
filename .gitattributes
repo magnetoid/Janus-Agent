@@ -1,0 +1,2 @@
+# Eval task fixtures and graders are pinned by hash: never convert their line endings.
+evals/tasks/** -text

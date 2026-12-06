@@ -344,8 +344,8 @@ def can_promote(proposal_id: str, config: Optional[Dict[str, Any]] = None) -> Tu
         except Exception:
             min_specs = 10
         try:
-            from agent.evals import load_eval_specs
-            n_specs = len(load_eval_specs())
+            from agent.evals import tuning_specs
+            n_specs = len(tuning_specs())
         except Exception:
             n_specs = 0
         if n_specs < min_specs:

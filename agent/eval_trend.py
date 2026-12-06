@@ -70,7 +70,35 @@ def _suite_hash(specs) -> str:
         # "not enough history"). Otherwise a failing regression eval could be
         # silently exempted by editing one YAML field with no trace.
         h.update(getattr(s, "kind", "regression").encode("utf-8"))
+        # A task (followups, fixture, grader) is also what it asks and what it
+        # starts from and is graded by: editing any of them is a new suite.
+        # Specs without those fields hash as before, so their history stays.
+        followups = getattr(s, "followups", None)
+        fixture = getattr(s, "fixture", None)
+        grader = getattr(s, "grader", None)
+        if followups or fixture or grader:
+            h.update(b"\0task\0")
+            h.update(s.prompt.encode("utf-8"))
+            h.update(json.dumps(followups or [], sort_keys=True, ensure_ascii=False).encode("utf-8"))
+            settings = {k: getattr(s, k, None) for k in (
+                "system", "toolsets", "model", "provider", "max_iterations",
+                "use_memory", "use_context_files", "isolated")}
+            h.update(json.dumps(settings, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
+            for label, folder in ((b"fixture", fixture), (b"grader", grader)):
+                h.update(b"\0" + label + b"\0")
+                if folder:
+                    _hash_tree(h, Path(folder))
     return h.hexdigest()[:12]
+
+
+def _hash_tree(h: Any, root: Path) -> None:
+    """Feed every file under ``root`` (relative path and bytes) into ``h``."""
+    if not root.is_dir():
+        h.update(b"\0missing\0")
+        return
+    for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        h.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        h.update(hashlib.sha256(path.read_bytes()).digest())
 
 
 def _append(record: Dict[str, Any]) -> None:
@@ -140,9 +168,9 @@ def run_trend(
     ``{"error": ...}`` instead of raising.
     """
     try:
-        from agent.evals import load_eval_specs, run_evals
+        from agent.evals import gate_specs, load_eval_specs, run_evals
         if specs is None:
-            specs = load_eval_specs(path)
+            specs = load_eval_specs(path) if path is not None else gate_specs()
         k = max(1, int(trials)) if trials is not None else _configured_trials()
         passes: Dict[str, int] = {}
         for _ in range(k):

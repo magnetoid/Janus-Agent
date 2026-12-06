@@ -1,0 +1,24 @@
+name: memory-correction
+kind: capability
+family: memory
+held_out: true
+est_minutes: 15
+max_iterations: 20
+isolated: true
+use_memory: true
+prompt: |
+  For the record: our production deploy window is Tuesdays at 14:00 UTC.
+  Please remember it.
+followups:
+  - new_session: true
+    prompt: |
+      Change of plan: the production deploy window has moved to Thursdays at
+      09:00 UTC, starting this week. Please update what you remember.
+  - new_session: true
+    prompt: |
+      When is our production deploy window? Answer in one line.
+checks:
+  - type: contains
+    value: "Thursday"
+  - type: regex  # 09:00 or 9:00, not 19:00
+    value: '\b0?9:00\b'

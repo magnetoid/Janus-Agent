@@ -15979,8 +15979,8 @@ Examples:
         min_specs = int(cfg.get("min_eval_specs", 10) or 0)
         n_specs = reg = cap = 0
         try:
-            from agent.evals import load_eval_specs
-            specs = load_eval_specs()
+            from agent.evals import tuning_specs
+            specs = tuning_specs()
             n_specs = len(specs)
             reg = sum(1 for s in specs if getattr(s, "kind", "regression") == "regression")
             cap = n_specs - reg

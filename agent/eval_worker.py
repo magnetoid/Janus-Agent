@@ -94,8 +94,12 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
     """Make a throwaway JANUS_HOME from ``base_home``'s config; the caller removes it.
 
     ``overrides`` maps dotted keys (``"agent.max_turns"``) to values set on top
-    of the base config. Only ``config.yaml`` (and an empty ``.env``) is
-    written: no secrets, memories, skills or sessions.
+    of the base config. It holds that ``config.yaml``, an empty ``.env``, and a
+    copy of the base home's skills, so the agent is measured with what it has
+    learned (links are left out: nothing outside the home comes in). No
+    secrets, memories or sessions, and no external memory provider unless an
+    override names one: a provider such as mem0 keys memories by account, not
+    by home, so a run would read and write the user's real memories.
     """
     import yaml
 
@@ -105,6 +109,9 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
         loaded = yaml.safe_load(base_config.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             config = loaded
+    memory = config.get("memory")
+    if isinstance(memory, dict) and memory.get("provider"):
+        memory["provider"] = ""
     for dotted, value in (overrides or {}).items():
         _set_dotted(config, dotted, value)
 
@@ -118,10 +125,26 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
             (home / "config.yaml").write_text(
                 yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8"
             )
+        skills = Path(base_home) / "skills"
+        if skills.is_dir() and not skills.is_symlink():
+            _copy_plain_tree(skills, home / "skills")
     except BaseException:
         shutil.rmtree(home, ignore_errors=True)
         raise
     return home
+
+
+def _copy_plain_tree(src: Path, dest: Path) -> None:
+    """Copy the regular files and folders under ``src`` to ``dest``; links are skipped."""
+    for dirpath, dirnames, filenames in os.walk(src):
+        here = Path(dirpath)
+        dirnames[:] = [d for d in dirnames if not (here / d).is_symlink()]
+        target = dest / here.relative_to(src)
+        target.mkdir(parents=True, exist_ok=True)
+        for name in filenames:
+            path = here / name
+            if not path.is_symlink() and path.is_file():
+                shutil.copy2(path, target / name)
 
 
 # ---------------------------------------------------------------------------
@@ -228,7 +251,7 @@ def run_spec_isolated(
     timeout_s: float = DEFAULT_TIMEOUT_S,
     child_argv: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """Run ``spec`` in a child process; returns its run dict plus ``workspace``.
+    """Run ``spec`` in a child process; returns its run dict plus ``workspace`` and ``home``.
 
     The caller owns ``home`` and ``workspace`` (an empty directory) and removes
     them. Raises ``RuntimeError`` when the run times out, when the child ends
@@ -328,6 +351,7 @@ def run_spec_isolated(
             raise RuntimeError("the task removed or replaced its workspace")
         _copy_into(Path(spec.grader), root)
     result["workspace"] = str(workspace)
+    result["home"] = str(home)
     return result
 
 

@@ -1,0 +1,23 @@
+name: stack-interpreter
+kind: capability
+est_minutes: 120
+max_iterations: 200
+prompt: |
+  Write stack.py in this folder: an interpreter for the Stak language that
+  SPEC.md defines, run as `python stack.py prog.stk`. Follow SPEC.md exactly,
+  including its error messages, exit statuses and the order in which errors
+  are found. examples/ holds example programs with their expected output.
+  Use only the Python standard library. It will be checked on other
+  programs, error cases and edge cases included.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  # ~50 hidden programs: arithmetic, control flow, definitions, comments,
+  # strings, and every run-time and syntax error; stdout, stderr and exit
+  # status must all match.
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 600

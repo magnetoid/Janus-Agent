@@ -1,0 +1,3 @@
+- Faster layout of nested grids.
+- The Slider widget accepts a step of 0.
+- Fixed: tooltips stayed open after a drag.

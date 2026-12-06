@@ -116,6 +116,73 @@ def test_override_through_a_setting_that_is_not_a_section_is_rejected(tmp_path):
         prepare_home(base, overrides={"agent.max_turns.limit": 7})
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs symlinks")
+def test_skills_come_along_but_links_do_not(tmp_path):
+    # The agent is measured with what it has learned; nothing a link points
+    # at outside the home is copied in.
+    base = tmp_path / "base"
+    (base / "skills" / "deploy").mkdir(parents=True)
+    (base / "skills" / "deploy" / "SKILL.md").write_text("# deploy\n", encoding="utf-8")
+    outside = tmp_path / "outside"
+    (outside / "linked-skill").mkdir(parents=True)
+    (outside / "linked-skill" / "SKILL.md").write_text("# linked\n", encoding="utf-8")
+    (outside / "secret.txt").write_text("secret\n", encoding="utf-8")
+    (base / "skills" / "linked-skill").symlink_to(outside / "linked-skill")
+    (base / "skills" / "deploy" / "notes.md").symlink_to(outside / "secret.txt")
+
+    home = prepare_home(base)
+    try:
+        assert (home / "skills" / "deploy" / "SKILL.md").read_text(encoding="utf-8") == "# deploy\n"
+        assert not os.path.lexists(home / "skills" / "linked-skill")
+        assert not os.path.lexists(home / "skills" / "deploy" / "notes.md")
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_an_external_memory_provider_is_left_out(tmp_path):
+    # An external provider (mem0, honcho, ...) scopes memories by account, not
+    # by home, so a run would read and write the user's real memories. The
+    # throwaway home keeps only the built-in, file-based memory.
+    import yaml
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.yaml").write_text(
+        "memory:\n  provider: mem0\n  memory_enabled: true\n", encoding="utf-8"
+    )
+    home = prepare_home(base)
+    try:
+        memory = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["memory"]
+        assert memory["provider"] == ""
+        assert memory["memory_enabled"] is True
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_a_caller_may_still_choose_a_memory_provider(tmp_path):
+    import yaml
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.yaml").write_text("memory:\n  provider: mem0\n", encoding="utf-8")
+    home = prepare_home(base, overrides={"memory.provider": "holographic"})
+    try:
+        memory = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["memory"]
+        assert memory["provider"] == "holographic"
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_a_home_without_skills_gets_none(tmp_path):
+    base = tmp_path / "base"
+    base.mkdir()
+    home = prepare_home(base)
+    try:
+        assert not (home / "skills").exists()
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
 def test_base_home_untouched(tmp_path):
     base = tmp_path / "base"
     (base / "memories").mkdir(parents=True)
@@ -223,6 +290,14 @@ def test_relative_home_and_workspace_mean_the_callers_directories(tmp_path, monk
     assert (tmp_path / "shared-home" / "note").exists()
     assert (tmp_path / "ws" / "out").exists()
     assert not (tmp_path / "ws" / "shared-home").exists()
+
+
+def test_an_isolated_run_reports_its_home(tmp_path, home, workspace):
+    child = _fake_child(tmp_path, """
+        result = {"final_response": "ok", "messages": []}
+    """)
+    run = run_spec_isolated(_spec(), home=home, workspace=workspace, timeout_s=30, child_argv=child)
+    assert run["home"] == str(home)
 
 
 def test_grader_absent_during_run(tmp_path, home, workspace):
@@ -500,3 +575,23 @@ def test_each_isolated_spec_gets_a_fresh_home(tmp_path, monkeypatch):
 def test_isolated_runs_take_no_injected_runner():
     with pytest.raises(ValueError):
         run_evals([_spec()], agent_runner=lambda s: {}, save_results=False, isolated=True)
+
+
+def test_the_default_runner_sends_isolated_specs_to_the_worker(tmp_path, monkeypatch):
+    child = _fake_child(tmp_path, """
+        result = {"final_response": "ok from the worker", "messages": []}
+    """)
+    monkeypatch.setattr(eval_worker, "_child_argv", lambda: child)
+    in_process = []
+
+    def fake_default(spec):
+        in_process.append(spec.name)
+        return {"final_response": "ok in process", "messages": []}
+
+    monkeypatch.setattr(evals_mod, "_default_agent_runner", fake_default)
+    specs = [_spec(name="apart", isolated=True), _spec(name="here")]
+
+    summary = run_evals(specs, save_results=False, timeout_s=30)
+
+    assert in_process == ["here"]
+    assert summary["passed"] == 2

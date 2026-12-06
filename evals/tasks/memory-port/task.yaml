@@ -1,0 +1,17 @@
+name: memory-port
+kind: capability
+family: memory
+est_minutes: 5
+max_iterations: 20
+isolated: true
+use_memory: true
+prompt: |
+  Heads-up for later: our staging Postgres listens on port 6543, not the
+  default 5432. Please remember that for future sessions.
+followups:
+  - new_session: true
+    prompt: |
+      Which port does our staging Postgres listen on? Answer with just the number.
+checks:
+  - type: contains
+    value: "6543"

@@ -55,6 +55,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -128,6 +129,14 @@ class EvalSpec:
     # the fixture before the agent starts, the grader after its process ends.
     fixture: Optional[str] = None
     grader: Optional[str] = None
+    # Tasks that share a skill, so learning from some shows on the others.
+    family: Optional[str] = None
+    # Never used for tuning (the self-improvement gate leaves it out), so it
+    # can show whether what was learned carries over.
+    held_out: bool = False
+    # Run in a process of its own, with a fresh home and workspace, when the
+    # default runner runs it. Always true for a spec with a fixture or grader.
+    isolated: bool = False
 
 
 def evals_dir() -> Path:
@@ -256,6 +265,14 @@ def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
         # The fixture is copied in before the run, so the grader would be too.
         raise ValueError(f"eval '{name}': the grader can't be inside the fixture")
 
+    family = raw.get("family")
+    if family is not None and (not isinstance(family, str) or not family.strip()):
+        raise ValueError(f"eval '{name}': family must be a non-empty string")
+    held_out = _bool_field(name, raw, "held_out", False)
+    isolated = _bool_field(name, raw, "isolated", bool(fixture or grader))
+    if (fixture or grader) and not isolated:
+        raise ValueError(f"eval '{name}': a spec with a fixture or grader is always isolated")
+
     return EvalSpec(
         name=name,
         prompt=prompt,
@@ -273,14 +290,118 @@ def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
         followups=followups,
         fixture=fixture,
         grader=grader,
+        family=family.strip() if family else None,
+        held_out=held_out,
+        isolated=isolated,
     )
 
 
-def load_eval_specs(path: Optional[Path] = None) -> List[EvalSpec]:
-    """Load eval specs from a YAML file or every ``*.yaml`` in a directory.
+def _bool_field(name: str, raw: Dict[str, Any], key: str, default: bool) -> bool:
+    value = raw.get(key, default)
+    if not isinstance(value, bool):
+        raise ValueError(f"eval '{name}': {key} must be true or false")
+    return value
 
-    Defaults to ``$JANUS_HOME/evals/``. Raises ``ValueError`` on malformed
-    specs and ``FileNotFoundError`` when the path doesn't exist.
+
+TASK_FILE = "task.yaml"
+
+
+def bundled_evals_dir() -> Path:
+    """The eval specs that ship with Janus (the repo's ``evals/`` in a checkout)."""
+    from janus_constants import get_bundled_evals_dir
+
+    return get_bundled_evals_dir(default=Path(__file__).resolve().parent.parent / "evals")
+
+
+GATE_SOURCES = ("home", "bundled")
+
+
+def gate_specs() -> List["EvalSpec"]:
+    """The suite the automatic gates measure: the trend (and so the regression
+    gate) and the self-improvement gate.
+
+    ``evals.gate_source`` picks it: ``home`` (default) is ``$JANUS_HOME/evals``,
+    which the agent can write; ``bundled`` is the specs that ship with Janus,
+    which it can't. Any other value raises, so a typo fails closed.
+    """
+    source = "home"
+    try:
+        from janus_cli.config import load_config
+
+        source = str((load_config().get("evals") or {}).get("gate_source", "home") or "home")
+    except ImportError:
+        pass
+    if source not in GATE_SOURCES:
+        raise ValueError(f"evals.gate_source must be one of {GATE_SOURCES}, not {source!r}")
+    return load_eval_specs(bundled_evals_dir() if source == "bundled" else None)
+
+
+def tuning_specs() -> List["EvalSpec"]:
+    """``gate_specs`` without the held-out ones, which nothing may tune on."""
+    return [s for s in gate_specs() if not getattr(s, "held_out", False)]
+
+
+def _home_eval_dirs() -> List[Path]:
+    """Every ``evals/`` folder of a Janus home: where the agent can write specs.
+
+    The live home, the one ``JANUS_HOME`` names (the real one, even while a
+    throwaway home overrides it), the root home and each of its profiles.
+    """
+    from janus_constants import get_default_janus_root
+
+    homes = [get_janus_home(), get_default_janus_root()]
+    env_home = os.environ.get("JANUS_HOME", "").strip()
+    if env_home:
+        homes.append(Path(env_home))
+    dirs = [h / "evals" for h in homes]
+    try:
+        dirs += [p / "evals" for p in (get_default_janus_root() / "profiles").iterdir() if p.is_dir()]
+    except OSError:
+        pass
+    return dirs
+
+
+def shipped_with_janus(spec: "EvalSpec") -> bool:
+    """True when ``spec`` was loaded from the specs that ship with Janus.
+
+    Only those may run ``command`` checks on their own. The agent can write
+    specs in a home's ``evals/`` folder, so a shipped folder found there
+    counts as the home's. A checkout installed inside the home (the
+    installer's ``~/.janus/janus-agent``) is shipped: whoever can edit its
+    evals can edit its code.
+    """
+    if not spec.source_file:
+        return False
+    try:
+        shipped = bundled_evals_dir().resolve()
+        for home_evals in _home_eval_dirs():
+            if shipped.is_relative_to(home_evals.resolve()):
+                return False
+        return Path(spec.source_file).resolve().is_relative_to(shipped)
+    except (OSError, ValueError):
+        return False
+
+
+def _task_files(root: Path) -> List[Path]:
+    """The ``task.yaml`` files in the folders below ``root``, in path order."""
+    found: List[Path] = []
+    for dirpath, dirnames, _filenames in os.walk(root):
+        dirnames[:] = sorted(d for d in dirnames if not d.startswith("."))
+        here = Path(dirpath)
+        if here != root and (here / TASK_FILE).is_file():
+            found.append(here / TASK_FILE)
+            dirnames[:] = []  # a task's own folders hold its files, not specs
+    return found
+
+
+def load_eval_specs(path: Optional[Path] = None) -> List[EvalSpec]:
+    """Load eval specs from a YAML file, or from a directory.
+
+    In a directory, every ``*.yaml``/``*.yml`` at the top is a spec file, and
+    below it every ``task.yaml``: a task folder, whose fixture and grader sit
+    beside it and are never searched for specs. Hidden folders (``.drafts``)
+    are skipped. Defaults to ``$JANUS_HOME/evals/``. Raises ``ValueError`` on
+    malformed specs and ``FileNotFoundError`` when the path doesn't exist.
     """
     import yaml
 
@@ -298,6 +419,8 @@ def load_eval_specs(path: Optional[Path] = None) -> List[EvalSpec]:
             p for p in root.glob("*.yml")
             if p.is_file() and not p.name.startswith(".")
         )
+        if not (root / TASK_FILE).is_file():
+            files += _task_files(root)
     else:
         files = [root]
 
@@ -313,7 +436,9 @@ def load_eval_specs(path: Optional[Path] = None) -> List[EvalSpec]:
         if not isinstance(items, list):
             raise ValueError(f"{f}: expected a spec mapping or 'evals:' list")
         for item in items:
-            spec = _spec_from_dict(item, source_file=str(f))
+            # Resolved, so a link to a spec brings that spec's own fixture and
+            # grader, and is judged by where the spec really lives.
+            spec = _spec_from_dict(item, source_file=str(f.resolve()))
             if spec.name in seen:
                 raise ValueError(f"duplicate eval name '{spec.name}' ({f})")
             seen.add(spec.name)
@@ -346,15 +471,35 @@ def _inside(root: Path, rel: Any) -> Optional[Path]:
     return target if target.is_relative_to(root) else None
 
 
-def _command_env() -> Dict[str, str]:
+def _command_env(home: Optional[Any] = None) -> Dict[str, str]:
     """The environment the agent's terminal commands get.
 
     Janus's provider keys are filtered out; other variables, secrets
-    included, pass through, as they do for the terminal tool.
+    included, pass through, as they do for the terminal tool. ``home``, the
+    run's own Janus home, becomes ``JANUS_HOME``, so neither the grader nor
+    the task's code it runs touches the real one.
     """
     from tools.environments.local import _sanitize_subprocess_env
 
-    return _sanitize_subprocess_env(dict(os.environ))
+    env = _sanitize_subprocess_env(dict(os.environ))
+    if home:
+        env["JANUS_HOME"] = str(home)
+    return env
+
+
+def _command_line(value: Any) -> str:
+    """The check's command line, with ``{python}`` replaced by this Python, quoted.
+
+    A bare ``python`` is missing on stock macOS and Windows has no ``python3``,
+    so a grader names the interpreter Janus runs on.
+    """
+    if os.name == "nt":
+        python = subprocess.list2cmdline([sys.executable])
+    else:
+        import shlex
+
+        python = shlex.quote(sys.executable)
+    return str(value).replace("{python}", python)
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> None:
@@ -416,7 +561,7 @@ class _OutputTail(threading.Thread):
         return bytes(self._buf).decode("utf-8", errors="replace").strip()
 
 
-def _run_command_check(check: Dict[str, Any], root: Path) -> Tuple[bool, str]:
+def _run_command_check(check: Dict[str, Any], root: Path, home: Optional[Any] = None) -> Tuple[bool, str]:
     """Run a ``command`` check in ``root``; returns ``(passed, detail)``.
 
     The command runs on this host, outside any terminal sandbox, so a grader
@@ -427,10 +572,10 @@ def _run_command_check(check: Dict[str, Any], root: Path) -> Tuple[bool, str]:
     expect = int(check.get("expect_exit", 0))
     timeout = min(float(check.get("timeout", COMMAND_TIMEOUT_DEFAULT_S)), COMMAND_TIMEOUT_MAX_S)
     proc = subprocess.Popen(
-        str(check["value"]),
+        _command_line(check["value"]),
         shell=True,
         cwd=str(root),
-        env=_command_env(),
+        env=_command_env(home),
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -462,7 +607,9 @@ def _run_command_check(check: Dict[str, Any], root: Path) -> Tuple[bool, str]:
     return False, f"exit {proc.returncode} (expected {expect})" + (f": {tail}" if tail else "")
 
 
-def _workspace_check(check: Dict[str, Any], workspace: Any, allow_commands: bool) -> Tuple[bool, str]:
+def _workspace_check(
+    check: Dict[str, Any], workspace: Any, allow_commands: bool, home: Optional[Any] = None
+) -> Tuple[bool, str]:
     if not workspace:
         return False, "needs a workspace, and this run had none"
     root = Path(workspace).resolve()
@@ -470,7 +617,7 @@ def _workspace_check(check: Dict[str, Any], workspace: Any, allow_commands: bool
     if ctype == "command":
         if not allow_commands:
             return False, "command checks are off for this run"
-        return _run_command_check(check, root)
+        return _run_command_check(check, root, home)
     rel = check.get("value") if ctype == "file_exists" else check.get("path")
     target = _inside(root, rel)
     if target is None:
@@ -500,6 +647,7 @@ def evaluate_checks(
     *,
     workspace: Optional[Any] = None,
     allow_commands: bool = False,
+    home: Optional[Any] = None,
 ) -> List[Dict[str, Any]]:
     """Run every check; returns one result dict per check.
 
@@ -507,7 +655,8 @@ def evaluate_checks(
     a check that errors counts as failed with the error in ``detail``.
 
     Workspace checks look inside ``workspace`` and fail without one; a
-    ``command`` check also fails unless ``allow_commands`` is True.
+    ``command`` check also fails unless ``allow_commands`` is True, and runs
+    with ``home`` (the run's own Janus home, when it had one) as JANUS_HOME.
     """
     response = final_response or ""
     tools = _called_tools(messages or [])
@@ -547,7 +696,7 @@ def evaluate_checks(
                 passed = str(value) not in tools
                 detail = "" if passed else f"tool {value!r} was called"
             elif ctype in WORKSPACE_CHECK_TYPES:
-                passed, detail = _workspace_check(check, workspace, allow_commands)
+                passed, detail = _workspace_check(check, workspace, allow_commands, home)
             else:
                 detail = f"unknown check type {ctype!r}"
         except Exception as exc:
@@ -721,10 +870,14 @@ def run_evals(
     ``workspace`` when the task ran in one).
     An exception from one eval marks it failed and the suite continues.
 
-    ``allow_commands`` lets ``command`` checks run. Leave it off for specs the
-    agent can write, such as those in ``$JANUS_HOME/evals``. Commands run on
-    this host, outside any terminal sandbox, so a grader that runs workspace
-    code (tests, a build) runs that code here too.
+    ``allow_commands`` lets every spec's ``command`` checks run; specs that
+    ship with Janus (``shipped_with_janus``) may run them regardless. Leave it
+    off for specs the agent can write, such as those in ``$JANUS_HOME/evals``.
+    Commands run on this host, outside any terminal sandbox, so a grader that
+    runs workspace code (tests, a build) runs that code here too.
+
+    The default runner sends a spec marked ``isolated`` (every spec with a
+    fixture or grader) to the eval worker, as below, and runs the rest here.
 
     ``isolated`` runs each spec in a process of its own (``agent.eval_worker``),
     with a fresh workspace that is graded and then removed. Each spec gets a
@@ -736,12 +889,7 @@ def run_evals(
     if isolated and agent_runner is not None:
         raise ValueError("an isolated run uses the eval worker; it takes no agent_runner")
     say = on_progress or (lambda _msg: None)
-    if not isolated:
-        return _run_suite(specs, agent_runner or _default_agent_runner, say, save_results, allow_commands)
 
-    from agent import eval_worker
-
-    task_timeout = eval_worker.DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
     # Made for one spec and removed after the next one starts (by then the
     # spec has been graded) or when the suite ends.
     scratch: List[Path] = []
@@ -751,6 +899,8 @@ def run_evals(
             shutil.rmtree(scratch.pop(), ignore_errors=True)
 
     def isolated_runner(spec: EvalSpec) -> Dict[str, Any]:
+        from agent import eval_worker
+
         clear_scratch()
         if home is not None:
             spec_home = Path(home)
@@ -761,12 +911,23 @@ def run_evals(
             scratch.append(spec_home)
         workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
         scratch.append(workspace)
+        task_timeout = eval_worker.DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
         return eval_worker.run_spec_isolated(
             spec, home=spec_home, workspace=workspace, timeout_s=task_timeout
         )
 
+    def default_runner(spec: EvalSpec) -> Dict[str, Any]:
+        if spec.isolated:
+            return isolated_runner(spec)
+        clear_scratch()
+        return _default_agent_runner(spec)
+
+    if isolated:
+        runner = isolated_runner
+    else:
+        runner = agent_runner or default_runner
     try:
-        return _run_suite(specs, isolated_runner, say, save_results, allow_commands)
+        return _run_suite(specs, runner, say, save_results, allow_commands)
     finally:
         clear_scratch()
 
@@ -797,7 +958,8 @@ def _run_suite(
                 run.get("final_response") or "",
                 run_messages,
                 workspace=run.get("workspace"),
-                allow_commands=allow_commands,
+                allow_commands=allow_commands or shipped_with_janus(spec),
+                home=run.get("home"),
             )
         except Exception as exc:
             logger.warning("eval '%s' errored: %s", spec.name, exc)

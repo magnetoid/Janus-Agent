@@ -1595,8 +1595,8 @@ Eval specs are YAML files (a prompt plus deterministic checks against the respon
 
 | Subcommand | Description |
 |------------|-------------|
-| `run` | Run eval specs and report pass/fail. |
-| `list` | List discovered specs. |
+| `run` | Run eval specs and report pass/fail. `--bundled` runs the suite that ships with Janus. |
+| `list` | List discovered specs. `--bundled` lists the suite that ships with Janus. |
 | `init` | Scaffold an example spec. |
 | `results` | Show the most recent saved results. |
 | `trend` | Run the suite and record a learning-curve point. |

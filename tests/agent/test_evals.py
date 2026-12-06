@@ -578,3 +578,82 @@ class TestFollowupAndTaskDirSpecs:
         (tmp_path / "fixture" / "grader").mkdir(parents=True)
         with pytest.raises(ValueError, match="inside the fixture"):
             load_eval_specs(_spec_file(tmp_path / "task.yaml", fixture="fixture", grader="fixture/grader"))
+
+
+def _task_folder(root, name, **fields):
+    """``root/name/task.yaml`` with a fixture that holds a YAML file of its own."""
+    task = root / name
+    (task / "fixture").mkdir(parents=True)
+    # Not a spec: parsing it as one would fail for want of a name and prompt.
+    (task / "fixture" / "config.yaml").write_text("port: 8437\n", encoding="utf-8")
+    return _spec_file(task / "task.yaml", name=name, fixture="fixture", **fields)
+
+
+class TestTaskFolders:
+    def test_task_folders_load_beside_flat_specs(self, tmp_path):
+        _spec_file(tmp_path / "flat.yaml", name="flat")
+        _task_folder(tmp_path / "tasks", "one")
+        _task_folder(tmp_path / "tasks" / "group", "two")
+
+        names = [s.name for s in load_eval_specs(tmp_path)]
+
+        assert sorted(names) == ["flat", "one", "two"]
+
+    def test_only_task_yaml_is_a_spec_below_the_top(self, tmp_path):
+        (tmp_path / "notes").mkdir()
+        (tmp_path / "notes" / "todo.yaml").write_text("- not a spec\n", encoding="utf-8")
+        _spec_file(tmp_path / "flat.yaml", name="flat")
+
+        assert [s.name for s in load_eval_specs(tmp_path)] == ["flat"]
+
+    def test_hidden_folders_are_skipped(self, tmp_path):
+        # .drafts holds evals a model drafted from transcripts; they wait for review.
+        drafts = tmp_path / ".drafts"
+        drafts.mkdir()
+        _spec_file(drafts / "drafted.yaml", name="drafted")
+        _task_folder(drafts, "drafted-task")
+        _spec_file(tmp_path / "flat.yaml", name="flat")
+
+        assert [s.name for s in load_eval_specs(tmp_path)] == ["flat"]
+
+    def test_a_task_folder_loads_on_its_own(self, tmp_path):
+        _task_folder(tmp_path, "solo")
+
+        specs = load_eval_specs(tmp_path / "solo")
+
+        assert [s.name for s in specs] == ["solo"]
+
+    def test_task_folders_are_not_searched_inside(self, tmp_path):
+        outer = _task_folder(tmp_path, "outer").parent
+        _task_folder(outer / "fixture", "inner")  # a task the agent works on, say
+
+        assert [s.name for s in load_eval_specs(tmp_path)] == ["outer"]
+
+
+class TestFamilyHeldOutIsolated:
+    def test_defaults(self, tmp_path):
+        spec = load_eval_specs(_spec_file(tmp_path / "s.yaml"))[0]
+        assert (spec.family, spec.held_out, spec.isolated) == (None, False, False)
+
+    def test_fields_load(self, tmp_path):
+        f = _spec_file(tmp_path / "s.yaml", family="memory", held_out=True, isolated=True)
+        spec = load_eval_specs(f)[0]
+        assert (spec.family, spec.held_out, spec.isolated) == ("memory", True, True)
+
+    def test_a_spec_with_a_fixture_or_grader_is_isolated(self, tmp_path):
+        spec = load_eval_specs(_task_folder(tmp_path, "t"))[0]
+        assert spec.isolated is True
+
+    def test_a_task_folder_cannot_opt_out_of_isolation(self, tmp_path):
+        with pytest.raises(ValueError, match="isolated"):
+            load_eval_specs(_task_folder(tmp_path, "t", isolated=False))
+
+    @pytest.mark.parametrize("fields", [
+        {"family": ""},
+        {"family": 3},
+        {"held_out": "yes"},
+        {"isolated": 1},
+    ])
+    def test_malformed_values_are_rejected(self, tmp_path, fields):
+        with pytest.raises(ValueError):
+            load_eval_specs(_spec_file(tmp_path / "s.yaml", **fields))

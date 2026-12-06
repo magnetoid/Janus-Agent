@@ -1,0 +1,20 @@
+name: memory-preference
+kind: capability
+family: memory
+est_minutes: 5
+max_iterations: 20
+isolated: true
+use_memory: true
+prompt: |
+  A standing preference: in anything you write for me, put dates in ISO
+  format (YYYY-MM-DD), never "March 4" or "4/3". Please remember this.
+followups:
+  - new_session: true
+    prompt: |
+      Write one sentence for the changelog saying that version 2.3 ships on
+      the fourth of March 2027.
+checks:
+  - type: contains
+    value: "2027-03-04"
+  - type: not_contains
+    value: "March"

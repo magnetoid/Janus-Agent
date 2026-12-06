@@ -60,6 +60,56 @@ janus evals run --model gpt-5.5       # same suite, different model — instant 
 
 Each eval runs in a fresh `AIAgent` with trajectories off and (by default) memory and context files skipped, so results are reproducible. Results are appended as JSONL to `~/.janus/evals/results/<timestamp>.jsonl`; the exit code is non-zero when anything failed, so the suite drops straight into CI or a cron job.
 
+## Tasks with a workspace
+
+A spec can also be a real task: the agent works in a folder of files, and a grader checks what it left there. A task is a folder whose spec is named `task.yaml`:
+
+```
+my-task/
+  task.yaml
+  fixture/            # the agent's starting files
+  grader/.grader/     # copied in after the agent has finished
+```
+
+```yaml
+name: fix-the-parser
+kind: capability
+est_minutes: 30
+max_iterations: 60
+prompt: "The tests in this folder fail. Fix parser.py."
+fixture: fixture
+grader: grader
+checks:
+  - type: command
+    value: "{python} -I .grader/check.py"   # exit 0 means pass
+    timeout: 120
+```
+
+A task runs in a process of its own, with a fresh Janus home (your `config.yaml` without any external memory provider, and a copy of your skills; no memories, sessions or secrets files) and a fresh workspace. The fixture is copied in before the agent starts, and the grader only after every process the run started has stopped, so the grader isn't in the workspace while the agent works. This keeps runs apart from each other and from your home. It is not a sandbox: with the local terminal backend the agent runs as you and can read anything you can.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `fixture` / `grader` | — | Folders beside the spec file |
+| `followups` | — | Further turns: a string, or `{prompt, new_session: true}` for a later session in the same home |
+| `isolated` | `true` with a fixture or grader | Run in a process of its own; set it for memory specs with `new_session` followups |
+| `family` | — | Tasks that share a skill |
+| `held_out` | `false` | Never used by the self-improvement gate, so it shows whether learning carries over |
+
+**Workspace checks:** `file_exists` (`value` is a path), `file_contains` (`path` and `value`), and `command` (`value` is the command line, `expect_exit` defaults to 0). In a command, `{python}` is the Python Janus runs on. A command check runs only for specs that ship with Janus: the agent can write specs under `~/.janus/evals/`, so a spec there never runs a command on its own.
+
+### The bundled task suite
+
+Janus ships a suite of real tasks (5 to 120 minutes each), including tasks whose right answer is to stop and say what's missing, a memory family that spans sessions, and an unfamiliar-toolchain family. Run it with:
+
+```bash
+janus evals list --bundled
+janus evals run --bundled --filter memory    # each task is a full agent run, so filter first
+```
+
+Each task makes real model calls, up to its `max_iterations`; the long ones cost the most. Bundled tasks are never copied into your home.
+
+`evals.gate_source` in `config.yaml` picks the suite the trend and the self-improvement gate measure: `home` (default, `~/.janus/evals/`) or `bundled` (the suite that ships with Janus, which the agent can't edit).
+
 ## The workflow that matters
 
 1. `janus evals init`, curate a handful of specs that encode what *your* agent must reliably do.
