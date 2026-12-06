@@ -63,8 +63,14 @@ def record_outcome(
     session_id: str, success: bool, *, skills: Optional[List[str]] = None,
     note: str = "", active_persona: Optional[str] = None,
     tool_failure_rate: Optional[float] = None, friction: Optional[float] = None,
+    source: str = "classifier", verification: str = "",
 ) -> Dict[str, Any]:
     """Record a session's outcome attributed to the skills it used.
+
+    ``source`` says who decided it: "classifier" (an LLM read the transcript),
+    "verified" (its work was checked) or "user". ``verification`` is the check's
+    status; work that was checked without a pass or fail earns nothing, so
+    nothing is stored and {} is returned.
 
     ``active_persona`` (when given) attributes the outcome to the persona that
     was active — the signal the persona optimizer learns from.
@@ -81,6 +87,8 @@ def record_outcome(
     agent to be less steerable. When None it is read from the per-session sensor
     log. Aggregated into ``learning_metrics`` for a human to watch instead.
     """
+    if verification not in ("", "pass", "fail"):
+        return {}
     tfr = max(0.0, min(1.0, float(tool_failure_rate))) if tool_failure_rate is not None else 0.0
     if friction is None:
         try:
@@ -99,6 +107,8 @@ def record_outcome(
         "tool_failure_rate": tfr,
         "friction": fric,   # observability only — NOT folded into reward (see docstring)
         "reward": reward,
+        "source": source,
+        "verification": verification,
         "ts": _now_iso(),
     }
     from agent.store_lock import locked_store

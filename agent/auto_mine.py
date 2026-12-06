@@ -69,7 +69,13 @@ def maybe_automine(
                         classify_session, record_outcome, skills_used_in,
                         tool_failure_rate,
                     )
-                    verdict = classify_session(snapshot)
+                    from agent.turn_result import session_verdict
+                    # Checked work decides; the classifier reads only the rest.
+                    checked = session_verdict(session_id)
+                    if checked:
+                        verdict = {"pass": True, "fail": False}.get(checked)
+                    else:
+                        verdict = classify_session(snapshot)
                     if verdict is not None:  # skip UNCLEAR sessions
                         # Cheap topic (first user turn) so failures can be clustered
                         # into knowledge gaps later — no extra model call.
@@ -84,7 +90,9 @@ def maybe_automine(
                         record_outcome(session_id, verdict,
                                        skills=skills_used_in(snapshot), note=topic,
                                        active_persona=active_persona,
-                                       tool_failure_rate=tool_failure_rate(snapshot))
+                                       tool_failure_rate=tool_failure_rate(snapshot),
+                                       source="verified" if checked else "classifier",
+                                       verification=checked)
                         # Live model-strengths signal: attribute this session's
                         # outcome to the model that ran it, so learned routing draws
                         # on real performance, not just web-seeded research.
