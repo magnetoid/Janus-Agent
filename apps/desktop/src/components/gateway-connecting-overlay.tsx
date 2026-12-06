@@ -2,6 +2,7 @@ import { useStore } from '@nanostores/react'
 import { useEffect, useRef, useState } from 'react'
 
 import { BrandMark } from '@/components/brand-mark'
+import { BlinkCursor } from '@/components/ui/blink-cursor'
 import { useI18n } from '@/i18n'
 import { cn } from '@/lib/utils'
 import { $desktopBoot } from '@/store/boot'
@@ -112,7 +113,6 @@ export function GatewayConnectingOverlay() {
         overlayHidden ? 'pointer-events-none opacity-0' : 'opacity-100'
       )}
     >
-      <style>{'@keyframes gco-cursor { 0%, 49% { opacity: 1 } 50%, 100% { opacity: 0 } }'}</style>
       <div
         className={cn(
           'flex flex-col items-center gap-5 transition duration-300 ease-out',
@@ -120,16 +120,15 @@ export function GatewayConnectingOverlay() {
         )}
       >
         <BrandMark className="size-28" />
-        <span className="inline-flex items-center font-display text-[0.9375rem] text-(--ui-text-secondary)">
+        <span
+          className="inline-flex items-center font-display text-[0.9375rem] text-(--ui-text-secondary)"
+          role="status"
+        >
           {/* A steady word, not a decode effect: the boot screen should read calm.
               The saved language comes from the backend's /api/config, so a cold
               boot can read in English until it answers; reconnects use it. */}
           {t.common.connecting}
-          <span
-            aria-hidden="true"
-            className="dither ml-0.5 inline-block size-2 shrink-0 -translate-y-px rounded-[1px] text-primary"
-            style={{ animation: 'gco-cursor 1s step-end infinite' }}
-          />
+          <BlinkCursor className="ml-0.5" />
         </span>
       </div>
     </div>
