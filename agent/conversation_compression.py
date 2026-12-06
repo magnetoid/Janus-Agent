@@ -299,6 +299,16 @@ def _route_precompress_insight_to_lessons(insight: Any, session_id: str = "",
         return False
 
 
+def _carry_goal_to_new_session(session_db: Any, old_session_id: str, new_session_id: str) -> None:
+    """Move the conversation's standing /goal to the continuation session."""
+    try:
+        from janus_cli.goals import GOAL_META_PREFIX
+
+        session_db.rekey_meta((GOAL_META_PREFIX,), old_session_id, new_session_id)
+    except Exception as exc:
+        logger.warning("Could not carry the session goal across compression: %s", exc)
+
+
 def compress_context(
     agent: Any,
     messages: list,
@@ -572,6 +582,12 @@ def compress_context(
                 set_current_session_id(agent.session_id)
             except Exception:
                 os.environ["JANUS_SESSION_ID"] = agent.session_id
+            # The CLI, gateway and TUI look up a standing /goal under
+            # agent.session_id from here on, so it moves now, before a
+            # failed create_session below could strand it. Agents that
+            # borrow another agent's session id (the background-review
+            # fork) are built without a session_db and never get here.
+            _carry_goal_to_new_session(agent._session_db, old_session_id, agent.session_id)
             agent._session_db_created = False
             agent._session_db.create_session(
                 session_id=agent.session_id,

@@ -2,17 +2,24 @@
 
 *Produced 2026-07 by a 15-agent analysis workflow: 8 subsystem auditors reading the codebase (file:line-cited), 6 web researchers on primary sources, 1 synthesis pass. ~1.19M tokens, 473 tool calls.*
 
-## Implementation status — ALL 10 MOVES SHIPPED (2026-07)
+## Implementation status (re-checked 2026-12-06 against `46e58410`)
 
-Every ranked move below was implemented, adversarially reviewed (a multi-agent review workflow per move — ~30 findings fixed pre-merge, including six features that would have shipped silently broken), tested, and merged to `main`:
+The July version of this header said all 10 moves shipped. The headline piece of every move did ship and merge (commits below), but about half of the concrete items in the move descriptions did not. Status from a code read on 2026-12-06:
 
-| Move | Commit(s) | Move | Commit(s) |
-|---|---|---|---|
-| 1. Close loop / push recall | `0b3f357` | 6. Fix learned routing | `fa48a32` + `7257d97` |
-| 2. Measurement spine (pass^k) | `dd21a42` | 7. Hybrid RRF retrieval | `005bfd4` |
-| 3. Safety floor | `7fdc5e1` | 8. Time-horizon KPI | `f30f0d1` |
-| 4. Lesson efficacy | `d6abe18` | 9. Governed self-code-improvement | `1c4a128` |
-| 5. Live sleep consolidation | `0b3f357` | 10. Implicit-feedback sensor (observability) | `498bc55` |
+| Move (commit) | Built | Partial or not built |
+|---|---|---|
+| 1. Close loop / push recall (`0b3f357`) | Lesson recall pushed into every turn, on by default; the `janus learning enable` preset | `memory_recall.recall()` is not injected per turn (tool and CLI only) |
+| 2. Measurement spine (`dd21a42`) | `kind: capability\|regression`; k trials and pass^k | No execution checks (string and tool checks only). No variance; confidence bands instead. Jump-freeze rejected (advisory warning only). The gate defaults to `fail_closed=False` and CI does not run it. No held-out subset: specs live under the agent-writable home |
+| 3. Safety floor (`7fdc5e1`) | Rolling daily and monthly USD caps; `janus autonomy freeze` | Session spend starts at 0 instead of from the ledger. Docker sandbox only when a daemon is usable, no OS-level sandbox. Kanban comments are not scanned. A FROZEN governor pauses learning writes, not execution. `plugin_integrity` is still `warn` |
+| 4. Lesson efficacy (`d6abe18`) | Lesson ids and helpful/harmful counters credited by outcome; locking on learning stores | No learning from successes. The playbook `uses` counter is never incremented. Only a `screened` flag for untrusted context. Harmful lessons are ranked down, not pruned (by design) |
+| 5. Live sleep consolidation (`0b3f357`) | The unattended cycle reads recent sessions | Still weekly, with no cron job. Sleep and auxiliary model spend is not in the cost ledger. No model-strengths refresh |
+| 6. Fix learned routing (`fa48a32`, `7257d97`) | Task taxonomy; EWMA with sample counts and cost; opt-in routing in `delegate_task` | Greedy argmax, no bandit. No routing at cron start and no availability filter. Mixture-of-agents calls OpenRouter directly, unmetered |
+| 7. Hybrid RRF retrieval (`005bfd4`) | RRF fusion of keyword and embedding scores inside the keyword-matched pool | Zero-overlap paraphrases are dropped before fusion, so they still miss. No persistent vector index (embeddings recomputed per query). Embeddings are not a default dependency. No memory evals, no archive tier |
+| 8. Time-horizon KPI (`f30f0d1`) | `est_minutes` and a horizon value per trend point; `janus evals horizon` | No governor freeze on a horizon regression. No external benchmark |
+| 9. Governed self-code-improvement (`1c4a128`) | Evaluation in an isolated profile and a lineage archive (opt-in) | The only generator rewrites failing agent-made skills. Promoted `prompt_fragment` and `lesson_policy` artifacts are read by nothing. No write-deny on eval, ledger or governor files |
+| 10. Implicit-feedback sensor (`498bc55`) | Interrupts and steers recorded, observability only (by design) | Denials, edits and corrections are never recorded. No delegation id in ledger rows. No failure tags, no verifier pass |
+
+The open items that matter most for unattended work (execution checks, held-out evals, a verifier, learning from verified successes, metered sleep) are taken up in [`docs/superpowers/plans/2026-12-06-verified-autonomy.md`](superpowers/plans/2026-12-06-verified-autonomy.md).
 
 Notable review-driven design change: move 10's friction signal was redesigned from a reward penalty to **observability-only** — an interrupt/steer's sign is unvalidated and its attribution confounded, so it is surfaced to humans rather than fed to the reward that drives self-modification. Turn the loop on with `janus learning enable`; self-improvement stays behind `learning.self_improve.enabled` + `janus self-improve`.
 

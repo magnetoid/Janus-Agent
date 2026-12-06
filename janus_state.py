@@ -26,7 +26,7 @@ from pathlib import Path
 
 from agent.memory_manager import sanitize_context
 from janus_constants import get_janus_home
-from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, TypeVar
 
 logger = logging.getLogger(__name__)
 
@@ -3746,6 +3746,32 @@ class SessionDB:
                 (key, value),
             )
         self._execute_write(_do)
+
+    def rekey_meta(self, prefixes: "Iterable[str] | str", old_id: str, new_id: str) -> int:
+        """Move ``<prefix><old_id>`` rows to ``<prefix><new_id>``, per prefix.
+
+        For state that belongs to a conversation rather than to one session
+        row, when compression continues the conversation under a new session
+        id. Keys match exactly (``goal:a`` never touches ``goal:ab``); a row
+        already at the target is replaced. Returns the number of rows moved.
+        """
+        if not old_id or not new_id or old_id == new_id:
+            return 0
+        if isinstance(prefixes, str):
+            prefixes = (prefixes,)
+        moves = [(f"{p}{new_id}", f"{p}{old_id}") for p in prefixes if p]
+
+        def _do(conn):
+            moved = 0
+            for new_key, old_key in moves:
+                cur = conn.execute(
+                    "UPDATE OR REPLACE state_meta SET key = ? WHERE key = ?",
+                    (new_key, old_key),
+                )
+                moved += max(cur.rowcount, 0)
+            return moved
+
+        return self._execute_write(_do)
 
     def apply_telegram_topic_migration(self) -> None:
         """Create Telegram DM topic-mode tables on explicit /topic opt-in.

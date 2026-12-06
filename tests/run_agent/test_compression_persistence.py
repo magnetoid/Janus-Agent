@@ -201,3 +201,98 @@ class TestGatewayHistoryOffsetAfterSplit:
         assert len(new_messages) == 0, (
             "Expected 0 messages with stale offset=200 (demonstrates the bug)"
         )
+
+
+# ---------------------------------------------------------------------------
+# Part 3: per-conversation state follows the session rotation
+# ---------------------------------------------------------------------------
+
+class TestSessionStateFollowsCompression:
+    """Compression ends the session and continues the same conversation in a
+    new one. State that belongs to the conversation (a standing /goal) must
+    be found under the new id; other rows stay where they are."""
+
+    def _make_agent(self, session_db):
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+            from run_agent import AIAgent
+            return AIAgent(
+                api_key="test-key",
+                base_url="https://openrouter.ai/api/v1",
+                model="test/model",
+                quiet_mode=True,
+                session_db=session_db,
+                session_id="original-session",
+                skip_context_files=True,
+                skip_memory=True,
+            )
+
+    @staticmethod
+    def _stub_compressor():
+        from unittest.mock import MagicMock
+
+        compressor = MagicMock()
+        compressor.compress.return_value = [
+            {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+            {"role": "user", "content": "tail question"},
+        ]
+        compressor.compression_count = 1
+        compressor.last_prompt_tokens = 0
+        compressor.last_completion_tokens = 0
+        compressor._last_summary_error = None
+        compressor._last_compress_aborted = False
+        compressor._last_aux_model_failure_model = None
+        return compressor
+
+    def test_rotation_rekeys_goal_meta(self):
+        from janus_cli.goals import _meta_key
+        from janus_state import SessionDB
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            agent = self._make_agent(db)
+            db.create_session(session_id="original-session", source="cli")
+
+            db.set_meta(_meta_key("original-session"), '{"goal": "g", "status": "active"}')
+            db.set_meta(_meta_key("other-session"), "another conversation's goal")
+            db.set_meta("last_auto_prune", "123")
+            agent.context_compressor = self._stub_compressor()
+
+            agent._compress_context(
+                [{"role": "user", "content": f"m{i}"} for i in range(10)],
+                "sys",
+                approx_tokens=10_000,
+            )
+            new_sid = agent.session_id
+            assert new_sid != "original-session"
+
+            # One goal, one row: it moved rather than being copied, so the
+            # ended session no longer reports an active goal.
+            assert db.get_meta(_meta_key(new_sid)) == '{"goal": "g", "status": "active"}'
+            assert db.get_meta(_meta_key("original-session")) is None
+            assert db.get_meta(_meta_key("other-session")) == "another conversation's goal"
+            assert db.get_meta("last_auto_prune") == "123"
+
+    def test_goal_moves_even_if_the_new_session_row_fails(self):
+        """The agent continues under the new id whether or not its DB row
+        could be created, so the goal must not depend on that insert."""
+        import sqlite3
+
+        from janus_cli.goals import _meta_key
+        from janus_state import SessionDB
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            agent = self._make_agent(db)
+            db.create_session(session_id="original-session", source="cli")
+            db.set_meta(_meta_key("original-session"), "goal")
+            agent.context_compressor = self._stub_compressor()
+
+            with patch.object(db, "create_session", side_effect=sqlite3.OperationalError("disk I/O error")):
+                agent._compress_context(
+                    [{"role": "user", "content": f"m{i}"} for i in range(10)],
+                    "sys",
+                    approx_tokens=10_000,
+                )
+
+            assert agent.session_id != "original-session"
+            assert db.get_meta(_meta_key(agent.session_id)) == "goal"

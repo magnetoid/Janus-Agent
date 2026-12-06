@@ -3179,6 +3179,47 @@ class TestStateMeta:
         db.set_meta("key", "v2")
         assert db.get_meta("key") == "v2"
 
+    def test_rekey_meta_moves_exact_keys_under_the_given_prefixes(self, db):
+        db.set_meta("goal:a", "goal-a")
+        db.set_meta("handoff:a", "handoff-a")
+        db.set_meta("goal:ab", "goal-ab")  # another session whose id starts with "a"
+        db.set_meta("todo:a", "todo-a")  # a prefix nobody asked to move
+        db.set_meta("goal:b", "goal-b")
+
+        moved = db.rekey_meta(("goal:", "handoff:"), "a", "c")
+
+        assert moved == 2
+        assert db.get_meta("goal:c") == "goal-a"
+        assert db.get_meta("handoff:c") == "handoff-a"
+        assert db.get_meta("goal:a") is None
+        assert db.get_meta("handoff:a") is None
+        assert db.get_meta("goal:ab") == "goal-ab"
+        assert db.get_meta("todo:a") == "todo-a"
+        assert db.get_meta("goal:b") == "goal-b"
+
+    def test_rekey_meta_moved_row_replaces_an_existing_target(self, db):
+        db.set_meta("goal:a", "current")
+        db.set_meta("goal:c", "stale")
+
+        assert db.rekey_meta(("goal:",), "a", "c") == 1
+        assert db.get_meta("goal:c") == "current"
+        assert db.get_meta("goal:a") is None
+
+    def test_rekey_meta_takes_a_single_prefix_string(self, db):
+        db.set_meta("goal:a", "g")
+
+        assert db.rekey_meta("goal:", "a", "c") == 1
+        assert db.get_meta("goal:c") == "g"
+
+    def test_rekey_meta_needs_two_distinct_ids(self, db):
+        db.set_meta("goal:a", "g")
+
+        assert db.rekey_meta(("goal:",), "a", "a") == 0
+        assert db.rekey_meta(("goal:",), "", "c") == 0
+        assert db.rekey_meta(("goal:",), "a", "") == 0
+        assert db.rekey_meta(("goal:",), "missing", "c") == 0
+        assert db.get_meta("goal:a") == "g"
+
 
 class TestVacuum:
     def test_vacuum_runs_without_error(self, db):
