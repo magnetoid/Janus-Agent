@@ -1595,14 +1595,14 @@ Eval specs are YAML files (a prompt plus deterministic checks against the respon
 
 | Subcommand | Description |
 |------------|-------------|
-| `run` | Run eval specs and report pass/fail. `--bundled` runs the suite that ships with Janus. |
+| `run` | Run eval specs and report pass/fail. `--bundled` runs the suite that ships with Janus; `--model` and `--provider` pick the model. |
 | `list` | List discovered specs. `--bundled` lists the suite that ships with Janus. |
 | `init` | Scaffold an example spec. |
 | `results` | Show the most recent saved results. |
 | `trend` | Run the suite and record a learning-curve point. |
 | `gate` | Exit non-zero if the suite regressed (for CI or cron). |
 | `horizon` | METR-style time-horizon KPI over the trend points. |
-| `ab` | A/B a feature flag: suite pass-rate with it on vs. off. |
+| `ab` | A/B the suite. `ab <flag>` compares a feature flag on vs. off. `ab --set key=value` (repeatable) compares your config with the overrides, each run in a fresh home; `--trials`, `--filter`, `--path` and `--bundled` pick the runs. |
 
 ### `janus self-improve`
 

@@ -712,13 +712,54 @@ def evaluate_checks(
 # Runner
 # ---------------------------------------------------------------------------
 
+def _configured_model() -> tuple:
+    """``(model, provider)`` from this home's config; ``("", None)`` when unset."""
+    try:
+        from janus_cli.config import load_config
+
+        cfg = load_config().get("model")
+    except Exception:
+        return "", None
+    if isinstance(cfg, str):
+        return cfg.strip(), None
+    if isinstance(cfg, dict):
+        provider = cfg.get("provider")
+        return str(cfg.get("default") or "").strip(), (str(provider) if provider else None)
+    return "", None
+
+
 def _make_eval_agent(spec: EvalSpec) -> Any:
-    """A fresh AIAgent configured for ``spec``."""
+    """A fresh AIAgent configured for ``spec``.
+
+    A spec without a ``model`` runs on the home's configured model, with the
+    provider's whole runtime (key, endpoint such as ``model.base_url``, API
+    mode) resolved as a cron job resolves it; AIAgent doesn't read
+    ``model.default`` itself. A spec that names a ``provider`` gets that
+    provider's runtime, with its own ``model`` or the configured one.
+    """
     from run_agent import AIAgent
 
+    model, provider = spec.model or "", spec.provider
+    from_config = not model
+    if from_config:
+        model, configured_provider = _configured_model()
+        if provider is None:
+            provider = configured_provider
+    runtime: Dict[str, Any] = {}
+    if model and (provider or from_config):
+        from janus_cli.runtime_provider import resolve_runtime_provider
+
+        resolved = resolve_runtime_provider(requested=provider)
+        provider = resolved.get("provider") or provider
+        runtime = {
+            key: resolved[key]
+            for key in ("api_key", "base_url", "api_mode")
+            if resolved.get(key)
+        }
     return AIAgent(
-        model=spec.model or "",
-        provider=spec.provider,
+        **runtime,
+        model=model,
+        provider=provider,
         max_iterations=spec.max_iterations,
         enabled_toolsets=spec.toolsets,
         quiet_mode=True,
@@ -862,6 +903,8 @@ def run_evals(
     isolated: bool = False,
     home: Optional[Path] = None,
     timeout_s: Optional[float] = None,
+    overrides: Optional[Dict[str, Any]] = None,
+    base_home: Optional[Path] = None,
 ) -> Dict[str, Any]:
     """Run every spec, returning a summary dict.
 
@@ -885,9 +928,16 @@ def run_evals(
     then every spec shares it, for suites that measure what carries over.
     ``timeout_s`` bounds each spec's run; a run that times out is an error.
     An isolated run takes no ``agent_runner``.
+
+    ``overrides`` (dotted config keys to values, as ``prepare_home`` takes
+    them) are set in each spec's fresh home. They need an isolated run, and
+    no shared ``home``. ``base_home`` is the home those fresh homes are made
+    from (default: this one); command checks are still judged against this one.
     """
     if isolated and agent_runner is not None:
         raise ValueError("an isolated run uses the eval worker; it takes no agent_runner")
+    if overrides and (not isolated or home is not None):
+        raise ValueError("overrides need an isolated run with a fresh home per spec")
     say = on_progress or (lambda _msg: None)
 
     # Made for one spec and removed after the next one starts (by then the
@@ -907,7 +957,9 @@ def run_evals(
         else:
             # A fresh home per spec: what one task leaves in its home
             # (memories, sessions, a changed config) must not reach the next.
-            spec_home = eval_worker.prepare_home(get_janus_home())
+            spec_home = eval_worker.prepare_home(
+                base_home if base_home is not None else get_janus_home(), overrides=overrides
+            )
             scratch.append(spec_home)
         workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
         scratch.append(workspace)
@@ -967,6 +1019,11 @@ def _run_suite(
         duration = round(time.monotonic() - t0, 2)
         if not isinstance(run, dict):
             run = {}
+        if not error and run.get("failed"):
+            # The agent aborted (a rejected key, a provider outage): the
+            # harness failed, not the model, so say so rather than score a
+            # plain fail.
+            error = str(run.get("error") or "the agent run was aborted")
         passed = bool(check_results) and all(c["passed"] for c in check_results)
         # Shaped reward (Phase 2.3): a pass reached through a thrashing tool
         # trajectory is a weaker positive than a clean one. Same secondary-penalty
