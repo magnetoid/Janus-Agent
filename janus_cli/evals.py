@@ -71,6 +71,31 @@ def _cmd_init(args) -> int:
     return 0
 
 
+def _false_done_and_cost_lines(summary) -> list[str]:
+    """How often "done" was false, and what a pass cost."""
+    rows = summary.get("results") or []
+    claimed = [r for r in rows if r.get("claimed_done")]
+    if claimed:
+        wrong = sum(1 for r in claimed if not r.get("passed"))
+        done_line = (
+            f"false-done: {wrong} of {len(claimed)} runs that said they were done "
+            f"failed their checks ({wrong / len(claimed):.0%})"
+        )
+    else:
+        done_line = "false-done: no run said it was done"
+    cost = summary.get("cost_usd")
+    if cost is None:
+        return [done_line, "cost: unknown (no run was fully priced)"]
+    per_pass = summary.get("cost_per_pass")
+    cost_line = f"cost: ${cost:.4f} total, " + (
+        f"${per_pass:.4f} per pass" if per_pass is not None else "no passes"
+    )
+    unknown = summary.get("cost_unknown_runs") or 0
+    if unknown:
+        cost_line += f" (cost unknown for {unknown} run{'s' if unknown != 1 else ''})"
+    return [done_line, cost_line]
+
+
 def _cmd_run(args) -> int:
     from agent.evals import load_eval_specs, run_evals
 
@@ -99,6 +124,8 @@ def _cmd_run(args) -> int:
     summary = run_evals(specs, on_progress=print)
 
     print(f"\n{summary['passed']}/{summary['total']} passed")
+    for line in _false_done_and_cost_lines(summary):
+        print(line)
     for r in summary["results"]:
         if r["passed"]:
             continue

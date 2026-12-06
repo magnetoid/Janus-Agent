@@ -84,6 +84,15 @@ class TestRunConversationCodexPath:
         assert result["codex_thread_id"] == "thread-stub-1"
         assert result["codex_turn_id"] == "turn-stub-1"
 
+    def test_a_turn_has_no_dollar_price(self, fake_session):
+        """Codex runs the turn on its own account and reports no cost, so the
+        turn counts as unpriced and a delegating parent's total shows as
+        partial rather than complete."""
+        agent = _make_codex_agent()
+        with patch.object(agent, "_spawn_background_review", return_value=None):
+            agent.run_conversation("hello")
+        assert agent.session_cost_unpriced_calls == 1
+
     def test_projected_messages_are_spliced(self, fake_session):
         agent = _make_codex_agent()
         with patch.object(agent, "_spawn_background_review", return_value=None):

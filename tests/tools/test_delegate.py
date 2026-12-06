@@ -820,6 +820,32 @@ class TestSubagentCostRollup(unittest.TestCase):
         self.assertNotIn("_child_cost_usd", result["results"][0])
         self.assertNotIn("_child_role", result["results"][0])
 
+    def test_unpriced_child_calls_reach_the_parent(self):
+        """A child call with no price keeps the parent's total marked partial."""
+        parent = self._make_parent_with_cost_counters(starting_cost=0.10)
+        parent.session_cost_unpriced_calls = 1
+
+        with patch("run_agent.AIAgent") as MockAgent:
+            mock_child = MagicMock()
+            mock_child.model = "some/unpriced-model"
+            mock_child.session_prompt_tokens = 1000
+            mock_child.session_completion_tokens = 200
+            mock_child.session_estimated_cost_usd = 0.42
+            mock_child.session_cost_unpriced_calls = 2
+            mock_child.run_conversation.return_value = {
+                "final_response": "done",
+                "completed": True,
+                "interrupted": False,
+                "api_calls": 3,
+                "messages": [],
+            }
+            MockAgent.return_value = mock_child
+
+            result = json.loads(delegate_task(goal="do stuff", parent_agent=parent))
+
+        self.assertEqual(parent.session_cost_unpriced_calls, 3)
+        self.assertNotIn("_child_unpriced_calls", result["results"][0])
+
     def test_batch_children_costs_sum_into_parent(self):
         parent = self._make_parent_with_cost_counters(starting_cost=0.00)
 

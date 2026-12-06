@@ -1845,6 +1845,13 @@ def _run_child(
                 )
                 else 0.0
             ),
+            # Model calls the child could not price, so the parent's total
+            # stays marked as partial.  Stripped like _child_cost_usd.
+            "_child_unpriced_calls": (
+                getattr(child, "session_cost_unpriced_calls", 0)
+                if isinstance(getattr(child, "session_cost_unpriced_calls", 0), int)
+                else 0
+            ),
         }
         if status == "failed":
             entry["error"] = result.get("error", "Subagent did not produce a response.")
@@ -2628,6 +2635,7 @@ def delegate_task(
     # closed; we fold them into the parent in one pass alongside the
     # subagent_stop hook loop so we don't walk `results` twice.
     _children_cost_total = 0.0
+    _children_unpriced_calls = 0
     for entry in results:
         child_role = entry.pop("_child_role", None)
         child_cost = entry.pop("_child_cost_usd", 0.0)
@@ -2636,6 +2644,9 @@ def delegate_task(
                 _children_cost_total += float(child_cost)
         except (TypeError, ValueError):
             pass
+        child_unpriced = entry.pop("_child_unpriced_calls", 0)
+        if isinstance(child_unpriced, int) and child_unpriced > 0:
+            _children_unpriced_calls += child_unpriced
         if _invoke_hook is None:
             continue
         try:
@@ -2679,6 +2690,14 @@ def delegate_task(
                 parent_agent.session_cost_status = "estimated"
         except Exception:
             logger.debug("Subagent cost rollup failed", exc_info=True)
+    if _children_unpriced_calls:
+        current_unpriced = getattr(parent_agent, "session_cost_unpriced_calls", 0)
+        try:
+            parent_agent.session_cost_unpriced_calls = (
+                current_unpriced if isinstance(current_unpriced, int) else 0
+            ) + _children_unpriced_calls
+        except Exception:
+            logger.debug("Subagent unpriced-call rollup failed", exc_info=True)
 
     total_duration = round(time.monotonic() - overall_start, 2)
 
