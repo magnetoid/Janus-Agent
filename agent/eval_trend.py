@@ -253,6 +253,130 @@ def compare_feature(
         return {"flag": flag, "error": str(exc)}
 
 
+def _known_key(dotted: str) -> bool:
+    """True when ``dotted`` names a setting in ``DEFAULT_CONFIG`` (or below one
+    that is a free-form mapping there, such as ``providers``)."""
+    try:
+        from janus_cli.config import DEFAULT_CONFIG
+    except Exception:
+        return True
+    node: Any = DEFAULT_CONFIG
+    for part in dotted.split("."):
+        if not isinstance(node, dict):
+            return False
+        if part not in node:
+            # A mapping with nothing in it by default takes any key.
+            return not node
+        node = node[part]
+    return True
+
+
+def _arm_stats(rows: List[Dict[str, Any]], per_eval: Dict[str, float],
+               minutes: Dict[str, float]) -> Dict[str, Any]:
+    """One arm's numbers over every run of every trial."""
+    passed = sum(1 for frac in per_eval.values() if frac >= 1.0)
+    total = len(per_eval)
+    claimed = [r for r in rows if r.get("claimed_done")]
+    costs = [r["cost_usd"] for r in rows if r.get("cost_usd") is not None]
+    cost = round(sum(costs), 6) if costs else None
+    passing_runs = sum(1 for r in rows if r.get("passed"))
+    return {
+        # pass^k: a spec counts only when it passed every trial.
+        "pass_rate": round(passed / total, 4) if total else None,
+        "passed": passed,
+        "total": total,
+        "runs": len(rows),
+        "false_done_rate": (
+            round(sum(1 for r in claimed if not r.get("passed")) / len(claimed), 4)
+            if claimed else None
+        ),
+        "cost_usd": cost,
+        "cost_per_pass": round(cost / passing_runs, 6) if cost is not None and passing_runs else None,
+        "cost_unknown_runs": len(rows) - len(costs),
+        "horizon_minutes": time_horizon(per_eval, minutes),
+    }
+
+
+def compare_config(
+    overrides: Dict[str, Any],
+    specs: Optional[list] = None,
+    *,
+    trials: int = 1,
+    path: Optional[Path] = None,
+    on_progress: Optional[Callable[[str], None]] = None,
+) -> Dict[str, Any]:
+    """The suite under this home's config ("base") vs. with ``overrides`` ("variant").
+
+    ``overrides`` maps dotted config keys to values (``{"agent.max_turns": 7}``).
+    Every spec runs isolated, in a fresh throwaway home per run made from this
+    home's config, with the overrides on the variant's; the real home is never
+    changed. Each trial runs the base suite, then the variant's. Raises
+    ValueError for no overrides; for ``terminal.*`` keys, since the worker takes
+    its terminal backend from the environment it inherits, not the home's
+    config; and for a key whose ``JANUS_FLAG_*`` variable is set, since that
+    beats the config in both arms. Either way the A/B would compare nothing. Keys that are not in
+    ``DEFAULT_CONFIG`` still run, and are listed in ``unknown_keys``.
+    """
+    if not overrides:
+        raise ValueError("compare_config needs at least one override")
+    terminal = sorted(k for k in overrides if k == "terminal" or k.startswith("terminal."))
+    if terminal:
+        raise ValueError(
+            "terminal settings can't be compared yet: the eval worker takes its terminal "
+            "backend from the environment, not the home's config (" + ", ".join(terminal) + ")"
+        )
+    # A JANUS_FLAG_* variable beats config.yaml and reaches both arms.
+    masked = sorted(
+        _flag_env_var(k) for k in overrides
+        if "." in k and os.environ.get(_flag_env_var(k)) is not None
+    )
+    if masked:
+        raise ValueError(
+            "unset " + ", ".join(masked) + " first: it overrides the config in both arms"
+        )
+    from agent.evals import gate_specs, load_eval_specs, run_evals
+    if specs is None:
+        specs = load_eval_specs(path) if path is not None else gate_specs()
+    if not specs:
+        raise ValueError("no eval specs to compare")
+    k = max(1, int(trials))
+    arms: Dict[str, Optional[Dict[str, Any]]] = {"base": None, "variant": dict(overrides)}
+    rows: Dict[str, List[Dict[str, Any]]] = {name: [] for name in arms}
+    passes: Dict[str, Dict[str, int]] = {name: {s.name: 0 for s in specs} for name in arms}
+    for trial in range(k):
+        for arm, arm_overrides in arms.items():
+            if on_progress:
+                on_progress(f"trial {trial + 1}/{k}: {arm}")
+            summary = run_evals(
+                specs, on_progress=on_progress, save_results=False,
+                isolated=True, overrides=arm_overrides,
+            )
+            for r in summary["results"]:
+                rows[arm].append(r)
+                if r["passed"]:
+                    passes[arm][r["name"]] = passes[arm].get(r["name"], 0) + 1
+    minutes = {s.name: float(getattr(s, "est_minutes", 0) or 0) for s in specs}
+    per_arm = {arm: {name: round(n / k, 4) for name, n in passes[arm].items()} for arm in arms}
+    base = _arm_stats(rows["base"], per_arm["base"], minutes)
+    variant = _arm_stats(rows["variant"], per_arm["variant"], minutes)
+    return {
+        "overrides": dict(overrides),
+        "unknown_keys": sorted(key for key in overrides if not _known_key(key)),
+        "trials": k,
+        "base": base,
+        "variant": variant,
+        "delta": (
+            round(variant["pass_rate"] - base["pass_rate"], 4)
+            if base["pass_rate"] is not None and variant["pass_rate"] is not None else None
+        ),
+        "per_eval": {
+            s.name: {"base": per_arm["base"][s.name], "variant": per_arm["variant"][s.name]}
+            for s in specs
+        },
+        "suite_hash": _suite_hash(specs),
+    }
+
+
 def _state_path() -> Path:
     from agent.evals import evals_dir
     return evals_dir() / "trend_state.json"

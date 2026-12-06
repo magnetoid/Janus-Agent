@@ -862,6 +862,7 @@ def run_evals(
     isolated: bool = False,
     home: Optional[Path] = None,
     timeout_s: Optional[float] = None,
+    overrides: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Run every spec, returning a summary dict.
 
@@ -885,9 +886,15 @@ def run_evals(
     then every spec shares it, for suites that measure what carries over.
     ``timeout_s`` bounds each spec's run; a run that times out is an error.
     An isolated run takes no ``agent_runner``.
+
+    ``overrides`` (dotted config keys to values, as ``prepare_home`` takes
+    them) are set in each spec's fresh home. They need an isolated run, and
+    no shared ``home``.
     """
     if isolated and agent_runner is not None:
         raise ValueError("an isolated run uses the eval worker; it takes no agent_runner")
+    if overrides and (not isolated or home is not None):
+        raise ValueError("overrides need an isolated run with a fresh home per spec")
     say = on_progress or (lambda _msg: None)
 
     # Made for one spec and removed after the next one starts (by then the
@@ -907,7 +914,7 @@ def run_evals(
         else:
             # A fresh home per spec: what one task leaves in its home
             # (memories, sessions, a changed config) must not reach the next.
-            spec_home = eval_worker.prepare_home(get_janus_home())
+            spec_home = eval_worker.prepare_home(get_janus_home(), overrides=overrides)
             scratch.append(spec_home)
         workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
         scratch.append(workspace)

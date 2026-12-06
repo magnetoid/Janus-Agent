@@ -110,6 +110,23 @@ Each task makes real model calls, up to its `max_iterations`; the long ones cost
 
 `evals.gate_source` in `config.yaml` picks the suite the trend and the self-improvement gate measure: `home` (default, `~/.janus/evals/`) or `bundled` (the suite that ships with Janus, which the agent can't edit).
 
+## Comparing settings
+
+`janus evals ab --set` runs the suite twice: once with your config ("base") and once with the overrides you give ("variant"). Every run is isolated, in a fresh home made from your config, so the overrides never touch your real one.
+
+```bash
+janus evals ab --set agent.max_turns=40 --bundled --filter toolchain
+janus evals ab --set learning.reflexion=true --trials 3
+```
+
+Values are YAML (`7`, `true`, `enforce`). Before it starts, `ab` prints how many agent runs it will make, two per spec per trial. Each is a real agent run.
+
+For each arm it reports the pass rate (with `--trials`, a spec passes only if it passed every trial), the false-done rate, the cost, the cost per pass and the time horizon, then the specs whose result changed. A key that isn't a known setting is run anyway, with a warning.
+
+Two kinds of override are refused because they wouldn't change anything: `terminal.*` settings (the run takes its terminal from the environment, not the config), and a key whose `JANUS_FLAG_*` variable is set (it wins over the config in both arms).
+
+`janus evals ab <flag>` still compares a feature flag on vs. off in this process.
+
 ## The workflow that matters
 
 1. `janus evals init`, curate a handful of specs that encode what *your* agent must reliably do.

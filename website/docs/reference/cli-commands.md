@@ -1602,7 +1602,7 @@ Eval specs are YAML files (a prompt plus deterministic checks against the respon
 | `trend` | Run the suite and record a learning-curve point. |
 | `gate` | Exit non-zero if the suite regressed (for CI or cron). |
 | `horizon` | METR-style time-horizon KPI over the trend points. |
-| `ab` | A/B a feature flag: suite pass-rate with it on vs. off. |
+| `ab` | A/B the suite. `ab <flag>` compares a feature flag on vs. off. `ab --set key=value` (repeatable) compares your config with the overrides, each run in a fresh home; `--trials`, `--filter`, `--path` and `--bundled` pick the runs. |
 
 ### `janus self-improve`
 
