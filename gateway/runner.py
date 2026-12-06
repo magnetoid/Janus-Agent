@@ -10472,7 +10472,11 @@ class GatewayRunner:
         if not mgr.is_active():
             return
 
-        decision = mgr.evaluate_after_turn(final_response or "", user_initiated=True)
+        from agent.turn_result import take_verification
+
+        decision = mgr.evaluate_after_turn(
+            final_response or "", user_initiated=True, verification=take_verification(sid),
+        )
         msg = decision.get("message") or ""
 
         # Defer the status line until after the adapter has delivered the
