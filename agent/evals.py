@@ -731,18 +731,33 @@ def _configured_model() -> tuple:
 def _make_eval_agent(spec: EvalSpec) -> Any:
     """A fresh AIAgent configured for ``spec``.
 
-    A spec without a ``model`` runs on the home's configured model (and its
-    provider, unless the spec names one), as a cron job does; AIAgent
-    doesn't read ``model.default`` itself.
+    A spec without a ``model`` runs on the home's configured model, with the
+    provider's whole runtime (key, endpoint such as ``model.base_url``, API
+    mode) resolved as a cron job resolves it; AIAgent doesn't read
+    ``model.default`` itself. A spec that names a ``provider`` gets that
+    provider's runtime, with its own ``model`` or the configured one.
     """
     from run_agent import AIAgent
 
     model, provider = spec.model or "", spec.provider
-    if not model:
+    from_config = not model
+    if from_config:
         model, configured_provider = _configured_model()
         if provider is None:
             provider = configured_provider
+    runtime: Dict[str, Any] = {}
+    if model and (provider or from_config):
+        from janus_cli.runtime_provider import resolve_runtime_provider
+
+        resolved = resolve_runtime_provider(requested=provider)
+        provider = resolved.get("provider") or provider
+        runtime = {
+            key: resolved[key]
+            for key in ("api_key", "base_url", "api_mode")
+            if resolved.get(key)
+        }
     return AIAgent(
+        **runtime,
         model=model,
         provider=provider,
         max_iterations=spec.max_iterations,
@@ -1004,6 +1019,11 @@ def _run_suite(
         duration = round(time.monotonic() - t0, 2)
         if not isinstance(run, dict):
             run = {}
+        if not error and run.get("failed"):
+            # The agent aborted (a rejected key, a provider outage): the
+            # harness failed, not the model, so say so rather than score a
+            # plain fail.
+            error = str(run.get("error") or "the agent run was aborted")
         passed = bool(check_results) and all(c["passed"] for c in check_results)
         # Shaped reward (Phase 2.3): a pass reached through a thrashing tool
         # trajectory is a weaker positive than a clean one. Same secondary-penalty

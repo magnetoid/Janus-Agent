@@ -132,9 +132,12 @@ def _cmd_run(args) -> int:
             return 1
 
     model = getattr(args, "model", None)
-    if model:
-        for spec in specs:
+    provider = getattr(args, "provider", None)
+    for spec in specs:
+        if model:
             spec.model = model
+        if provider:
+            spec.provider = provider
 
     print(f"running {len(specs)} eval(s)...")
     summary = run_evals(specs, on_progress=print)
@@ -354,6 +357,10 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_run.add_argument(
         "--model", default=None,
         help="Override the model for every eval in this run",
+    )
+    p_run.add_argument(
+        "--provider", default=None,
+        help="The provider for --model (e.g. openrouter); default: the configured one",
     )
     p_run.set_defaults(func=_cmd_run)
 

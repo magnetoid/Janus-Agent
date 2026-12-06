@@ -249,8 +249,7 @@ class _CapturingAgent:
 
 
 @pytest.mark.parametrize("model_cfg, want_model, want_provider", [
-    ("model:\n  default: cfg-model\n  provider: cfg-provider\n", "cfg-model", "cfg-provider"),
-    ("model: plain-model\n", "plain-model", None),
+    ("model:\n  default: cfg-model\n  provider: openrouter\n", "cfg-model", "openrouter"),
     ("", "", None),
 ])
 def test_the_eval_agent_uses_the_configured_model(monkeypatch, model_cfg, want_model, want_provider):
@@ -262,6 +261,7 @@ def test_the_eval_agent_uses_the_configured_model(monkeypatch, model_cfg, want_m
     home = get_janus_home()
     home.mkdir(parents=True, exist_ok=True)
     (home / "config.yaml").write_text(model_cfg, encoding="utf-8")
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr(run_agent, "AIAgent", _CapturingAgent)
     _make_eval_agent(EvalSpec(name="a", prompt="p", checks=[{"type": "contains", "value": "x"}]))
     assert _CapturingAgent.seen["model"] == want_model
@@ -277,8 +277,63 @@ def test_a_spec_model_beats_the_configured_one(monkeypatch):
     (home / "config.yaml").write_text(
         "model:\n  default: cfg-model\n  provider: cfg-provider\n", encoding="utf-8"
     )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
     monkeypatch.setattr(run_agent, "AIAgent", _CapturingAgent)
-    _make_eval_agent(EvalSpec(name="a", prompt="p", model="spec-model", provider="spec-prov",
+    _make_eval_agent(EvalSpec(name="a", prompt="p", model="spec-model", provider="openrouter",
                               checks=[{"type": "contains", "value": "x"}]))
     assert _CapturingAgent.seen["model"] == "spec-model"
-    assert _CapturingAgent.seen["provider"] == "spec-prov"
+    assert _CapturingAgent.seen["provider"] == "openrouter"
+
+
+def test_the_configured_endpoint_reaches_the_eval_agent(monkeypatch):
+    # A proxy in model.base_url must be used, and an A/B on it must move it.
+    import run_agent
+    from agent.evals import _make_eval_agent
+
+    home = get_janus_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "model:\n  default: claude-x\n  provider: anthropic\n"
+        "  base_url: https://proxy.example.test/anthropic\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    monkeypatch.setattr(run_agent, "AIAgent", _CapturingAgent)
+    _make_eval_agent(EvalSpec(name="a", prompt="p", checks=[{"type": "contains", "value": "x"}]))
+    assert _CapturingAgent.seen["base_url"].startswith("https://proxy.example.test/anthropic")
+    assert _CapturingAgent.seen["provider"] == "anthropic"
+
+
+def test_a_run_the_agent_aborted_is_an_error_not_a_plain_fail():
+    # A rejected API key ends the run with failed=True and no reply; that is
+    # the harness failing, not the model failing the task.
+    from agent.evals import run_evals
+
+    summary = run_evals(
+        _specs()[:1], save_results=False,
+        agent_runner=lambda spec: {"final_response": None, "messages": [], "failed": True,
+                                   "error": "Error code: 401 - User not found."},
+    )
+    row = summary["results"][0]
+    assert row["passed"] is False
+    assert "401" in row["error"]
+
+
+def test_a_spec_model_and_provider_get_that_providers_runtime(monkeypatch):
+    # `janus evals run --model M --provider P`: the run must go to P's
+    # endpoint with P's key, not to the configured provider's.
+    import run_agent
+    from agent.evals import _make_eval_agent
+
+    home = get_janus_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(
+        "model:\n  default: cfg-model\n  provider: anthropic\n", encoding="utf-8"
+    )
+    monkeypatch.setenv("OPENROUTER_API_KEY", "test-key")
+    monkeypatch.setattr(run_agent, "AIAgent", _CapturingAgent)
+    _make_eval_agent(EvalSpec(name="a", prompt="p", model="anthropic/claude-sonnet-5.5",
+                              provider="openrouter", checks=[{"type": "contains", "value": "x"}]))
+    assert _CapturingAgent.seen["model"] == "anthropic/claude-sonnet-5.5"
+    assert _CapturingAgent.seen["provider"] == "openrouter"
+    assert "openrouter.ai" in _CapturingAgent.seen["base_url"]

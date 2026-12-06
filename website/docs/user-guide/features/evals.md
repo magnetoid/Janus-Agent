@@ -56,7 +56,10 @@ janus evals run                       # everything in ~/.janus/evals/
 janus evals run path/to/specs/        # a different file or directory
 janus evals run --filter dialectic    # name substring filter
 janus evals run --model gpt-5.5       # same suite, different model — instant A/B
+janus evals run --bundled --model anthropic/claude-sonnet-5.5 --provider openrouter
 ```
+
+A spec without a `model` runs on your configured model and provider, including `model.base_url`. With `--model` for a model your configured provider doesn't serve, add `--provider`.
 
 Each eval runs in a fresh `AIAgent` with trajectories off and (by default) memory and context files skipped, so results are reproducible. Results are appended as JSONL to `~/.janus/evals/results/<timestamp>.jsonl`; the exit code is non-zero when anything failed, so the suite drops straight into CI or a cron job.
 

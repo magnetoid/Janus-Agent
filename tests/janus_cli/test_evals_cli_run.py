@@ -90,3 +90,19 @@ def test_bundled_and_a_path_are_exclusive():
     ev.register_cli(parser)
     with pytest.raises(SystemExit):
         parser.parse_args(["run", "--bundled", "some/path"])
+
+
+def test_run_model_and_provider_reach_every_spec(monkeypatch, capsys):
+    specs = [EvalSpec(name=n, prompt="p", checks=[{"type": "contains", "value": "ok"}])
+             for n in ("a", "b")]
+    monkeypatch.setattr(agent_evals, "load_eval_specs", lambda path=None: specs)
+    seen = []
+    monkeypatch.setattr(
+        agent_evals, "_default_agent_runner",
+        lambda spec: seen.append((spec.model, spec.provider)) or {"final_response": "ok", "messages": []},
+    )
+    parent = argparse.ArgumentParser()
+    ev.register_cli(parent)
+    ns = parent.parse_args(["run", "--model", "anthropic/claude-sonnet-5.5", "--provider", "openrouter"])
+    assert ns.func(ns) == 0
+    assert seen == [("anthropic/claude-sonnet-5.5", "openrouter")] * 2
