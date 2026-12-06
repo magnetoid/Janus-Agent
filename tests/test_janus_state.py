@@ -3205,6 +3205,12 @@ class TestStateMeta:
         assert db.get_meta("goal:c") == "current"
         assert db.get_meta("goal:a") is None
 
+    def test_rekey_meta_takes_a_single_prefix_string(self, db):
+        db.set_meta("goal:a", "g")
+
+        assert db.rekey_meta("goal:", "a", "c") == 1
+        assert db.get_meta("goal:c") == "g"
+
     def test_rekey_meta_needs_two_distinct_ids(self, db):
         db.set_meta("goal:a", "g")
 

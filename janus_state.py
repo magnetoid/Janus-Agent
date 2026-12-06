@@ -3747,7 +3747,7 @@ class SessionDB:
             )
         self._execute_write(_do)
 
-    def rekey_meta(self, prefixes: Iterable[str], old_id: str, new_id: str) -> int:
+    def rekey_meta(self, prefixes: "Iterable[str] | str", old_id: str, new_id: str) -> int:
         """Move ``<prefix><old_id>`` rows to ``<prefix><new_id>``, per prefix.
 
         For state that belongs to a conversation rather than to one session
@@ -3757,6 +3757,8 @@ class SessionDB:
         """
         if not old_id or not new_id or old_id == new_id:
             return 0
+        if isinstance(prefixes, str):
+            prefixes = (prefixes,)
         moves = [(f"{p}{new_id}", f"{p}{old_id}") for p in prefixes if p]
 
         def _do(conn):

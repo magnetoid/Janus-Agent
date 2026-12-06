@@ -584,7 +584,9 @@ def compress_context(
                 os.environ["JANUS_SESSION_ID"] = agent.session_id
             # The CLI, gateway and TUI look up a standing /goal under
             # agent.session_id from here on, so it moves now, before a
-            # failed create_session below could strand it.
+            # failed create_session below could strand it. Agents that
+            # borrow another agent's session id (the background-review
+            # fork) are built without a session_db and never get here.
             _carry_goal_to_new_session(agent._session_db, old_session_id, agent.session_id)
             agent._session_db_created = False
             agent._session_db.create_session(

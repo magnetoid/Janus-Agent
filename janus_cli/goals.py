@@ -242,6 +242,22 @@ def _get_session_db() -> Optional[Any]:
     return db
 
 
+def _live_session_id(db: Any, session_id: str) -> str:
+    """The id the conversation's goal lives under now.
+
+    Compression moves the goal to the continuation session. A caller still
+    holding an earlier id of the same conversation (the gateway and TUI until
+    the turn that compressed ends, a /resume of a pre-compression id) is sent
+    forward to the newest continuation. Branches and delegates are not
+    followed.
+    """
+    try:
+        return db.get_compression_tip(session_id) or session_id
+    except Exception as exc:
+        logger.debug("GoalManager: get_compression_tip failed: %s", exc)
+        return session_id
+
+
 def load_goal(session_id: str) -> Optional[GoalState]:
     """Load the goal for a session, or None if none exists."""
     if not session_id:
@@ -250,7 +266,7 @@ def load_goal(session_id: str) -> Optional[GoalState]:
     if db is None:
         return None
     try:
-        raw = db.get_meta(_meta_key(session_id))
+        raw = db.get_meta(_meta_key(_live_session_id(db, session_id)))
     except Exception as exc:
         logger.debug("GoalManager: get_meta failed: %s", exc)
         return None
@@ -271,7 +287,7 @@ def save_goal(session_id: str, state: GoalState) -> None:
     if db is None:
         return
     try:
-        db.set_meta(_meta_key(session_id), state.to_json())
+        db.set_meta(_meta_key(_live_session_id(db, session_id)), state.to_json())
     except Exception as exc:
         logger.debug("GoalManager: set_meta failed: %s", exc)
 

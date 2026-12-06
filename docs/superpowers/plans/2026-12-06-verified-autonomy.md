@@ -27,7 +27,7 @@ Janus already has a sleep cycle (`agent/sleep.py`: on by default, at most weekly
 
 - **Nothing checks the work.** The first text-only reply ends the turn (`agent/conversation_loop.py`, text branch near line 4183). The only related code appends a note about failed file edits.
 - **Long runs are the opt-in `/goal` loop**, and its judge reads only the last 4,000 characters of the reply, passes "blocked" as "done", and fails open (`janus_cli/goals.py:95-109`, `371`).
-- **`/goal` appears to stop at the first context compression.** Goal state is keyed by session id (`goals.py:202`), and compression rotates the id without moving the state (`agent/conversation_compression.py:560-595`). Found by reading, not reproduced.
+- **`/goal` stops at the first context compression.** Goal state is keyed by session id (`goals.py:202`), and compression rotates the id without moving the state (`agent/conversation_compression.py:560-595`). Found by reading; the Step 0 tests reproduce it.
 - **Sub-agents are trusted.** A child is "completed" whenever its reply is non-empty (`tools/delegate_tool.py:1750-1763`), and model routing learns from that.
 - **The learning signal is off by default** (`learning.track_outcomes`, `janus_cli/config.py:1967`). When on, it is an LLM reading the last 8,000 characters of a transcript. Lessons, skill promotion, routing and the governor all inherit it.
 - **Proactive learning exists in pieces, mostly off:** a gap finder (`agent/gap_seeker.py`, CLI only), self-practice (`agent/self_challenge.py`, off), tracked interests and long-term goals (`agent/interests.py`, `agent/aspirations.py`, opt in by use).
@@ -50,7 +50,7 @@ Janus already has a sleep cycle (`agent/sleep.py`: on by default, at most weekly
 
 **Step 0. Commit this plan and fix the goal loop.**
 - Save this plan as `docs/superpowers/plans/2026-12-06-verified-autonomy.md` and replace the "all 10 moves shipped" header in `docs/agi-roadmap-2026.md` with the verified status table. The last plan kept only at this path was lost.
-- Bug fix, no flag: add `SessionDB.rekey_meta(prefixes, old_id, new_id) -> int` beside `set_meta` (`janus_state.py:3740`) and call it with `("goal:",)` after `create_session` in the rotation block (`conversation_compression.py:560-595`).
+- Bug fix, no flag: add `SessionDB.rekey_meta(prefixes, old_id, new_id) -> int` beside `set_meta` (`janus_state.py:3740`) and call it with `("goal:",)` in the rotation block (`conversation_compression.py:560-595`), right after the id changes and before `create_session`, so a failed insert can't strand the goal. `load_goal`/`save_goal` resolve an earlier id of the same conversation through `SessionDB.get_compression_tip`, because the gateway and TUI keep the old id until the turn that compressed ends and accept `/goal pause` and `/goal clear` mid-turn.
 - Tests first: `tests/janus_cli/test_goals.py::test_goal_follows_session_rotation`; `tests/run_agent/test_compression_persistence.py::test_rotation_rekeys_goal_meta` through the real `compress_context`. If the first test passes before the fix, the bug is not real and this part is dropped.
 
 **0.1 Cost and false-done columns.**
@@ -217,7 +217,7 @@ A default that should later depend on context ships as an `"auto"` sentinel, per
 
 ## Risks and open points
 
-- The `/goal` rotation bug comes from reading the code. Step 0 starts with the test that would prove it.
+- The `/goal` rotation bug was found by reading the code; Step 0's tests reproduce it through the real compression path.
 - How credentials resolve in a throwaway home is unconfirmed (step 0.3). Secrets are not to be copied into temp folders; the child should inherit the parent's environment.
 - Not traced: whether `execute_code`'s inner tool calls reach the evidence seam; the result keys of browser tools; how non-chat-completions transports treat the gate's marker key.
 - Task-length estimates are mine, and a suite of ten to twelve tasks is noisy. A difference of one or two tasks is not a result.

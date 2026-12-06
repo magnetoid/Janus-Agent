@@ -748,14 +748,16 @@ class TestGoalAcrossCompression:
     """Context compression ends the session and continues the conversation
     in a new one (new id, parent = old id). The CLI, gateway and TUI then
     look the goal up under the new id, so the goal has to move with it.
+
+    SessionDB() opens one file per test process, so each test uses its own
+    session id.
     """
 
-    def test_goal_follows_session_rotation(self, janus_home):
+    @staticmethod
+    def _compress(db, session_id):
+        """Run the real compression rotation; only the summariser is stubbed."""
         import os
-        from janus_cli import goals
-        from janus_cli.goals import GoalManager
 
-        db = goals._get_session_db()
         with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
             from run_agent import AIAgent
 
@@ -765,18 +767,10 @@ class TestGoalAcrossCompression:
                 model="test/model",
                 quiet_mode=True,
                 session_db=db,
-                session_id="goal-session",
+                session_id=session_id,
                 skip_context_files=True,
                 skip_memory=True,
             )
-        db.create_session(session_id="goal-session", source="cli")
-
-        mgr = GoalManager("goal-session")
-        mgr.set("ship the release notes")
-        mgr.state.turns_used = 3
-        goals.save_goal("goal-session", mgr.state)
-
-        # Real compression, with only the model-backed summariser stubbed.
         compressor = MagicMock()
         compressor.compress.return_value = [
             {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
@@ -795,9 +789,41 @@ class TestGoalAcrossCompression:
             "sys",
             approx_tokens=10_000,
         )
-        assert agent.session_id != "goal-session", "compression should rotate the session id"
+        assert agent.session_id != session_id, "compression should rotate the session id"
+        return agent.session_id
 
-        after = GoalManager(agent.session_id)
+    def test_goal_follows_session_rotation(self, janus_home):
+        from janus_cli import goals
+        from janus_cli.goals import GoalManager
+
+        db = goals._get_session_db()
+        db.create_session(session_id="goal-follow-session", source="cli")
+        mgr = GoalManager("goal-follow-session")
+        mgr.set("ship the release notes")
+        mgr.state.turns_used = 3
+        goals.save_goal("goal-follow-session", mgr.state)
+
+        new_sid = self._compress(db, "goal-follow-session")
+
+        after = GoalManager(new_sid)
         assert after.is_active(), after.status_line()
         assert after.state.goal == "ship the release notes"
         assert after.state.turns_used == 3
+
+    def test_pre_compression_id_reaches_the_live_goal(self, janus_home):
+        """The gateway and TUI keep the old id until the turn ends, and accept
+        /goal pause, clear and status mid-turn. Those must act on the goal the
+        loop will read after the turn."""
+        from janus_cli import goals
+        from janus_cli.goals import GoalManager
+
+        db = goals._get_session_db()
+        db.create_session(session_id="goal-stale-session", source="cli")
+        GoalManager("goal-stale-session").set("ship the release notes")
+
+        new_sid = self._compress(db, "goal-stale-session")
+
+        stale = GoalManager("goal-stale-session")
+        assert stale.is_active(), stale.status_line()
+        stale.pause("user asked")
+        assert GoalManager(new_sid).state.status == "paused"
