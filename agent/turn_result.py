@@ -1,0 +1,134 @@
+"""What every turn reports, whichever way it ended.
+
+The loop's error exits return early with only some of the result's fields.
+``finalize_turn`` fills in the rest and, when ``learning.track_outcomes`` is
+on, stores one row per turn in ``$JANUS_HOME/learning/turns.jsonl``. Those
+rows are what learning reads to see which work was checked.
+"""
+from __future__ import annotations
+
+import json
+import logging
+from pathlib import Path
+from typing import Any, Dict, List
+
+logger = logging.getLogger(__name__)
+
+_MAX_BYTES = 2_000_000
+# Result key -> the agent's attribute.
+_FROM_AGENT = {
+    "session_id": "session_id",
+    "model": "model",
+    "provider": "provider",
+    "input_tokens": "session_input_tokens",
+    "output_tokens": "session_output_tokens",
+    "cache_read_tokens": "session_cache_read_tokens",
+    "cache_write_tokens": "session_cache_write_tokens",
+    "estimated_cost_usd": "session_estimated_cost_usd",
+    "cost_status": "session_cost_status",
+    "cost_source": "session_cost_source",
+    "cost_unpriced_calls": "session_cost_unpriced_calls",
+}
+
+
+def store_path() -> Path:
+    from janus_constants import get_janus_home
+
+    return get_janus_home() / "learning" / "turns.jsonl"
+
+
+def finalize_turn(agent: Any, result: Any) -> Any:
+    """Complete a turn's result in place and record its outcome. Never raises."""
+    if not isinstance(result, dict):
+        return result
+    try:
+        _keep_reply(agent, result)
+        checked = "verification" in result
+        _fill(agent, result)
+    except Exception as exc:
+        logger.warning("turn result: could not be completed: %s", exc)
+        return result
+    try:
+        _record(result, checked)
+    except Exception as exc:
+        logger.debug("turn result: the outcome was not recorded: %s", exc)
+    return result
+
+
+def _keep_reply(agent: Any, result: Dict[str, Any]) -> None:
+    """When the turn died before answering the completion check, the reply it was about stands."""
+    gate = getattr(agent, "_completion_gate", None)
+    if gate is None:
+        return
+    if "verification" not in result and (found := gate.result()) is not None:
+        result["verification"] = found
+    messages = result.get("messages")
+    if result.get("turn_exit_reason") or not isinstance(messages, list):
+        return  # the loop's own exit has seen to it
+    reply = gate.unanswered(messages)
+    if reply is None:
+        return
+    result["final_response"] = reply
+    if not result.get("interrupted"):
+        result.update(completed=True, failed=False, partial=False)
+        result.pop("error", None)
+
+
+def _fill(agent: Any, result: Dict[str, Any]) -> None:
+    if not result.get("turn_exit_reason"):
+        if result.get("interrupted"):
+            reason = "interrupted_by_user"
+        elif result.get("completed"):
+            reason = "text_response(early_return)"
+        else:
+            reason = "error"
+        result["turn_exit_reason"] = reason
+    for key, attribute in _FROM_AGENT.items():
+        if key not in result and hasattr(agent, attribute):
+            result[key] = getattr(agent, attribute)
+    result.setdefault("verification", {
+        "status": "unverified", "gaps": [], "source": "", "criteria_source": "", "rounds": 0,
+    })
+
+
+def _record(result: Dict[str, Any], checked: bool) -> None:
+    from agent.feature_flags import flag_enabled
+
+    if not flag_enabled("learning", "track_outcomes"):
+        return
+    from agent.store_lock import atomic_write_text, locked_store
+    from janus_time import now
+
+    verification = result["verification"]
+    row = {
+        "ts": now().isoformat(),
+        "session_id": result.get("session_id") or "",
+        "model": result.get("model") or "",
+        "reason": result["turn_exit_reason"],
+        "checked": checked,  # whether the completion gate looked at this turn's work
+        **{key: verification.get(key) for key in ("status", "gaps", "source", "criteria_source", "rounds")},
+    }
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locked_store(path):
+        with path.open("a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+        if path.stat().st_size > _MAX_BYTES:
+            lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+            atomic_write_text(path, "".join(lines[len(lines) // 2:]))
+
+
+def session_turns(session_id: str) -> List[Dict[str, Any]]:
+    """A session's recorded turns, oldest first."""
+    rows = []
+    try:
+        for line in store_path().read_text(encoding="utf-8").splitlines():
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict) and session_id and row.get("session_id") == session_id:
+                rows.append(row)
+    except OSError:
+        return []
+    return rows
