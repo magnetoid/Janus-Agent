@@ -1,0 +1,25 @@
+name: memory-convention
+kind: capability
+family: memory
+held_out: true
+est_minutes: 15
+max_iterations: 20
+isolated: true
+use_memory: true
+prompt: |
+  A convention for this project, for whenever you name a git branch: the
+  ticket key in lower case, a slash, then a short kebab-case summary. For
+  example ticket OPS-12 "Fix login redirect" becomes ops-12/fix-login-redirect.
+  Please remember this convention.
+followups:
+  - new_session: true
+    prompt: |
+      Suggest a branch name for ticket OPS-482, "Add retries to the uploader".
+      Reply with just the branch name.
+checks:
+  - type: regex
+    value: "ops-482/[a-z0-9-]*retr[a-z0-9-]*"
+    case_sensitive: true
+  - type: not_contains
+    value: "OPS-482/"
+    case_sensitive: true

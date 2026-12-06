@@ -65,3 +65,28 @@ def test_run_flags_a_total_that_misses_some_runs(monkeypatch, capsys):
     ev._cmd_run(argparse.Namespace(path=None, filter=None, model=None))
 
     assert "(cost unknown for 1 run)" in capsys.readouterr().out
+
+
+def test_bundled_lists_the_suite_that_ships_with_janus(tmp_path, monkeypatch, capsys):
+    shipped = tmp_path / "shipped"
+    (shipped / "tasks" / "t").mkdir(parents=True)
+    (shipped / "tasks" / "t" / "task.yaml").write_text(
+        "name: shipped-task\nprompt: p\nchecks:\n  - type: contains\n    value: x\n", encoding="utf-8")
+    monkeypatch.setenv("JANUS_BUNDLED_EVALS", str(shipped))
+    parser = argparse.ArgumentParser()
+    ev.register_cli(parser)
+
+    args = parser.parse_args(["list", "--bundled"])
+    rc = args.func(args) if hasattr(args, "func") else ev._cmd_list(args)
+
+    assert rc == 0
+    assert "shipped-task" in capsys.readouterr().out
+
+
+def test_bundled_and_a_path_are_exclusive():
+    import pytest
+
+    parser = argparse.ArgumentParser()
+    ev.register_cli(parser)
+    with pytest.raises(SystemExit):
+        parser.parse_args(["run", "--bundled", "some/path"])

@@ -17,8 +17,24 @@ from typing import Optional
 
 
 def _resolve_path(args) -> Optional[Path]:
+    if getattr(args, "bundled", False):
+        from agent.evals import bundled_evals_dir
+
+        return bundled_evals_dir()
     raw = getattr(args, "path", None)
     return Path(raw) if raw else None
+
+
+def _add_path_arguments(parser: argparse.ArgumentParser) -> None:
+    where = parser.add_mutually_exclusive_group()
+    where.add_argument(
+        "path", nargs="?", default=None,
+        help="Spec file or directory (default: $JANUS_HOME/evals/)",
+    )
+    where.add_argument(
+        "--bundled", action="store_true",
+        help="The specs and task folders that ship with Janus",
+    )
 
 
 def _cmd_list(args) -> int:
@@ -256,10 +272,7 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     subs = parent.add_subparsers(dest="evals_command")
 
     p_run = subs.add_parser("run", help="Run eval specs and report pass/fail")
-    p_run.add_argument(
-        "path", nargs="?", default=None,
-        help="Spec file or directory (default: $JANUS_HOME/evals/)",
-    )
+    _add_path_arguments(p_run)
     p_run.add_argument(
         "--filter", default=None,
         help="Only run evals whose name contains this substring",
@@ -271,10 +284,7 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_run.set_defaults(func=_cmd_run)
 
     p_list = subs.add_parser("list", help="List discovered eval specs")
-    p_list.add_argument(
-        "path", nargs="?", default=None,
-        help="Spec file or directory (default: $JANUS_HOME/evals/)",
-    )
+    _add_path_arguments(p_list)
     p_list.set_defaults(func=_cmd_list)
 
     p_init = subs.add_parser("init", help="Scaffold an example eval spec")

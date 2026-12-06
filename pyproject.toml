@@ -340,8 +340,9 @@ python-version = "3.11"
 
 [tool.ty.src]
 # Type-check shipped code only. tests/ was ~58% of all diagnostics (mocks,
-# monkeypatching) and optional-skills/ are standalone scripts.
-exclude = ["tests", "optional-skills", "website", ".claude", "node_modules", "ui-tui", "apps", "web"]
+# monkeypatching) and optional-skills/ are standalone scripts. evals/ holds
+# eval task fixtures and graders, which are workspaces, not Janus code.
+exclude = ["tests", "optional-skills", "evals", "website", ".claude", "node_modules", "ui-tui", "apps", "web"]
 
 [tool.ty.rules]
 unknown-argument = "warn"
