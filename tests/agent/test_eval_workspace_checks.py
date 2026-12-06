@@ -9,6 +9,7 @@ import time
 import psutil
 import pytest
 
+from agent import evals as evals_mod
 from agent.evals import EvalSpec, _spec_from_dict, evaluate_checks, run_evals
 
 PY = sys.executable
@@ -28,6 +29,20 @@ def _gone(pid: int) -> bool:
         return psutil.Process(pid).status() == psutil.STATUS_ZOMBIE
     except psutil.NoSuchProcess:
         return True
+
+
+def _wait_gone(pid: int, seconds: float = 5) -> bool:
+    deadline = time.monotonic() + seconds
+    while not _gone(pid) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    return _gone(pid)
+
+
+def _peak_rss_bytes() -> int:
+    import resource
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if sys.platform == "darwin" else peak * 1024
 
 
 # ---------------------------------------------------------------------------
@@ -56,10 +71,12 @@ def test_command_runs_in_the_workspace(tmp_path):
 
 def test_command_timeout_is_failure_not_exception(tmp_path):
     started = time.monotonic()
-    check = {"type": "command", "value": _py("import time; time.sleep(60)"), "timeout": 1}
-    result = _check(check, tmp_path, allow_commands=True)
+    code = "import time; print('waiting for the server', flush=True); time.sleep(60)"
+    result = _check({"type": "command", "value": _py(code), "timeout": 3}, tmp_path, allow_commands=True)
     assert result["passed"] is False
-    assert "timed out after 1s" in result["detail"]
+    assert result["detail"].startswith("timed out after 3s")
+    # What the command printed before it hung says why.
+    assert "waiting for the server" in result["detail"]
     assert time.monotonic() - started < 20
 
 
@@ -71,15 +88,51 @@ def test_command_timeout_kills_what_the_command_started(tmp_path):
         "open('child.pid', 'w').write(str(p.pid)); time.sleep(60)"
     )
     started = time.monotonic()
-    result = _check({"type": "command", "value": _py(code), "timeout": 5}, tmp_path, allow_commands=True)
+    result = _check({"type": "command", "value": _py(code), "timeout": 10}, tmp_path, allow_commands=True)
     assert result["passed"] is False
-    # The grandchild keeps the output pipe open; only a group kill lets the check return.
     assert time.monotonic() - started < 25
     pid = int((tmp_path / "child.pid").read_text(encoding="utf-8"))
-    deadline = time.monotonic() + 5
-    while not _gone(pid) and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert _gone(pid)
+    assert _wait_gone(pid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="uses sh job control")
+def test_a_background_process_neither_holds_the_check_nor_outlives_it(tmp_path):
+    started = time.monotonic()
+    check = {"type": "command", "value": "sleep 30 & echo $! > bg.pid; exit 0", "timeout": 10}
+    result = _check(check, tmp_path, allow_commands=True)
+    # The shell exited 0 at once; the sleep still holding its output must not
+    # turn that into a timeout.
+    assert result["passed"] is True, result["detail"]
+    assert time.monotonic() - started < 8
+    assert _wait_gone(int((tmp_path / "bg.pid").read_text(encoding="utf-8")))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="process groups are POSIX")
+def test_a_refused_group_kill_still_ends_as_a_timeout(tmp_path, monkeypatch):
+    # macOS refuses killpg when the group holds only a zombie leader.
+    def refuse(pid, sig):
+        raise PermissionError(1, "Operation not permitted")
+
+    monkeypatch.setattr(evals_mod.os, "killpg", refuse)
+    check = {"type": "command", "value": _py("import time; time.sleep(30)"), "timeout": 1}
+    result = _check(check, tmp_path, allow_commands=True)
+    assert result["detail"].startswith("timed out after 1s"), result["detail"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="peak RSS comes from the resource module")
+def test_command_output_flood_keeps_memory_flat(tmp_path):
+    # 200 MB of output and then a failure: only the tail may be kept.
+    code = (
+        "import sys; [sys.stdout.write('x' * 1048575 + chr(10)) for _ in range(200)]; "
+        "print('last line'); sys.exit(1)"
+    )
+    before = _peak_rss_bytes()
+    result = _check({"type": "command", "value": _py(code), "timeout": 120}, tmp_path, allow_commands=True)
+    grew = _peak_rss_bytes() - before
+    assert result["passed"] is False
+    assert result["detail"].endswith("last line")
+    assert len(result["detail"]) < 10_000
+    assert grew < 100 * 1024 * 1024, f"peak memory grew by {grew // (1024 * 1024)} MB"
 
 
 def test_command_checks_are_off_unless_allowed(tmp_path):
@@ -127,6 +180,16 @@ def test_file_checks_reject_escaping_paths(tmp_path):
             result = _check(check, workspace)
             assert result["passed"] is False, (rel, check["type"])
             assert "outside the workspace" in result["detail"], (rel, check["type"])
+
+
+def test_file_contains_refuses_files_too_large_to_read(tmp_path):
+    from agent.evals import _FILE_CONTAINS_MAX_BYTES
+
+    with open(tmp_path / "big.log", "wb") as fh:
+        fh.truncate(_FILE_CONTAINS_MAX_BYTES + 1)  # sparse, so no disk is used
+    result = _check({"type": "file_contains", "path": "big.log", "value": "x"}, tmp_path)
+    assert result["passed"] is False
+    assert "too large" in result["detail"]
 
 
 @pytest.mark.parametrize("check", [

@@ -44,6 +44,7 @@ import os
 import re
 import signal
 import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -78,7 +79,10 @@ CHECK_TYPES = frozenset({
 
 COMMAND_TIMEOUT_DEFAULT_S = 60
 COMMAND_TIMEOUT_MAX_S = 600
-_COMMAND_OUTPUT_TAIL_CHARS = 2000
+# Only the end of a command's output is kept, however much it prints.
+_COMMAND_OUTPUT_TAIL_BYTES = 4000
+# file_contains reads the whole file, so it refuses anything larger.
+_FILE_CONTAINS_MAX_BYTES = 16 * 1024 * 1024
 
 
 @dataclass
@@ -270,36 +274,83 @@ def _inside(root: Path, rel: Any) -> Optional[Path]:
 
 
 def _command_env() -> Dict[str, str]:
-    """The harness's environment without the provider secrets Janus manages."""
+    """The environment the agent's terminal commands get.
+
+    Janus's provider keys are filtered out; other variables, secrets
+    included, pass through, as they do for the terminal tool.
+    """
     from tools.environments.local import _sanitize_subprocess_env
 
     return _sanitize_subprocess_env(dict(os.environ))
 
 
 def _kill_process_tree(proc: subprocess.Popen) -> None:
-    """Kill a command check's shell and everything it started."""
+    """Kill a command check's process group: the shell and all it started."""
     if os.name != "nt":
         try:
             # start_new_session made the shell's pid its process group id.
             os.killpg(proc.pid, signal.SIGKILL)  # windows-footgun: ok - POSIX branch
-        except ProcessLookupError:
-            pass  # the whole group has already exited
-        return
-    import psutil
+        except OSError:
+            pass  # no group left, or (macOS) only a zombie leader in it
+    else:
+        import psutil
 
-    try:
-        children = psutil.Process(proc.pid).children(recursive=True)
-    except psutil.NoSuchProcess:
-        children = []
-    for child in children:
         try:
-            child.kill()
-        except psutil.NoSuchProcess:
-            pass  # exited on its own
-    proc.kill()
+            children = psutil.Process(proc.pid).children(recursive=True)
+        except psutil.Error:
+            children = []
+        for child in children:
+            try:
+                child.kill()
+            except psutil.Error:
+                pass  # already exited
+    try:
+        proc.kill()  # does nothing once the shell has been reaped
+    except OSError:
+        pass  # already exited
+
+
+class _OutputTail(threading.Thread):
+    """Drain a command's output pipe, keeping only its last ``limit`` bytes.
+
+    The check waits on the process, not on the pipe's end, which a
+    background process can hold open; and memory stays flat however much
+    the command prints. The thread alone reads and closes the pipe.
+    """
+
+    def __init__(self, stream: Any, limit: int) -> None:
+        super().__init__(name="eval-command-output", daemon=True)
+        self._stream = stream
+        self._limit = limit
+        self._buf = bytearray()
+
+    def run(self) -> None:
+        fd = self._stream.fileno()
+        try:
+            while True:
+                chunk = os.read(fd, 65536)
+                if not chunk:
+                    break
+                self._buf += chunk
+                if len(self._buf) > self._limit:
+                    del self._buf[: len(self._buf) - self._limit]
+        except OSError:
+            pass  # the pipe broke; keep what arrived
+        finally:
+            self._stream.close()
+
+    def text(self) -> str:
+        return bytes(self._buf).decode("utf-8", errors="replace").strip()
 
 
 def _run_command_check(check: Dict[str, Any], root: Path) -> Tuple[bool, str]:
+    """Run a ``command`` check in ``root``; returns ``(passed, detail)``.
+
+    The command runs on this host, outside any terminal sandbox, so a grader
+    that runs workspace code (tests, a build) runs that code here too. It
+    gets its own process group: whatever it leaves running is killed when
+    the check ends, and on a timeout so is the command itself.
+    """
     expect = int(check.get("expect_exit", 0))
     timeout = min(float(check.get("timeout", COMMAND_TIMEOUT_DEFAULT_S)), COMMAND_TIMEOUT_MAX_S)
     proc = subprocess.Popen(
@@ -310,26 +361,32 @@ def _run_command_check(check: Dict[str, Any], root: Path) -> Tuple[bool, str]:
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
-        # Its own process group, so a timeout kills everything it started; a
-        # grandchild left alive would hold the pipe and hang the check.
         start_new_session=True,
     )
+    output = _OutputTail(proc.stdout, _COMMAND_OUTPUT_TAIL_BYTES)
+    output.start()
+    timed_out = False
     try:
-        output, _ = proc.communicate(timeout=timeout)
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
+        timed_out = True
+    finally:
         _kill_process_tree(proc)
         try:
-            proc.communicate(timeout=5)
+            proc.wait(timeout=5)
         except subprocess.TimeoutExpired:
-            # Something left the process group and still holds the pipe.
-            logger.warning("eval command check: output pipe still open after kill: %s", check["value"])
-            if proc.stdout is not None:
-                proc.stdout.close()
-        return False, f"timed out after {timeout:g}s"
+            logger.warning("eval command check: %r still running after kill", check["value"])
+        output.join(timeout=5)
+        if output.is_alive():
+            # A process that left the group still holds the pipe; the daemon
+            # reader ends when it does.
+            logger.warning("eval command check: output of %r still open after kill", check["value"])
+    tail = output.text()
+    if timed_out:
+        return False, f"timed out after {timeout:g}s" + (f": {tail}" if tail else "")
     if proc.returncode == expect:
         return True, ""
-    tail = (output or b"").decode("utf-8", errors="replace")[-_COMMAND_OUTPUT_TAIL_CHARS:].strip()
-    return False, f"exit {proc.returncode} (expected {expect}): {tail}"
+    return False, f"exit {proc.returncode} (expected {expect})" + (f": {tail}" if tail else "")
 
 
 def _workspace_check(check: Dict[str, Any], workspace: Any, allow_commands: bool) -> Tuple[bool, str]:
@@ -349,6 +406,12 @@ def _workspace_check(check: Dict[str, Any], workspace: Any, allow_commands: bool
         return False, f"{rel} does not exist"
     if ctype == "file_exists":
         return True, ""
+    size = target.stat().st_size
+    if size > _FILE_CONTAINS_MAX_BYTES:
+        return False, (
+            f"{rel} is too large to read ({size} bytes; the limit is "
+            f"{_FILE_CONTAINS_MAX_BYTES}); use a command check"
+        )
     text = target.read_text(encoding="utf-8", errors="replace")
     needle = str(check.get("value"))
     if not check.get("case_sensitive", False):
@@ -460,7 +523,9 @@ def run_evals(
     An exception from one eval marks it failed and the suite continues.
 
     ``allow_commands`` lets ``command`` checks run. Leave it off for specs the
-    agent can write, such as those in ``$JANUS_HOME/evals``.
+    agent can write, such as those in ``$JANUS_HOME/evals``. Commands run on
+    this host, outside any terminal sandbox, so a grader that runs workspace
+    code (tests, a build) runs that code here too.
     """
     runner = agent_runner or _default_agent_runner
     say = on_progress or (lambda _msg: None)
