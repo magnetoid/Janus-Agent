@@ -737,3 +737,67 @@ class TestStatusLineSubgoalCount:
         mgr.add_subgoal("b")
         line = mgr.status_line()
         assert "2 subgoals" in line
+
+
+# ──────────────────────────────────────────────────────────────────────
+# A goal belongs to the conversation, not to one session row
+# ──────────────────────────────────────────────────────────────────────
+
+
+class TestGoalAcrossCompression:
+    """Context compression ends the session and continues the conversation
+    in a new one (new id, parent = old id). The CLI, gateway and TUI then
+    look the goal up under the new id, so the goal has to move with it.
+    """
+
+    def test_goal_follows_session_rotation(self, janus_home):
+        import os
+        from janus_cli import goals
+        from janus_cli.goals import GoalManager
+
+        db = goals._get_session_db()
+        with patch.dict(os.environ, {"OPENROUTER_API_KEY": "test-key"}):
+            from run_agent import AIAgent
+
+            agent = AIAgent(
+                api_key="test-key",
+                base_url="https://openrouter.ai/api/v1",
+                model="test/model",
+                quiet_mode=True,
+                session_db=db,
+                session_id="goal-session",
+                skip_context_files=True,
+                skip_memory=True,
+            )
+        db.create_session(session_id="goal-session", source="cli")
+
+        mgr = GoalManager("goal-session")
+        mgr.set("ship the release notes")
+        mgr.state.turns_used = 3
+        goals.save_goal("goal-session", mgr.state)
+
+        # Real compression, with only the model-backed summariser stubbed.
+        compressor = MagicMock()
+        compressor.compress.return_value = [
+            {"role": "user", "content": "[CONTEXT COMPACTION] summary"},
+            {"role": "user", "content": "tail question"},
+        ]
+        compressor.compression_count = 1
+        compressor.last_prompt_tokens = 0
+        compressor.last_completion_tokens = 0
+        compressor._last_summary_error = None
+        compressor._last_compress_aborted = False
+        compressor._last_aux_model_failure_model = None
+        agent.context_compressor = compressor
+
+        agent._compress_context(
+            [{"role": "user", "content": f"m{i}"} for i in range(10)],
+            "sys",
+            approx_tokens=10_000,
+        )
+        assert agent.session_id != "goal-session", "compression should rotate the session id"
+
+        after = GoalManager(agent.session_id)
+        assert after.is_active(), after.status_line()
+        assert after.state.goal == "ship the release notes"
+        assert after.state.turns_used == 3

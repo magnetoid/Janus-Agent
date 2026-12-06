@@ -199,8 +199,14 @@ class GoalState:
 # ──────────────────────────────────────────────────────────────────────
 
 
+# Goal rows live in state_meta under this prefix. Compression moves them to
+# the continuation session (agent/conversation_compression.py), so a goal
+# outlives the session id it was set under.
+GOAL_META_PREFIX = "goal:"
+
+
 def _meta_key(session_id: str) -> str:
-    return f"goal:{session_id}"
+    return f"{GOAL_META_PREFIX}{session_id}"
 
 
 _DB_CACHE: Dict[str, Any] = {}
