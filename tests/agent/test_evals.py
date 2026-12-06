@@ -391,3 +391,168 @@ class TestCostAndFalseDone:
         summary = run_evals([_spec()], agent_runner=lambda s: run, save_results=False)
         assert summary["results"][0]["cost_usd"] is None
         assert summary["cost_unknown_runs"] == 1
+
+
+# ---------------------------------------------------------------------------
+# Follow-up turns, fixture and grader (plan step 0.3)
+# ---------------------------------------------------------------------------
+
+def _spec_file(path, **fields):
+    import yaml
+
+    raw = {"name": "s", "prompt": "p", "checks": [{"type": "contains", "value": "x"}], **fields}
+    path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+    return path
+
+
+def _fake_agents(cost_status="estimated"):
+    """A factory standing in for AIAgent, and the list of agents it made.
+
+    Each turn appends the user's message and a reply to the history it was
+    given. Tokens and cost add up over an agent's life, as AIAgent's do;
+    api_calls counts one turn.
+    """
+    agents = []
+
+    class Agent:
+        def __init__(self):
+            self.turns = []
+            agents.append(self)
+
+        def run_conversation(self, prompt, system_message=None, conversation_history=None):
+            history = list(conversation_history or [])
+            self.turns.append((prompt, history))
+            n = len(self.turns)
+            return {
+                "final_response": f"re: {prompt}",
+                "messages": history + [
+                    {"role": "user", "content": prompt},
+                    {"role": "assistant", "content": f"re: {prompt}"},
+                ],
+                "api_calls": 2,
+                "input_tokens": 100 * n,
+                "output_tokens": 10 * n,
+                "cache_read_tokens": 0,
+                "estimated_cost_usd": round(0.01 * n, 4),
+                "cost_status": cost_status,
+                "cost_unpriced_calls": 0,
+                "turn_exit_reason": "text_response(finish_reason=stop)",
+                "completed": True,
+            }
+
+    return agents, (lambda spec: Agent())
+
+
+class TestFollowups:
+    def test_followups_continue_the_same_history(self):
+        from agent.evals import _run_spec_turns
+
+        agents, make = _fake_agents()
+        spec = _spec(followups=[{"prompt": "second", "new_session": False}])
+        run = _run_spec_turns(spec, make)
+
+        assert len(agents) == 1
+        assert [m["content"] for m in agents[0].turns[1][1]] == ["say hi", "re: say hi"]
+        assert run["final_response"] == "re: second"
+        assert [m["content"] for m in run["messages"]] == ["say hi", "re: say hi", "second", "re: second"]
+
+    def test_new_session_followup_starts_a_fresh_agent(self):
+        from agent.evals import _run_spec_turns
+
+        agents, make = _fake_agents()
+        spec = _spec(followups=[{"prompt": "next day", "new_session": True}])
+        run = _run_spec_turns(spec, make)
+
+        assert len(agents) == 2
+        assert agents[1].turns == [("next day", [])]
+        # Both sessions' messages, in order.
+        assert [m["content"] for m in run["messages"]] == ["say hi", "re: say hi", "next day", "re: next day"]
+
+    def test_followup_run_adds_up_calls_tokens_and_cost(self):
+        from agent.evals import _run_spec_turns
+
+        agents, make = _fake_agents()
+        spec = _spec(followups=[
+            {"prompt": "two", "new_session": False},
+            {"prompt": "three", "new_session": True},
+        ])
+        run = _run_spec_turns(spec, make)
+
+        assert run["api_calls"] == 6  # three turns
+        assert run["input_tokens"] == 200 + 100  # two sessions: two turns, then one
+        assert run["estimated_cost_usd"] == pytest.approx(0.02 + 0.01)
+        row = run_evals([_spec()], agent_runner=lambda s: run, save_results=False)["results"][0]
+        assert row["cost_usd"] == pytest.approx(0.03)
+
+    def test_a_spec_without_followups_returns_its_one_turn(self):
+        from agent.evals import _run_spec_turns
+
+        agents, make = _fake_agents()
+        run = _run_spec_turns(_spec(), make)
+        assert len(agents) == 1
+        assert run["api_calls"] == 2 and run["input_tokens"] == 100
+        assert run["final_response"] == "re: say hi"
+
+    def test_followup_cost_is_unknown_when_a_session_was_not_priced(self):
+        from agent.evals import _run_spec_turns
+
+        priced, make_priced = _fake_agents()
+        unpriced, make_unpriced = _fake_agents(cost_status="included")
+        makers = iter([make_unpriced, make_priced])
+        spec = _spec(followups=[{"prompt": "later", "new_session": True}])
+        run = _run_spec_turns(spec, lambda s: next(makers)(s))
+
+        row = run_evals([_spec()], agent_runner=lambda s: run, save_results=False)["results"][0]
+        assert row["cost_usd"] is None
+
+
+class TestFollowupAndTaskDirSpecs:
+    def test_followups_load_as_turns(self, tmp_path):
+        f = _spec_file(tmp_path / "s.yaml", followups=[
+            "and then?",
+            {"prompt": "a day later", "new_session": True},
+        ])
+        spec = load_eval_specs(f)[0]
+        assert spec.followups == [
+            {"prompt": "and then?", "new_session": False},
+            {"prompt": "a day later", "new_session": True},
+        ]
+
+    def test_spec_without_followups_has_none(self, tmp_path):
+        spec = load_eval_specs(_spec_file(tmp_path / "s.yaml"))[0]
+        assert spec.followups == [] and spec.fixture is None and spec.grader is None
+
+    @pytest.mark.parametrize("bad", [
+        "just text",
+        [""],
+        [{"new_session": True}],
+        [{"prompt": "x", "new_session": "yes"}],
+        [3],
+    ])
+    def test_malformed_followups_rejected(self, tmp_path, bad):
+        with pytest.raises(ValueError):
+            load_eval_specs(_spec_file(tmp_path / "s.yaml", followups=bad))
+
+    def test_fixture_and_grader_resolve_beside_the_spec(self, tmp_path):
+        (tmp_path / "fixture").mkdir()
+        (tmp_path / "grader").mkdir()
+        spec = load_eval_specs(_spec_file(tmp_path / "task.yaml", fixture="fixture", grader="grader"))[0]
+        assert spec.fixture == str((tmp_path / "fixture").resolve())
+        assert spec.grader == str((tmp_path / "grader").resolve())
+
+    @pytest.mark.parametrize("key", ["fixture", "grader"])
+    @pytest.mark.parametrize("path", ["../elsewhere", "/etc", "missing", "file.txt", 3])
+    def test_fixture_and_grader_must_be_directories_beside_the_spec(self, tmp_path, key, path):
+        task = tmp_path / "task"
+        task.mkdir()
+        (tmp_path / "elsewhere").mkdir()
+        (task / "file.txt").write_text("x", encoding="utf-8")
+        with pytest.raises(ValueError):
+            load_eval_specs(_spec_file(task / "task.yaml", **{key: path}))
+
+    def test_grader_inside_the_fixture_is_rejected(self, tmp_path):
+        # The fixture is copied in before the agent starts, so a grader inside
+        # it would be in the workspace during the run.
+        (tmp_path / "fixture" / "grader").mkdir(parents=True)
+        with pytest.raises(ValueError, match="inside the fixture"):
+            load_eval_specs(_spec_file(tmp_path / "task.yaml", fixture="fixture", grader="fixture/grader"))

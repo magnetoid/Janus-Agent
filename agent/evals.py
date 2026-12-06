@@ -33,6 +33,16 @@ Runs are hermetic by default (``skip_memory`` / ``skip_context_files``) so
 results are reproducible; set ``use_memory: true`` / ``use_context_files:
 true`` per spec when the eval is *about* memory or context behavior.
 
+``followups`` are further user turns after ``prompt``: a string continues the
+same conversation, and ``{prompt: ..., new_session: true}`` starts a new one
+(in the same home, so memory carries over when the spec uses it). The checks
+judge the last reply and every session's messages.
+
+``fixture`` and ``grader`` name directories beside the spec file. An isolated
+run (``run_evals(isolated=True)``, see ``agent.eval_worker``) copies the
+fixture into a fresh workspace before the agent starts and the grader once
+its process has ended, so the agent never sees the grader.
+
 Results are appended to ``$JANUS_HOME/evals/results/<timestamp>.jsonl``.
 """
 
@@ -42,11 +52,13 @@ import json
 import logging
 import os
 import re
+import shutil
 import signal
 import subprocess
+import tempfile
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -109,6 +121,13 @@ class EvalSpec:
     # the agent passes >=50% of the time — a saturation-resistant scalar that
     # keeps rising as harder/longer tasks are added, unlike a capped pass-rate.
     est_minutes: float = 0.0
+    # Further user turns after ``prompt``: ``{"prompt": str, "new_session":
+    # bool}``. A new session starts a fresh agent in the same home.
+    followups: List[Dict[str, Any]] = field(default_factory=list)
+    # Absolute paths of directories copied into an isolated run's workspace:
+    # the fixture before the agent starts, the grader after its process ends.
+    fixture: Optional[str] = None
+    grader: Optional[str] = None
 
 
 def evals_dir() -> Path:
@@ -149,6 +168,49 @@ def _validate_workspace_check(name: str, check: Dict[str, Any]) -> None:
             )
 
 
+def _parse_followups(name: str, raw: Any) -> List[Dict[str, Any]]:
+    """Normalise ``followups`` to ``[{"prompt": str, "new_session": bool}]``."""
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise ValueError(f"eval '{name}': followups must be a list")
+    turns: List[Dict[str, Any]] = []
+    for item in raw:
+        if isinstance(item, str):
+            item = {"prompt": item}
+        if not isinstance(item, dict):
+            raise ValueError(f"eval '{name}': a followup is a prompt, or a mapping with a 'prompt'")
+        prompt = item.get("prompt")
+        new_session = item.get("new_session", False)
+        if not isinstance(prompt, str) or not prompt.strip():
+            raise ValueError(f"eval '{name}': a followup needs a non-empty 'prompt'")
+        if not isinstance(new_session, bool):
+            raise ValueError(f"eval '{name}': followup 'new_session' must be true or false")
+        turns.append({"prompt": prompt.strip(), "new_session": new_session})
+    return turns
+
+
+def _task_dir(name: str, key: str, raw: Any, base_dir: Path) -> Optional[str]:
+    """Resolve a ``fixture`` or ``grader`` directory beside the spec file.
+
+    It must name a directory inside the spec's own directory. Specs under
+    ``$JANUS_HOME/evals`` are agent-writable, and a path that could name any
+    directory would copy that directory into the agent's workspace.
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, str) or not raw.strip():
+        raise ValueError(f"eval '{name}': {key} must be a directory path")
+    rel = Path(raw.strip())
+    root = base_dir.resolve()
+    target = (root / rel).resolve()
+    if rel.is_absolute() or target == root or not target.is_relative_to(root):
+        raise ValueError(f"eval '{name}': {key} must be a directory inside {root}")
+    if not target.is_dir():
+        raise ValueError(f"eval '{name}': {key} directory {target} does not exist")
+    return str(target)
+
+
 def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
     name = str(raw.get("name", "")).strip()
     prompt = str(raw.get("prompt", "")).strip()
@@ -186,6 +248,14 @@ def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
     except (TypeError, ValueError):
         raise ValueError(f"eval '{name}': est_minutes must be a number") from None
 
+    followups = _parse_followups(name, raw.get("followups"))
+    base_dir = Path(source_file).parent if source_file else Path.cwd()
+    fixture = _task_dir(name, "fixture", raw.get("fixture"), base_dir)
+    grader = _task_dir(name, "grader", raw.get("grader"), base_dir)
+    if fixture and grader and Path(grader).is_relative_to(Path(fixture)):
+        # The fixture is copied in before the run, so the grader would be too.
+        raise ValueError(f"eval '{name}': the grader can't be inside the fixture")
+
     return EvalSpec(
         name=name,
         prompt=prompt,
@@ -200,6 +270,9 @@ def _spec_from_dict(raw: Dict[str, Any], source_file: str = "") -> EvalSpec:
         source_file=source_file,
         kind=kind,
         est_minutes=est_minutes,
+        followups=followups,
+        fixture=fixture,
+        grader=grader,
     )
 
 
@@ -490,11 +563,11 @@ def evaluate_checks(
 # Runner
 # ---------------------------------------------------------------------------
 
-def _default_agent_runner(spec: EvalSpec) -> Dict[str, Any]:
-    """Run one spec through a fresh AIAgent; returns the run_conversation dict."""
+def _make_eval_agent(spec: EvalSpec) -> Any:
+    """A fresh AIAgent configured for ``spec``."""
     from run_agent import AIAgent
 
-    agent = AIAgent(
+    return AIAgent(
         model=spec.model or "",
         provider=spec.provider,
         max_iterations=spec.max_iterations,
@@ -504,7 +577,73 @@ def _default_agent_runner(spec: EvalSpec) -> Dict[str, Any]:
         skip_context_files=not spec.use_context_files,
         skip_memory=not spec.use_memory,
     )
-    return agent.run_conversation(spec.prompt, system_message=spec.system)
+
+
+# What AIAgent counts over a whole session rather than per turn.
+_SESSION_TOTAL_KEYS = (
+    "input_tokens",
+    "output_tokens",
+    "cache_read_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "prompt_tokens",
+    "completion_tokens",
+    "total_tokens",
+    "estimated_cost_usd",
+    "cost_unpriced_calls",
+)
+
+
+def _sum_known(values: List[Any]) -> Optional[float]:
+    """The sum, or None when any value is missing or not a number."""
+    if not values or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in values):
+        return None
+    return sum(values)
+
+
+def _run_spec_turns(spec: EvalSpec, make_agent: Callable[[EvalSpec], Any]) -> Dict[str, Any]:
+    """Run ``spec.prompt``, then its followups; returns one run dict.
+
+    A followup continues the conversation, or with ``new_session`` starts a
+    fresh agent. The result is the last turn's, with every session's messages
+    in order, ``api_calls`` summed over turns, and the session totals (tokens,
+    cost) summed over sessions. A spec without followups returns its one turn
+    as AIAgent returned it.
+    """
+    agent = make_agent(spec)
+    run = agent.run_conversation(spec.prompt, system_message=spec.system)
+    if not spec.followups:
+        return run
+    turns = [run]
+    sessions: List[Dict[str, Any]] = []
+    for followup in spec.followups:
+        if followup.get("new_session"):
+            sessions.append(run)
+            agent = make_agent(spec)
+            run = agent.run_conversation(followup["prompt"], system_message=spec.system)
+        else:
+            run = agent.run_conversation(
+                followup["prompt"],
+                system_message=spec.system,
+                conversation_history=run.get("messages") or [],
+            )
+        turns.append(run)
+    sessions.append(run)
+
+    combined = dict(run)
+    combined["messages"] = [m for s in sessions for m in (s.get("messages") or [])]
+    combined["api_calls"] = _sum_known([t.get("api_calls") for t in turns])
+    for key in _SESSION_TOTAL_KEYS:
+        combined[key] = _sum_known([s.get(key) for s in sessions])
+    unpriced = [s.get("cost_status") for s in sessions if s.get("cost_status") in ("unknown", "included")]
+    if unpriced:
+        combined["cost_status"] = unpriced[0]
+    return combined
+
+
+def _default_agent_runner(spec: EvalSpec) -> Dict[str, Any]:
+    """Run one spec, with its followups, through fresh AIAgents in this process."""
+    return _run_spec_turns(spec, _make_eval_agent)
 
 
 # Exit reasons, besides a text reply, where the model rather than the harness
@@ -566,6 +705,9 @@ def run_evals(
     save_results: bool = True,
     *,
     allow_commands: bool = False,
+    isolated: bool = False,
+    home: Optional[Path] = None,
+    timeout_s: Optional[float] = None,
 ) -> Dict[str, Any]:
     """Run every spec, returning a summary dict.
 
@@ -578,9 +720,54 @@ def run_evals(
     agent can write, such as those in ``$JANUS_HOME/evals``. Commands run on
     this host, outside any terminal sandbox, so a grader that runs workspace
     code (tests, a build) runs that code here too.
+
+    ``isolated`` runs each spec in a process of its own (``agent.eval_worker``),
+    with ``home`` as its JANUS_HOME and a fresh workspace that is graded and
+    then removed. Without a ``home``, one is made from this home's config and
+    removed when the suite ends. ``timeout_s`` bounds each spec's run; a run
+    that times out is an error. An isolated run takes no ``agent_runner``.
     """
-    runner = agent_runner or _default_agent_runner
+    if isolated and agent_runner is not None:
+        raise ValueError("an isolated run uses the eval worker; it takes no agent_runner")
     say = on_progress or (lambda _msg: None)
+    if not isolated:
+        return _run_suite(specs, agent_runner or _default_agent_runner, say, save_results, allow_commands)
+
+    from agent import eval_worker
+
+    suite_home = Path(home) if home is not None else eval_worker.prepare_home(get_janus_home())
+    task_timeout = eval_worker.DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
+    workspaces: List[Path] = []
+
+    def clear_workspaces() -> None:
+        while workspaces:
+            shutil.rmtree(workspaces.pop(), ignore_errors=True)
+
+    def isolated_runner(spec: EvalSpec) -> Dict[str, Any]:
+        # The previous spec has been graded by now, so its workspace can go.
+        clear_workspaces()
+        workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
+        workspaces.append(workspace)
+        return eval_worker.run_spec_isolated(
+            spec, home=suite_home, workspace=workspace, timeout_s=task_timeout
+        )
+
+    try:
+        return _run_suite(specs, isolated_runner, say, save_results, allow_commands)
+    finally:
+        clear_workspaces()
+        if home is None:
+            shutil.rmtree(suite_home, ignore_errors=True)
+
+
+def _run_suite(
+    specs: List[EvalSpec],
+    runner: Callable[[EvalSpec], Dict[str, Any]],
+    say: Callable[[str], None],
+    save_results: bool,
+    allow_commands: bool,
+) -> Dict[str, Any]:
+    """Run every spec through ``runner`` and grade it; see ``run_evals``."""
     results: List[Dict[str, Any]] = []
     started = datetime.now(timezone.utc)
 
