@@ -8140,6 +8140,8 @@ def _(rid, params: dict) -> dict:
         )
     try:
 
+        from agent.completion_gate import is_check_message
+
         def go(mgr, cwd):
             resolved = _resolve_checkpoint_hash(mgr, cwd, target)
             result = mgr.restore(cwd, resolved, file_path=file_path or None)
@@ -8147,7 +8149,9 @@ def _(rid, params: dict) -> dict:
                 removed = 0
                 with session["history_lock"]:
                     history = session.get("history", [])
-                    while history and history[-1].get("role") in {"assistant", "tool"}:
+                    while history and (
+                        history[-1].get("role") in {"assistant", "tool"} or is_check_message(history[-1])
+                    ):
                         history.pop()
                         removed += 1
                     if history and history[-1].get("role") == "user":

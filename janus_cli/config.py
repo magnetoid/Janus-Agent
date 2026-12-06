@@ -1968,10 +1968,6 @@ DEFAULT_CONFIG = {
         "frozen": False,
     },
 
-    # Self-learning reinforcement. When track_outcomes is on, each ended
-    # session is classified success/failure (cheap aux model) and attributed to
-    # the skills it used — the reward signal the curator/learning loop uses to
-    # promote what works. Opt-in (off): spends a small aux call per session.
     # Check the work before a turn ends, by what its tools did (a failed edit,
     # failing tests). off | advise: tell the user | enforce: also send the
     # model back to fix it, at most max_verify_rounds times.
@@ -1980,6 +1976,10 @@ DEFAULT_CONFIG = {
         "max_verify_rounds": 1,
         "judge": False,  # also ask auxiliary.verifier, where there are criteria to check
     },
+    # Self-learning reinforcement. When track_outcomes is on, each ended
+    # session is classified success/failure (cheap aux model) and attributed to
+    # the skills it used — the reward signal the curator/learning loop uses to
+    # promote what works. Opt-in (off): spends a small aux call per session.
     "learning": {
         "track_outcomes": False,
         # Reflexion write-back: when a tracked session is classified a FAILURE,

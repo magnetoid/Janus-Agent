@@ -2977,6 +2977,29 @@ def test_rollback_restore_resolves_number_and_file_path():
     assert calls["args"][2] == "src/app.tsx"
 
 
+def test_full_rollback_takes_back_a_whole_checked_turn():
+    from agent.completion_gate import PREFIX
+
+    mgr = types.SimpleNamespace(
+        enabled=True,
+        list_checkpoints=lambda cwd: [{"hash": "aaa111"}],
+        restore=lambda cwd, target, file_path=None: {"success": True},
+    )
+    history = [
+        {"role": "user", "content": "a"},
+        {"role": "assistant", "content": "b"},
+        {"role": "user", "content": f"{PREFIX} gaps"},
+        {"role": "assistant", "content": "c"},
+    ]
+    session = _session(agent=types.SimpleNamespace(_checkpoint_mgr=mgr), history=history)
+    server._sessions["sid"] = session
+    try:
+        server.handle_request({"id": "1", "method": "rollback.restore", "params": {"session_id": "sid", "hash": "1"}})
+    finally:
+        server._sessions.pop("sid", None)
+    assert session["history"] == []
+
+
 # ── session.steer ────────────────────────────────────────────────────
 
 

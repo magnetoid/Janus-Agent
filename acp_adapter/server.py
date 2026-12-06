@@ -1006,10 +1006,14 @@ class JanusACPAgent(acp.Agent):
                 )
                 return False
 
+        from agent.completion_gate import is_check_message
+
         for message in state.history:
             role = str(message.get("role") or "")
 
             if role == "user":
+                if is_check_message(message):
+                    continue
                 text = self._history_message_text(message)
                 if text:
                     update = self._history_message_update(role=role, text=text)

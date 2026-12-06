@@ -65,7 +65,12 @@ def run():
 
         def create(**kw):
             sent.append(copy.deepcopy(kw["messages"]))
-            return next(script)
+            reply = next(script)
+            if callable(reply):
+                reply = reply(agent)
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
 
         agent.client.chat.completions.create.side_effect = create
         statuses = []
@@ -74,7 +79,6 @@ def run():
             prepare(agent)
         gate = CompletionGate({"mode": mode, **config})
         with (
-            patch.object(agent, "_persist_session"),
             patch.object(agent, "_save_trajectory"),
             patch.object(agent, "_cleanup_task_resources"),
             patch.object(CompletionGate, "from_config", return_value=gate),
@@ -134,6 +138,66 @@ def test_round_consumes_iteration_budget(run):
     assert turn.result["api_calls"] == turn.agent.iteration_budget.used == 5
 
 
+def test_running_out_of_budget_in_a_round_is_reported_as_that(run):
+    turn = run(EDIT(), TEST(), _say("Done."), TEST(), TEST(), _say("Summary."), codes=[1, 1, 1], max_iterations=5)
+    assert turn.result["turn_exit_reason"].startswith("max_iterations_reached")
+    assert turn.result["final_response"] == "Summary."
+    assert turn.result["completed"] is False
+
+
+def _interrupted(agent):
+    agent._interrupt_requested = True
+    return InterruptedError()
+
+
+def test_an_interrupted_round_leaves_no_check_behind(run):
+    turn = run(EDIT(), TEST(), _say("Done."), _interrupted, codes=[1])
+    assert turn.result["interrupted"] is True and turn.result["completed"] is False
+    assert turn.result["final_response"] == "Done."
+    assert not turn.checks and not any(is_check_message(m) for m in turn.agent._session_messages)
+
+
+def test_a_round_the_model_never_answers_keeps_the_reply(run):
+    turn = run(EDIT(), TEST(), _say("Done."), *[_say("")] * 12, codes=[1])
+    assert turn.result["final_response"] == "Done."
+    assert not turn.result["failed"] and not turn.checks
+    assert turn.result["verification"]["status"] == "fail"
+
+
+def test_a_steer_during_the_rejected_reply_reaches_the_check_message(run):
+    def steered(agent):
+        agent._pending_steer = "use the new API"
+        return _say("Done.")
+
+    turn = run(EDIT(), TEST(), steered, TEST(), _say("Fixed."), codes=[1, 0])
+    for before, after in zip(turn.sent, turn.sent[1:]):
+        assert after[:len(before)] == before
+    assert "use the new API" in turn.checks[0]["content"]
+
+
+def test_the_next_reply_starts_on_a_line_of_its_own(run):
+    breaks = []
+
+    def second(agent):
+        breaks.append(agent._stream_needs_break)
+        return _say("Expected.")
+
+    def first(agent):
+        agent._stream_needs_break = False
+        return _say("Done.")
+
+    run(EDIT(), TEST(), first, second, codes=[1])
+    assert breaks == [True]
+
+
+def test_compression_keeps_the_users_request_not_the_check():
+    from agent.context_compressor import ContextCompressor
+
+    messages = [{"role": "user", "content": "Fix the bug"}, {"role": "assistant", "content": "Done."},
+                {"role": "user", "content": f"{PREFIX} gaps"}]
+    assert ContextCompressor._find_last_user_message_idx(None, messages, 0) == 0
+
+
 def test_no_round_is_started_without_budget_for_it(run):
     turn = run(EDIT(), TEST(), _say("Done."), codes=[1], max_iterations=3)
     assert turn.result["final_response"] == "Done."
@@ -165,7 +229,7 @@ def test_cost_cap_stops_round(run, monkeypatch):
                **FAILED_THEN_FIXED)
     assert turn.result["estimated_cost_usd"] == 2.0
     assert turn.result["api_calls"] == 3
-    assert turn.result["final_response"] == "Done."
+    assert turn.result["final_response"] == "Done." and turn.result["completed"] is False
     assert turn.roles[-1] == "assistant"
 
 

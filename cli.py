@@ -5622,6 +5622,8 @@ class JanusCLI:
 
         # Collect displayable entries (skip system, tool-result messages)
         entries = []  # list of (role, display_text)
+        from agent.completion_gate import is_check_message
+
         _last_asst_idx = None       # index of last assistant entry
         _last_asst_full = None      # un-truncated display text for last assistant
         for msg in self.conversation_history:
@@ -5635,6 +5637,8 @@ class JanusCLI:
                 continue
 
             if role == "user":
+                if is_check_message(msg):
+                    continue
                 text = "" if content is None else str(content)
                 # Handle multimodal content (list of dicts)
                 if isinstance(content, list):

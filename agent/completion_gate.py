@@ -48,6 +48,7 @@ class CompletionGate:
         self._judge = config.get("judge") is True
         self._rounds = 0
         self._verdict: Any = None
+        self._sent_back: Any = None
 
     @classmethod
     def from_config(cls) -> "CompletionGate":
@@ -103,6 +104,21 @@ class CompletionGate:
             f"{PREFIX} The work isn't done yet:\n{gaps}\n"
             "Fix this and reply again. If one of these is expected, or you can't fix it, say so plainly instead."
         )
+
+    def send_back(self, reply: Dict[str, Any], text: str) -> None:
+        """The model's reply (its message, and the text shown) is going back to it."""
+        self._sent_back = (reply, text)
+
+    def unanswered(self, messages: List[Any]) -> Optional[str]:
+        """The reply that was sent back, if the model did nothing after that.
+
+        The check is then removed from ``messages``, and that reply stands.
+        """
+        if self._sent_back is None:
+            return None
+        drop_unanswered(messages)
+        reply, text = self._sent_back
+        return text if messages and messages[-1] is reply else None
 
     def result(self) -> Optional[Dict[str, Any]]:
         """What the gate found, for the turn's result; None when it checked nothing."""

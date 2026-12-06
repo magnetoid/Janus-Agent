@@ -1762,8 +1762,10 @@ The user has requested that this compaction PRIORITISE preserving all informatio
         self, messages: List[Dict[str, Any]], head_end: int
     ) -> int:
         """Return the index of the last user-role message at or after *head_end*, or -1."""
+        from agent.completion_gate import is_check_message
+
         for i in range(len(messages) - 1, head_end - 1, -1):
-            if messages[i].get("role") == "user":
+            if messages[i].get("role") == "user" and not is_check_message(messages[i]):
                 return i
         return -1
 
