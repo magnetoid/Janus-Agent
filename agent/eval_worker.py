@@ -406,6 +406,10 @@ def child_main(argv: Optional[List[str]] = None) -> int:
 
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        # A fresh process: without this the agent gets only a few of its tools.
+        from tools.registry import discover_builtin_tools
+
+        discover_builtin_tools()
         run_result = evals._default_agent_runner(_spec_from_payload(payload["spec"]))
         result = run_result if isinstance(run_result, dict) else {}
     except Exception as exc:

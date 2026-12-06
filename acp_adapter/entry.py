@@ -241,6 +241,10 @@ def main(argv: list[str] | None = None) -> None:
     import acp
     from .server import JanusACPAgent
 
+    from tools.registry import discover_builtin_tools
+
+    discover_builtin_tools()
+
     # MCP tool discovery from config.yaml — run before asyncio.run() so
     # it's safe to use blocking waits.  (ACP also registers per-session
     # MCP servers dynamically via asyncio.to_thread inside the event
