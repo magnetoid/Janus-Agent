@@ -139,6 +139,40 @@ def test_skills_come_along_but_links_do_not(tmp_path):
         shutil.rmtree(home, ignore_errors=True)
 
 
+def test_an_external_memory_provider_is_left_out(tmp_path):
+    # An external provider (mem0, honcho, ...) scopes memories by account, not
+    # by home, so a run would read and write the user's real memories. The
+    # throwaway home keeps only the built-in, file-based memory.
+    import yaml
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.yaml").write_text(
+        "memory:\n  provider: mem0\n  memory_enabled: true\n", encoding="utf-8"
+    )
+    home = prepare_home(base)
+    try:
+        memory = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["memory"]
+        assert memory["provider"] == ""
+        assert memory["memory_enabled"] is True
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
+def test_a_caller_may_still_choose_a_memory_provider(tmp_path):
+    import yaml
+
+    base = tmp_path / "base"
+    base.mkdir()
+    (base / "config.yaml").write_text("memory:\n  provider: mem0\n", encoding="utf-8")
+    home = prepare_home(base, overrides={"memory.provider": "holographic"})
+    try:
+        memory = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))["memory"]
+        assert memory["provider"] == "holographic"
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
+
+
 def test_a_home_without_skills_gets_none(tmp_path):
     base = tmp_path / "base"
     base.mkdir()

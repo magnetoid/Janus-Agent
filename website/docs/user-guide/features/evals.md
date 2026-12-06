@@ -85,7 +85,7 @@ checks:
     timeout: 120
 ```
 
-A task runs in a process of its own, with a fresh Janus home (your `config.yaml` and a copy of your skills; no memories, sessions or secrets files) and a fresh workspace. The fixture is copied in before the agent starts, and the grader only after every process the run started has stopped, so the grader isn't in the workspace while the agent works. This keeps runs apart from each other and from your home. It is not a sandbox: with the local terminal backend the agent runs as you and can read anything you can.
+A task runs in a process of its own, with a fresh Janus home (your `config.yaml` without any external memory provider, and a copy of your skills; no memories, sessions or secrets files) and a fresh workspace. The fixture is copied in before the agent starts, and the grader only after every process the run started has stopped, so the grader isn't in the workspace while the agent works. This keeps runs apart from each other and from your home. It is not a sandbox: with the local terminal backend the agent runs as you and can read anything you can.
 
 | Field | Default | Meaning |
 | --- | --- | --- |

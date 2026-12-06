@@ -97,7 +97,9 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
     of the base config. It holds that ``config.yaml``, an empty ``.env``, and a
     copy of the base home's skills, so the agent is measured with what it has
     learned (links are left out: nothing outside the home comes in). No
-    secrets, memories or sessions.
+    secrets, memories or sessions, and no external memory provider unless an
+    override names one: a provider such as mem0 keys memories by account, not
+    by home, so a run would read and write the user's real memories.
     """
     import yaml
 
@@ -107,6 +109,9 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
         loaded = yaml.safe_load(base_config.read_text(encoding="utf-8"))
         if isinstance(loaded, dict):
             config = loaded
+    memory = config.get("memory")
+    if isinstance(memory, dict) and memory.get("provider"):
+        memory["provider"] = ""
     for dotted, value in (overrides or {}).items():
         _set_dotted(config, dotted, value)
 
