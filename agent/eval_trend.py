@@ -80,6 +80,10 @@ def _suite_hash(specs) -> str:
             h.update(b"\0task\0")
             h.update(s.prompt.encode("utf-8"))
             h.update(json.dumps(followups or [], sort_keys=True, ensure_ascii=False).encode("utf-8"))
+            settings = {k: getattr(s, k, None) for k in (
+                "system", "toolsets", "model", "provider", "max_iterations",
+                "use_memory", "use_context_files", "isolated")}
+            h.update(json.dumps(settings, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8"))
             for label, folder in ((b"fixture", fixture), (b"grader", grader)):
                 h.update(b"\0" + label + b"\0")
                 if folder:

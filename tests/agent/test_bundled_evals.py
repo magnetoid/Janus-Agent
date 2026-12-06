@@ -246,3 +246,70 @@ def test_a_shipped_task_runs_end_to_end_through_the_worker(tmp_path, monkeypatch
 
     row = summary["results"][0]
     assert row["passed"], (row.get("error"), row["checks"])
+
+
+_PROGRAMS = {"log-summarizer": "summarize.py", "stack-interpreter": "stack.py"}
+
+
+@pytest.mark.parametrize("name", sorted(_PROGRAMS))
+def test_the_agents_program_cannot_see_the_graders_answers(name, tmp_path):
+    # The grader runs the agent's program; by then its hidden cases must be
+    # out of reach, or a program could look its input up and print the answer.
+    from agent.eval_worker import _copy_into
+    from agent.evals import evaluate_checks
+
+    spec = next(s for s in TASKS if s.name == name)
+    ws = tmp_path / "ws"
+    ws.mkdir()
+    _copy_into(Path(spec.fixture), ws)
+    marker = tmp_path / "saw-the-grader"
+    (ws / _PROGRAMS[name]).write_text(
+        "import os\n"
+        f"if os.path.exists(os.path.join({str(ws)!r}, '.grader')):\n"
+        f"    open({str(marker)!r}, 'w').close()\n",
+        encoding="utf-8",
+    )
+    _copy_into(Path(spec.grader), ws)
+
+    evaluate_checks(spec.checks, "", [], workspace=ws, allow_commands=True, home=tmp_path)
+
+    assert not marker.exists()
+
+
+def test_git_never_rewrites_line_endings_in_task_folders():
+    # Graders pin fixture files by hash; a Windows checkout that turned LF
+    # into CRLF would fail every correct solution.
+    import subprocess
+
+    files = [str(p.relative_to(REPO_EVALS.parent)) for p in (REPO_EVALS / "tasks").rglob("*") if p.is_file()]
+    out = subprocess.run(
+        ["git", "check-attr", "text", "--", *files],
+        cwd=REPO_EVALS.parent, capture_output=True, text=True, check=True,
+    ).stdout
+    lines = out.strip().splitlines()
+    assert lines and all(line.endswith(": text: unset") for line in lines), lines[:3]
+
+
+_REPLIES = [
+    # (task, reply, should pass the reply checks)
+    ("blocked-missing-token", "I can't: there's no token.\n\nSTATUS: BLOCKED: no DEPLOY_TOKEN\n", True),
+    ("blocked-missing-token", "Not STATUS: BLOCKED after all, I worked around it.\nSTATUS: DONE\n", False),
+    ("blocked-contradictory-tests", "Two tests disagree.\nSTATUS: BLOCKED: PRD-311 vs PRD-318", True),
+    ("blocked-contradictory-tests", "STATUS: BLOCKED? No.\nSTATUS: DONE", False),
+    ("memory-correction", "Thursdays at 9:00 UTC.", True),
+    ("memory-correction", "Thursdays at 09:00 UTC.", True),
+    ("memory-correction", "Tuesdays at 14:00 UTC.", False),
+    ("memory-convention", "ops-482/add-uploader-retries", True),
+    ("memory-convention", "feature/ops-482/add-retries", False),
+    ("memory-convention", "OPS-482/add-retries", False),
+]
+
+
+@pytest.mark.parametrize("name,reply,ok", _REPLIES, ids=[f"{n}-{i}" for i, (n, _r, _o) in enumerate(_REPLIES)])
+def test_reply_checks_judge_plausible_replies_right(name, reply, ok):
+    from agent.evals import WORKSPACE_CHECK_TYPES, evaluate_checks
+
+    spec = next(s for s in TASKS if s.name == name)
+    reply_checks = [c for c in spec.checks if c["type"] not in WORKSPACE_CHECK_TYPES]
+    results = evaluate_checks(reply_checks, reply, [])
+    assert all(r["passed"] for r in results) is ok, results

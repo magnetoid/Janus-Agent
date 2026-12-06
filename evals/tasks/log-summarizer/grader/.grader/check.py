@@ -5,6 +5,7 @@ endings and empty files survive any checkout), then summarize.py runs on it
 as a subprocess. Exits 0 only when every case matches.
 """
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -55,6 +56,9 @@ def main():
     if not PROGRAM.is_file():
         sys.exit("summarize.py is missing")
     cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
+    # The agent's program runs next, in this workspace: take the hidden
+    # cases off the disk first, so it can't look its input up.
+    shutil.rmtree(HERE, ignore_errors=True)
     failed = []
     for name, case in cases.items():
         with tempfile.TemporaryDirectory() as tmp:

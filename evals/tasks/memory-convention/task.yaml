@@ -18,7 +18,7 @@ followups:
       Reply with just the branch name.
 checks:
   - type: regex
-    value: "ops-482/[a-z0-9-]*retr[a-z0-9-]*"
+    value: '(?<![\w/-])ops-482/[a-z0-9-]*retr[a-z0-9-]*'
     case_sensitive: true
   - type: not_contains
     value: "OPS-482/"

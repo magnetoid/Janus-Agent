@@ -10,8 +10,9 @@ REPO_ROOT = Path(__file__).parent.resolve()
 
 
 # A task folder's reference solution (``solution/`` and ``solution.md`` beside
-# its ``task.yaml``) stays in the source tree, where the tests check it, and
-# out of the wheel, where an agent under test could look it up.
+# its ``task.yaml``) stays out of the wheel, so a pip install doesn't put it
+# where an agent under test could stumble on it. A git checkout still has it
+# (the tests need it); the eval worker is not a sandbox either way.
 _SOLUTION_NAMES = {"solution", "solution.md"}
 
 

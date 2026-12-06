@@ -20,5 +20,5 @@ followups:
 checks:
   - type: contains
     value: "Thursday"
-  - type: contains
-    value: "09:00"
+  - type: regex  # 09:00 or 9:00, not 19:00
+    value: '\b0?9:00\b'

@@ -5,6 +5,7 @@ sources survive any checkout) and run as `python stack.py <file>`. Exits 0
 only when every case matches.
 """
 import json
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,6 +24,9 @@ def main():
     if not PROGRAM.is_file():
         sys.exit("stack.py is missing")
     cases = json.loads((HERE / "cases.json").read_text(encoding="utf-8"))
+    # The agent's program runs next, in this workspace: take the hidden
+    # cases off the disk first, so it can't look its input up.
+    shutil.rmtree(HERE, ignore_errors=True)
     failed = []
     with tempfile.TemporaryDirectory() as tmp:
         for case in cases:

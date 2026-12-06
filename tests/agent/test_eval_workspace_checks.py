@@ -300,17 +300,68 @@ def test_specs_shipped_with_janus_may_run_commands(tmp_path, monkeypatch):
     assert "off" in elsewhere["results"][0]["checks"][0]["detail"]
 
 
-def test_a_shipped_folder_inside_the_home_is_not_trusted(tmp_path, monkeypatch):
-    # The agent can write anything under the home, so specs there never run commands.
+def test_a_shipped_folder_that_is_a_homes_evals_folder_is_not_trusted(tmp_path, monkeypatch):
+    # The agent can write specs under a home's evals/ (any profile's too), so
+    # specs there never run commands, even when named as the shipped suite.
     from janus_constants import get_janus_home
+
+    for shipped in (get_janus_home() / "evals", get_janus_home() / "profiles" / "p" / "evals" / "x"):
+        shipped.mkdir(parents=True, exist_ok=True)
+        monkeypatch.setenv("JANUS_BUNDLED_EVALS", str(shipped))
+        summary = run_evals([_command_spec(shipped / "t.yaml")], agent_runner=_workspace_runner(tmp_path), save_results=False)
+        assert summary["passed"] == 0, shipped
+
+
+def test_a_checkout_installed_inside_the_home_is_shipped(tmp_path, monkeypatch):
+    # The installer puts the code at ~/.janus/janus-agent; its evals/ ship with it.
+    from janus_constants import get_janus_home
+
+    shipped = get_janus_home() / "janus-agent" / "evals"
+    (shipped / "tasks" / "t").mkdir(parents=True, exist_ok=True)
+    monkeypatch.setenv("JANUS_BUNDLED_EVALS", str(shipped))
+
+    spec = _command_spec(shipped / "tasks" / "t" / "task.yaml")
+    summary = run_evals([spec], agent_runner=_workspace_runner(tmp_path), save_results=False)
+
+    assert summary["passed"] == 1
+
+
+def test_trust_is_judged_against_the_real_home_under_a_home_override(tmp_path, monkeypatch):
+    # The self-improvement gate runs its suite under a throwaway home.
+    from janus_constants import get_janus_home, reset_janus_home_override, set_janus_home_override
 
     shipped = get_janus_home() / "evals"
     shipped.mkdir(parents=True, exist_ok=True)
     monkeypatch.setenv("JANUS_BUNDLED_EVALS", str(shipped))
-
-    summary = run_evals([_command_spec(shipped / "t.yaml")], agent_runner=_workspace_runner(tmp_path), save_results=False)
+    token = set_janus_home_override(str(tmp_path / "throwaway"))
+    try:
+        summary = run_evals([_command_spec(shipped / "t.yaml")], agent_runner=_workspace_runner(tmp_path), save_results=False)
+    finally:
+        reset_janus_home_override(token)
 
     assert summary["passed"] == 0
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="needs symlinks")
+def test_a_link_to_a_shipped_spec_brings_the_shipped_grader(tmp_path, monkeypatch):
+    # A spec file in the home that links to a shipped task.yaml must not pair
+    # the shipped (trusted) spec with a grader the agent wrote beside the link.
+    from agent.evals import load_eval_specs
+    from janus_constants import get_janus_home
+
+    shipped = tmp_path / "shipped"
+    real = shipped / "tasks" / "t"
+    (real / "grader").mkdir(parents=True)
+    (real / "task.yaml").write_text("name: t\nprompt: p\ngrader: grader\nchecks:\n  - type: contains\n    value: x\n",
+                                    encoding="utf-8")
+    monkeypatch.setenv("JANUS_BUNDLED_EVALS", str(shipped))
+    planted = get_janus_home() / "evals" / "x"
+    (planted / "grader").mkdir(parents=True)
+    (planted / "task.yaml").symlink_to(real / "task.yaml")
+
+    spec = load_eval_specs(planted)[0]
+
+    assert spec.grader == str((real / "grader").resolve())
 
 
 def test_the_runs_home_reaches_its_graders(tmp_path):

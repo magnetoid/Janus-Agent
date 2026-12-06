@@ -363,3 +363,11 @@ def test_editing_a_fixture_or_grader_file_changes_the_hash(tmp_path):
     after_fixture = et._suite_hash([spec])
 
     assert len({before, after_grader, after_fixture}) == 3
+
+
+def test_a_tasks_run_settings_are_part_of_the_hash(tmp_path):
+    # A hint in the system prompt or fewer tools makes a different task.
+    base = et._suite_hash([_task(tmp_path)])
+    for change in ({"system": "the answer is 42"}, {"toolsets": ["file"]}, {"max_iterations": 3},
+                   {"use_memory": True}, {"model": "other"}):
+        assert et._suite_hash([_task(tmp_path, **change)]) != base, change

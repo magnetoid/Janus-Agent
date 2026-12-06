@@ -341,19 +341,42 @@ def tuning_specs() -> List["EvalSpec"]:
     return [s for s in gate_specs() if not getattr(s, "held_out", False)]
 
 
+def _home_eval_dirs() -> List[Path]:
+    """Every ``evals/`` folder of a Janus home: where the agent can write specs.
+
+    The live home, the one ``JANUS_HOME`` names (the real one, even while a
+    throwaway home overrides it), the root home and each of its profiles.
+    """
+    from janus_constants import get_default_janus_root
+
+    homes = [get_janus_home(), get_default_janus_root()]
+    env_home = os.environ.get("JANUS_HOME", "").strip()
+    if env_home:
+        homes.append(Path(env_home))
+    dirs = [h / "evals" for h in homes]
+    try:
+        dirs += [p / "evals" for p in (get_default_janus_root() / "profiles").iterdir() if p.is_dir()]
+    except OSError:
+        pass
+    return dirs
+
+
 def shipped_with_janus(spec: "EvalSpec") -> bool:
     """True when ``spec`` was loaded from the specs that ship with Janus.
 
-    Only those may run ``command`` checks on their own: the agent can write
-    specs under the home (``$JANUS_HOME/evals``), so a shipped folder found
-    inside the home counts as the home's.
+    Only those may run ``command`` checks on their own. The agent can write
+    specs in a home's ``evals/`` folder, so a shipped folder found there
+    counts as the home's. A checkout installed inside the home (the
+    installer's ``~/.janus/janus-agent``) is shipped: whoever can edit its
+    evals can edit its code.
     """
     if not spec.source_file:
         return False
     try:
         shipped = bundled_evals_dir().resolve()
-        if shipped.is_relative_to(get_janus_home().resolve()):
-            return False
+        for home_evals in _home_eval_dirs():
+            if shipped.is_relative_to(home_evals.resolve()):
+                return False
         return Path(spec.source_file).resolve().is_relative_to(shipped)
     except (OSError, ValueError):
         return False
@@ -413,7 +436,9 @@ def load_eval_specs(path: Optional[Path] = None) -> List[EvalSpec]:
         if not isinstance(items, list):
             raise ValueError(f"{f}: expected a spec mapping or 'evals:' list")
         for item in items:
-            spec = _spec_from_dict(item, source_file=str(f))
+            # Resolved, so a link to a spec brings that spec's own fixture and
+            # grader, and is judged by where the spec really lives.
+            spec = _spec_from_dict(item, source_file=str(f.resolve()))
             if spec.name in seen:
                 raise ValueError(f"duplicate eval name '{spec.name}' ({f})")
             seen.add(spec.name)
