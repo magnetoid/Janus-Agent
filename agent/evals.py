@@ -604,8 +604,8 @@ def _sum_known(values: List[Any]) -> Optional[float]:
 def _run_spec_turns(spec: EvalSpec, make_agent: Callable[[EvalSpec], Any]) -> Dict[str, Any]:
     """Run ``spec.prompt``, then its followups; returns one run dict.
 
-    A followup continues the conversation, or with ``new_session`` starts a
-    fresh agent. The result is the last turn's, with every session's messages
+    A followup continues the conversation, or with ``new_session`` ends the
+    current session (so memory providers save it) and starts a fresh agent. The result is the last turn's, with every session's messages
     in order, ``api_calls`` summed over turns, and the session totals (tokens,
     cost) summed over sessions. A spec without followups returns its one turn
     as AIAgent returned it.
@@ -619,6 +619,11 @@ def _run_spec_turns(spec: EvalSpec, make_agent: Callable[[EvalSpec], Any]) -> Di
     for followup in spec.followups:
         if followup.get("new_session"):
             sessions.append(run)
+            # End the session the way a real one ends, so memory providers
+            # save what it taught them before the next session looks.
+            end = getattr(agent, "shutdown_memory_provider", None)
+            if end is not None:
+                end(run.get("messages") or [])
             agent = make_agent(spec)
             run = agent.run_conversation(followup["prompt"], system_message=spec.system)
         else:

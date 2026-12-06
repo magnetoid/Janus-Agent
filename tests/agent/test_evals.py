@@ -417,7 +417,13 @@ def _fake_agents(cost_status="estimated"):
     class Agent:
         def __init__(self):
             self.turns = []
+            self.ended_with = None
+            self.agents_when_ended = None
             agents.append(self)
+
+        def shutdown_memory_provider(self, messages=None):
+            self.ended_with = messages
+            self.agents_when_ended = len(agents)
 
         def run_conversation(self, prompt, system_message=None, conversation_history=None):
             history = list(conversation_history or [])
@@ -467,6 +473,22 @@ class TestFollowups:
         assert agents[1].turns == [("next day", [])]
         # Both sessions' messages, in order.
         assert [m["content"] for m in run["messages"]] == ["say hi", "re: say hi", "next day", "re: next day"]
+
+    def test_new_session_followup_ends_the_previous_session_first(self):
+        # Memory providers save what a session taught them when it ends, so the
+        # next session can recall it only if the first one ended before it.
+        from agent.evals import _run_spec_turns
+
+        agents, make = _fake_agents()
+        spec = _spec(followups=[
+            {"prompt": "more", "new_session": False},
+            {"prompt": "next day", "new_session": True},
+        ])
+        _run_spec_turns(spec, make)
+
+        first = agents[0]
+        assert [m["content"] for m in first.ended_with] == ["say hi", "re: say hi", "more", "re: more"]
+        assert first.agents_when_ended == 1  # before the next agent was made
 
     def test_followup_run_adds_up_calls_tokens_and_cost(self):
         from agent.evals import _run_spec_turns

@@ -234,8 +234,10 @@ def run_spec_isolated(
     them. Raises ``RuntimeError`` when the run times out, when the child ends
     without a result, or when the agent could not run.
     """
-    home = Path(home)
-    workspace = Path(workspace)
+    # Absolute, because the child starts in the workspace: a relative path
+    # handed to it would name a directory inside the workspace.
+    home = Path(os.path.abspath(home))
+    workspace = Path(os.path.abspath(workspace))
     root = workspace.resolve()
     if spec.fixture:
         _copy_into(Path(spec.fixture), root)

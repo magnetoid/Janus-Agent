@@ -206,6 +206,25 @@ def test_child_writes_land_in_workspace_parent_cwd_and_env_unchanged(tmp_path, h
     assert dict(os.environ) == env_before
 
 
+def test_relative_home_and_workspace_mean_the_callers_directories(tmp_path, monkeypatch):
+    # The child starts in the workspace, so a relative path handed to it as is
+    # would name a directory inside the workspace instead.
+    monkeypatch.chdir(tmp_path)
+    Path("shared-home").mkdir()
+    Path("ws").mkdir()
+    child = _fake_child(tmp_path, """
+        open(os.path.join(os.environ["JANUS_HOME"], "note"), "w").write("x")
+        open(os.path.join(os.environ["TERMINAL_CWD"], "out"), "w").write("x")
+        result = {"final_response": "ok", "messages": []}
+    """)
+
+    run_spec_isolated(_spec(), home=Path("shared-home"), workspace=Path("ws"), timeout_s=30, child_argv=child)
+
+    assert (tmp_path / "shared-home" / "note").exists()
+    assert (tmp_path / "ws" / "out").exists()
+    assert not (tmp_path / "ws" / "shared-home").exists()
+
+
 def test_grader_absent_during_run(tmp_path, home, workspace):
     task = tmp_path / "task"
     (task / "fixture").mkdir(parents=True)
