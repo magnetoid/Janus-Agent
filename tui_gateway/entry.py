@@ -271,6 +271,12 @@ def main():
         _log_exit("startup write failed (broken stdout pipe before first event)")
         sys.exit(0)
 
+    # The built-in tools, before any request can build an agent: it takes its
+    # tool list once. After ``gateway.ready``, so the shell shows up first.
+    from tools.registry import discover_builtin_tools
+
+    discover_builtin_tools()
+
     for raw in sys.stdin:
         line = raw.strip()
         if not line:

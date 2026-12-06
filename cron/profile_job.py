@@ -53,6 +53,10 @@ def main(argv: list[str]) -> int:
     from cron.scheduler import _run_job_impl
 
     try:
+        # A fresh process: without this the agent gets only a few of its tools.
+        from tools.registry import discover_builtin_tools
+
+        discover_builtin_tools()
         with use_cron_home(payload["cron_home"]):
             success, output, final_response, error = _run_job_impl(job)
     except Exception as exc:

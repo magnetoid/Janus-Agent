@@ -5013,7 +5013,11 @@ def main(
     """
     print("🤖 AI Agent with Tool Calling")
     print("=" * 50)
-    
+
+    from tools.registry import discover_builtin_tools
+
+    discover_builtin_tools()
+
     # Handle tool listing
     if list_tools:
         from model_tools import get_all_tool_names, get_available_toolsets
