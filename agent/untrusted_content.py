@@ -37,6 +37,8 @@ _UNTRUSTED_NOTE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_MAX_SANITIZE_PASSES = 10
+
 _fencing_resolved = False
 _cached_fencing_enabled = True
 
@@ -83,10 +85,17 @@ def sanitize_untrusted(text: str) -> str:
     """
     if not text:
         return text
-    text = sanitize_context(text)
-    text = _UNTRUSTED_TAG_RE.sub('', text)
-    text = _UNTRUSTED_NOTE_RE.sub('', text)
-    return text
+    # Removing a tag can join what was around it into another one
+    # (``</untru</untrusted-content>sted-content>``), so repeat until stable.
+    for _ in range(_MAX_SANITIZE_PASSES):
+        clean = sanitize_context(text)
+        clean = _UNTRUSTED_TAG_RE.sub('', clean)
+        clean = _UNTRUSTED_NOTE_RE.sub('', clean)
+        if clean == text:
+            return text
+        text = clean
+    # Nested this deep it's an attack: leave no tag or note standing.
+    return text.replace("<", "&lt;").replace("[", "(")
 
 
 def fence_untrusted(text: str, source: str = "") -> str:
