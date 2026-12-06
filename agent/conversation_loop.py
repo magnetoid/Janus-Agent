@@ -2086,6 +2086,12 @@ def run_conversation(
                         agent.session_estimated_cost_usd += float(cost_result.amount_usd)
                     agent.session_cost_status = cost_result.status
                     agent.session_cost_source = cost_result.source
+                    if cost_result.status == "unknown":
+                        # The status above is the last call's, so a later
+                        # priced call would hide this one; the count doesn't.
+                        agent.session_cost_unpriced_calls = (
+                            getattr(agent, "session_cost_unpriced_calls", 0) + 1
+                        )
 
                     # B-PR2: append this turn to the persistent cost ledger.
                     cost_ledger.record_turn(
@@ -4879,6 +4885,7 @@ def run_conversation(
         "estimated_cost_usd": agent.session_estimated_cost_usd,
         "cost_status": agent.session_cost_status,
         "cost_source": agent.session_cost_source,
+        "cost_unpriced_calls": getattr(agent, "session_cost_unpriced_calls", 0),
         "session_id": agent.session_id,
     }
     if agent._tool_guardrail_halt_decision is not None:

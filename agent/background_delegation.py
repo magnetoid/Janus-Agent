@@ -325,6 +325,15 @@ class BackgroundDelegationManager:
                     parent.session_cost_source = "subagent"
             except Exception:
                 pass
+        unpriced = entry.get("_child_unpriced_calls")
+        if isinstance(unpriced, int) and unpriced > 0 and parent is not None:
+            current = getattr(parent, "session_cost_unpriced_calls", 0)
+            try:
+                parent.session_cost_unpriced_calls = (
+                    current if isinstance(current, int) else 0
+                ) + unpriced
+            except Exception:
+                logger.debug("background delegation unpriced-call rollup failed", exc_info=True)
         row = self._db.get_delegation(did) or {
             "id": did, "goal": record["goal"], "status": status,
             "summary": entry.get("summary"), "error": entry.get("error"),

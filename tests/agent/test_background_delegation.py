@@ -86,6 +86,19 @@ def test_start_returns_a_handle_before_the_child_finishes(db):
     assert _wait(lambda: mgr.running_count() == 0)
 
 
+def test_unpriced_child_calls_reach_the_parent(db):
+    mgr = _manager(db, sink=None)
+    parent = SimpleNamespace(session_id="parent-1", session_estimated_cost_usd=0.0,
+                             session_cost_unpriced_calls=1)
+    mgr.start(child=FakeChild(), goal="summarise", parent_agent=parent,
+              run_child=lambda: _entry(_child_unpriced_calls=2), role="leaf", model="m")
+    assert _wait(lambda: mgr.running_count() == 0)
+    assert parent.session_cost_unpriced_calls == 3
+    bg_queue = bg._default_queue()
+    while not bg_queue.empty():
+        bg_queue.get_nowait()
+
+
 def test_completion_is_recorded_and_announced_on_the_completion_queue(db):
     events = []
     mgr = _manager(db, sink=None)

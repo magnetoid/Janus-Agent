@@ -364,3 +364,30 @@ class TestCostAndFalseDone:
         assert row["claimed_done"] is True
         assert summary["cost_usd"] is None and summary["cost_per_pass"] is None
         assert summary["cost_unknown_runs"] == 1
+
+    def test_answer_kept_from_a_housekeeping_turn_is_a_claim(self):
+        # The model wrote its answer beside a todo or memory call, then sent an
+        # empty reply; the loop keeps the earlier answer as the final one.
+        run = _run(turn_exit_reason="fallback_prior_turn_content")
+        row = run_evals([_spec(checks=_FAILING)], agent_runner=lambda s: run, save_results=False)["results"][0]
+        assert row["claimed_done"] is True
+
+    def test_recovered_partial_stream_is_not_a_claim(self):
+        # The stream broke off mid-answer; the harness kept what had arrived.
+        run = _run(turn_exit_reason="partial_stream_recovery")
+        row = run_evals([_spec(checks=_FAILING)], agent_runner=lambda s: run, save_results=False)["results"][0]
+        assert row["claimed_done"] is False
+
+    def test_subscription_route_cost_is_unknown_not_free(self):
+        run = _run(estimated_cost_usd=0.0, cost_status="included")
+        row = run_evals([_spec()], agent_runner=lambda s: run, save_results=False)["results"][0]
+        assert row["cost_usd"] is None
+        assert row["cost_status"] == "included"
+
+    def test_any_unpriced_call_makes_the_run_cost_unknown(self):
+        # The last call was priced and an earlier one was not, so the total
+        # covers only part of the spend.
+        run = _run(estimated_cost_usd=0.01, cost_status="estimated", cost_unpriced_calls=1)
+        summary = run_evals([_spec()], agent_runner=lambda s: run, save_results=False)
+        assert summary["results"][0]["cost_usd"] is None
+        assert summary["cost_unknown_runs"] == 1

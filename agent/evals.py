@@ -291,26 +291,44 @@ def _default_agent_runner(spec: EvalSpec) -> Dict[str, Any]:
     return agent.run_conversation(spec.prompt, system_message=spec.system)
 
 
+# Exit reasons, besides a text reply, where the model rather than the harness
+# ended the turn: it put its answer beside a housekeeping tool call (todo,
+# memory) and then sent nothing more, so the loop kept that answer.
+_MODEL_ENDED_TURN_REASONS = frozenset({"fallback_prior_turn_content"})
+
+
 def _claimed_done(run: Dict[str, Any]) -> bool:
     """True when the model itself ended its turn with an answer.
 
-    False when the harness stopped the run, even with a closing message of
-    its own (iteration or cost budget, tool guardrail, a recovered partial
-    stream, an interrupt), and when the runner raised. A runner that reports
-    less falls back to ``completed``, then to whether there is an answer.
+    The loop's exit reason decides. A text reply (any finish reason) is a
+    claim even on the last allowed call, where ``completed`` is False. The
+    harness stopping the run is not, even with a closing message of its own
+    (iteration or cost budget, tool guardrail, a recovered partial stream, an
+    interrupt), and neither is a runner that raised. A runner that reports no
+    reason falls back to ``completed``, then to whether there is an answer.
     """
-    if run.get("interrupted") or ("completed" in run and not run.get("completed")):
+    if run.get("interrupted") or run.get("failed"):
         return False
     reason = run.get("turn_exit_reason")
     if isinstance(reason, str) and reason:
-        return reason.startswith("text_response")
-    return bool(run.get("completed") or run.get("final_response"))
+        return reason.startswith("text_response(") or reason in _MODEL_ENDED_TURN_REASONS
+    if "completed" in run:
+        return bool(run.get("completed"))
+    return bool(run.get("final_response"))
 
 
 def _run_cost_usd(run: Dict[str, Any]) -> Optional[float]:
-    """The run's spend; None when the model is unpriced or the runner didn't say."""
+    """The run's spend, or None when it is not fully known.
+
+    None when the runner didn't say; when any model call in the run, its own
+    or a delegated child's, had no price, since the total then covers only
+    part of the spend; and on subscription routes ("included"), where $0
+    would make extra calls look free.
+    """
     cost = run.get("estimated_cost_usd")
-    if cost is None or run.get("cost_status") == "unknown":
+    if cost is None or run.get("cost_status") in ("unknown", "included"):
+        return None
+    if _run_count(run, "cost_unpriced_calls"):
         return None
     try:
         return round(float(cost), 6)
@@ -387,6 +405,8 @@ def run_evals(
             "output_tokens": _run_count(run, "output_tokens"),
             "cache_read_tokens": _run_count(run, "cache_read_tokens"),
             "cost_usd": _run_cost_usd(run),
+            "cost_status": run.get("cost_status") if isinstance(run.get("cost_status"), str) else None,
+            "cost_unpriced_calls": _run_count(run, "cost_unpriced_calls"),
         })
         say(f"  {'PASS' if passed else 'FAIL'} ({duration}s)")
 

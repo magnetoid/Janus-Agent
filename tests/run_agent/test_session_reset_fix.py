@@ -118,3 +118,12 @@ class TestResetSessionState:
         agent.reset_session_state()
 
         assert agent._user_turn_count == 0
+
+    def test_unpriced_call_count_cleared_on_reset(self):
+        """A new session must not inherit the old one's unpriced model calls."""
+        agent = _make_minimal_agent()
+        agent.session_cost_unpriced_calls = 4
+
+        agent.reset_session_state()
+
+        assert agent.session_cost_unpriced_calls == 0

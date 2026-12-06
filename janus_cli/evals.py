@@ -85,7 +85,7 @@ def _false_done_and_cost_lines(summary) -> list[str]:
         done_line = "false-done: no run said it was done"
     cost = summary.get("cost_usd")
     if cost is None:
-        return [done_line, "cost: unknown (no run reported a priced model)"]
+        return [done_line, "cost: unknown (no run was fully priced)"]
     per_pass = summary.get("cost_per_pass")
     cost_line = f"cost: ${cost:.4f} total, " + (
         f"${per_pass:.4f} per pass" if per_pass is not None else "no passes"
