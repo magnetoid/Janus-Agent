@@ -1,0 +1,8 @@
+\ Output before a run-time error stays; the error stops the program.
+\ The error names the line of the "/" that failed, inside ratio.
+: ratio ( a b -- a/b )
+  / ;
+10 2 ratio .
+." about to fail" cr
+1 0 ratio .
+." never printed" cr

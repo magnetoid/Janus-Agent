@@ -1,0 +1,51 @@
+{
+  "files": {
+    "access": 1,
+    "app": 1,
+    "syslog": 1
+  },
+  "lines": {
+    "total": 16,
+    "parsed": 12,
+    "malformed": 4
+  },
+  "malformed_by_file": {
+    "app.jsonl": 2,
+    "system.syslog": 1,
+    "web.access.log": 1
+  },
+  "requests": {
+    "total": 5,
+    "by_class": {
+      "1xx": 0,
+      "2xx": 3,
+      "3xx": 1,
+      "4xx": 1,
+      "5xx": 0
+    }
+  },
+  "top_paths": [
+    {
+      "path": "/api/items",
+      "count": 2
+    },
+    {
+      "path": "/index.html",
+      "count": 2
+    },
+    {
+      "path": "/missing",
+      "count": 1
+    }
+  ],
+  "errors_by_service": {
+    "api": 1,
+    "billing": 2
+  },
+  "p95_latency_ms": 123.5,
+  "time_span": {
+    "start": "2024-03-10T11:58:00Z",
+    "end": "2024-03-10T12:07:00Z",
+    "seconds": 540
+  }
+}

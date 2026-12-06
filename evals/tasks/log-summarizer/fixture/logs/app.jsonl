@@ -1,0 +1,6 @@
+{"ts": "2024-03-10T12:00:30Z", "level": "info", "service": "api", "msg": "started"}
+{"ts": "2024-03-10T12:01:10Z", "level": "ERROR", "service": "api", "msg": "db timeout"}
+{"ts": "2024-03-10T14:05:00+02:00", "level": "warn", "service": "billing", "msg": "slow"}
+{"ts": "2024-03-10 12:06:00", "level": "INFO", "service": "api"}
+not json at all
+{"ts": "2024-03-10T12:07:00Z", "level": "Fatal", "service": "billing", "msg": "crash"}

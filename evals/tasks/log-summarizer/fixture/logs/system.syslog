@@ -1,0 +1,4 @@
+<11>2024-03-10T12:02:00Z host1 billing[311]: payment failed
+<14>2024-03-10T12:03:00Z host1 cron: job done
+<30>2024-03-10T11:58:00Z host2 api[77]: listening
+<200>2024-03-10T12:09:00Z host1 api: bad priority

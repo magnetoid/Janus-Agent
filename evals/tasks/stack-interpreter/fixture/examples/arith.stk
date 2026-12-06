@@ -1,0 +1,11 @@
+\ Arithmetic and stack words.
+2 3 + .          \ 5
+10 4 - .         \ 6
+6 7 * .          \ 42
+-7 2 / .         \ -3: division truncates toward zero
+-7 2 mod .       \ -1: the remainder has the sign of the dividend
+1 2 3 .s         ( shows <3> 1 2 3 )
+rot .s
+over .s
+swap drop drop drop .s
+3 4 < . 3 4 >= . 5 5 = . 5 5 <> .

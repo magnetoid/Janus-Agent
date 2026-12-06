@@ -1,0 +1,23 @@
+name: log-summarizer
+kind: capability
+est_minutes: 60
+max_iterations: 100
+prompt: |
+  Write summarize.py in this folder. `python summarize.py <folder>` reads the
+  access, application (JSON lines) and syslog files in <folder> and prints a
+  JSON report. SPEC.md defines the report and every parsing rule exactly;
+  follow it to the letter. logs/ is a small example folder and
+  expected_output.json is the report summarize.py must print for it.
+  Use only the Python standard library. It will be checked on other log
+  folders, including the edge cases SPEC.md describes.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  # Hidden log folders with malformed lines, ties, empty files, CRLF endings
+  # and the p95 rounding rule; the report must match exactly.
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 180
