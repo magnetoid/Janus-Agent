@@ -18,6 +18,21 @@ from typing import Any, Callable, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
+# The check types a drafted eval may use: checks on the reply and on the tools
+# called. Listed here rather than derived from evals.CHECK_TYPES, so a new
+# check type never reaches drafts by default. A draft comes from a model
+# reading a transcript; it must never run a command, and it has no workspace
+# for a file check to look at.
+DRAFT_CHECK_TYPES = frozenset({
+    "contains",
+    "not_contains",
+    "regex",
+    "min_length",
+    "max_length",
+    "tool_called",
+    "tool_not_called",
+})
+
 _SYSTEM = (
     "You write a single regression test for an AI agent that just FAILED a task. "
     "Produce a deterministic eval: a prompt that recreates the situation and "
@@ -31,8 +46,8 @@ def _build_prompt(transcript: str, lesson: str) -> str:
         "From this failed session" + (f" and its lesson ({lesson})" if lesson else "") +
         ", write ONE eval as JSON:\n"
         '  {"name": "<kebab-case-id>", "prompt": "<prompt that recreates the '
-        'task>", "checks": [{"type": "<contains|not_contains|regex|tool_called|'
-        'tool_not_called|min_length|max_length>", "value": "<value>"}]}\n'
+        'task>", "checks": [{"type": "<' + "|".join(sorted(DRAFT_CHECK_TYPES)) +
+        '>", "value": "<value>"}]}\n'
         "Return ONLY the JSON object.\n\nSESSION:\n" + transcript
     )
 
@@ -72,6 +87,12 @@ def draft_eval_from_failure(
         if not m:
             return None
         data = json.loads(m.group(0))
+        if any(
+            not isinstance(check, dict) or check.get("type") not in DRAFT_CHECK_TYPES
+            for check in data.get("checks") or []
+        ):
+            logger.debug("eval pin draft rejected: it uses a check type drafts may not use")
+            return None
         data["name"] = _slug(data.get("name", ""))
         return _spec_from_dict(data, source_file="(draft)")
     except Exception as exc:
