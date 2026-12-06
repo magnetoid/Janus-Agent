@@ -17,7 +17,14 @@ are not available to an isolated run.
 child, and stops waiting once the child has written its result or the timeout
 has passed. Either way it then kills the child's process group, so nothing the
 task started outlives the run or changes the workspace while it is graded.
-Only then are the grader's files copied in, so the agent never sees them.
+Only then are the grader's files copied in, so they are not in the workspace
+while the agent works.
+
+This keeps runs apart from each other and from the real home; it is not a
+sandbox. With the local terminal backend the agent runs as the user and can
+read anything the user can, the grader's source included, or tamper with the
+harness's files. Separating doing from grading against a task that tries to
+cheat needs a sandboxed backend.
 """
 
 from __future__ import annotations
@@ -26,12 +33,14 @@ import dataclasses
 import json
 import logging
 import os
+import signal
 import shutil
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -51,6 +60,15 @@ _OUTPUT_TAIL_CHARS = 2000
 # Seconds the child may spend shutting down once its result is written. A
 # stuck non-daemon thread would otherwise keep it alive.
 EXIT_GRACE_SECONDS = 10.0
+
+# Seconds a timed-out child gets to release its sandboxes and background
+# processes after it is asked to stop, before it is killed.
+STOP_GRACE_SECONDS = 15.0
+
+# Every process of a run carries this variable, set to the run's id: the
+# terminal tool starts commands in sessions of their own, out of the worker's
+# process group, and this is how they are found once the run is over.
+_RUN_ID_VAR = "JANUS_EVAL_RUN_ID"
 
 
 # ---------------------------------------------------------------------------
@@ -76,8 +94,8 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
     """Make a throwaway JANUS_HOME from ``base_home``'s config; the caller removes it.
 
     ``overrides`` maps dotted keys (``"agent.max_turns"``) to values set on top
-    of the base config. Only ``config.yaml`` is written: no secrets, memories,
-    skills or sessions, so every suite starts from the same state.
+    of the base config. Only ``config.yaml`` (and an empty ``.env``) is
+    written: no secrets, memories, skills or sessions.
     """
     import yaml
 
@@ -92,6 +110,10 @@ def prepare_home(base_home: Path, *, overrides: Optional[Dict[str, Any]] = None)
 
     home = Path(tempfile.mkdtemp(prefix="janus-eval-home-"))
     try:
+        # An empty .env, so the child's dotenv loading treats the home's
+        # (nothing) as the user's file and a repo .env only fills gaps,
+        # instead of overriding the keys the child inherited.
+        (home / ".env").write_text("", encoding="utf-8")
         if config:
             (home / "config.yaml").write_text(
                 yaml.safe_dump(config, sort_keys=False, allow_unicode=True), encoding="utf-8"
@@ -166,6 +188,30 @@ def _child_argv() -> List[str]:
     return [sys.executable, "-P", "-c", bootstrap, package_root]
 
 
+def _kill_run_processes(run_id: str) -> None:
+    """Kill every process that carries this run's id, wherever it is now."""
+    import psutil
+
+    me = os.getpid()
+    for proc in psutil.process_iter():
+        try:
+            if proc.pid != me and proc.environ().get(_RUN_ID_VAR) == run_id:
+                proc.kill()
+        except (psutil.Error, OSError):
+            continue  # gone, or not ours to read
+
+
+def _ask_to_stop(proc: subprocess.Popen) -> None:
+    """Ask a timed-out child to stop, so it can release what it holds."""
+    if os.name == "nt" or proc.poll() is not None:
+        return  # Windows: terminate() is already a kill
+    try:
+        proc.terminate()
+        proc.wait(timeout=STOP_GRACE_SECONDS)
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+
+
 def _creationflags() -> int:
     if sys.platform == "win32":
         from janus_cli._subprocess_compat import windows_hide_flags
@@ -194,8 +240,10 @@ def run_spec_isolated(
     if spec.fixture:
         _copy_into(Path(spec.fixture), root)
 
+    run_id = uuid.uuid4().hex
     env = dict(os.environ)
     env.update({
+        _RUN_ID_VAR: run_id,
         "JANUS_HOME": str(home),
         "TERMINAL_CWD": str(workspace),
         "JANUS_WRITE_SAFE_ROOT": str(workspace),
@@ -241,9 +289,12 @@ def run_spec_isolated(
                     continue
                 break  # the child exited
         finally:
+            if timed_out:
+                _ask_to_stop(proc)
             # Whatever the task left running goes too, before the workspace
             # is graded.
             _kill_process_tree(proc)
+            _kill_run_processes(run_id)
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -293,6 +344,26 @@ def _write_result(path: Path, result: Dict[str, Any]) -> None:
     os.replace(tmp, path)
 
 
+def _release_task_resources() -> None:
+    """Stop the run's background processes and tear down its sandboxes.
+
+    The parent kills this process once the result is in, which skips atexit
+    handlers, so a persistent docker or cloud sandbox would be left running.
+    """
+    try:
+        from tools.process_registry import process_registry
+
+        process_registry.kill_all()
+    except Exception as exc:
+        logger.warning("eval worker: could not stop background processes: %s", exc)
+    try:
+        from tools.terminal_tool import cleanup_all_environments
+
+        cleanup_all_environments()
+    except Exception as exc:
+        logger.warning("eval worker: could not tear down sandboxes: %s", exc)
+
+
 def child_main(argv: Optional[List[str]] = None) -> int:
     """The worker: run the spec given as JSON on stdin, write the result file.
 
@@ -313,12 +384,17 @@ def child_main(argv: Optional[List[str]] = None) -> int:
         result = run_result if isinstance(run_result, dict) else {}
     except Exception as exc:
         result = {"exception": f"{type(exc).__name__}: {exc}"}
+    _release_task_resources()
     _write_result(result_path, result)
     return 0
 
 
 def run() -> None:
     """Process entry point: run the worker, then make sure the process ends."""
+    if os.name != "nt":
+        # A timed-out run is asked to stop with SIGTERM; exiting through
+        # SystemExit runs the atexit handlers that tear down sandboxes.
+        signal.signal(signal.SIGTERM, lambda signum, frame: sys.exit(128 + signum))
     code = child_main()
     timer = threading.Timer(EXIT_GRACE_SECONDS, os._exit, args=(code,))
     timer.daemon = True

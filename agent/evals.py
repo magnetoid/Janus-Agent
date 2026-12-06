@@ -722,10 +722,11 @@ def run_evals(
     code (tests, a build) runs that code here too.
 
     ``isolated`` runs each spec in a process of its own (``agent.eval_worker``),
-    with ``home`` as its JANUS_HOME and a fresh workspace that is graded and
-    then removed. Without a ``home``, one is made from this home's config and
-    removed when the suite ends. ``timeout_s`` bounds each spec's run; a run
-    that times out is an error. An isolated run takes no ``agent_runner``.
+    with a fresh workspace that is graded and then removed. Each spec gets a
+    fresh JANUS_HOME made from this home's config, unless ``home`` is given:
+    then every spec shares it, for suites that measure what carries over.
+    ``timeout_s`` bounds each spec's run; a run that times out is an error.
+    An isolated run takes no ``agent_runner``.
     """
     if isolated and agent_runner is not None:
         raise ValueError("an isolated run uses the eval worker; it takes no agent_runner")
@@ -735,29 +736,34 @@ def run_evals(
 
     from agent import eval_worker
 
-    suite_home = Path(home) if home is not None else eval_worker.prepare_home(get_janus_home())
     task_timeout = eval_worker.DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
-    workspaces: List[Path] = []
+    # Made for one spec and removed after the next one starts (by then the
+    # spec has been graded) or when the suite ends.
+    scratch: List[Path] = []
 
-    def clear_workspaces() -> None:
-        while workspaces:
-            shutil.rmtree(workspaces.pop(), ignore_errors=True)
+    def clear_scratch() -> None:
+        while scratch:
+            shutil.rmtree(scratch.pop(), ignore_errors=True)
 
     def isolated_runner(spec: EvalSpec) -> Dict[str, Any]:
-        # The previous spec has been graded by now, so its workspace can go.
-        clear_workspaces()
+        clear_scratch()
+        if home is not None:
+            spec_home = Path(home)
+        else:
+            # A fresh home per spec: what one task leaves in its home
+            # (memories, sessions, a changed config) must not reach the next.
+            spec_home = eval_worker.prepare_home(get_janus_home())
+            scratch.append(spec_home)
         workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
-        workspaces.append(workspace)
+        scratch.append(workspace)
         return eval_worker.run_spec_isolated(
-            spec, home=suite_home, workspace=workspace, timeout_s=task_timeout
+            spec, home=spec_home, workspace=workspace, timeout_s=task_timeout
         )
 
     try:
         return _run_suite(specs, isolated_runner, say, save_results, allow_commands)
     finally:
-        clear_workspaces()
-        if home is None:
-            shutil.rmtree(suite_home, ignore_errors=True)
+        clear_scratch()
 
 
 def _run_suite(

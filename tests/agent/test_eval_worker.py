@@ -135,7 +135,7 @@ def test_base_home_untouched(tmp_path):
     home = prepare_home(base, overrides={"agent.max_turns": 3})
     try:
         # Secrets stay where they are: the child inherits the environment.
-        assert not (home / ".env").exists()
+        assert (home / ".env").read_text(encoding="utf-8") == ""
         assert not (home / "auth.json").exists()
         assert not home.resolve().is_relative_to(base.resolve())
         ws = tmp_path / "ws"
@@ -153,6 +153,25 @@ def test_base_home_untouched(tmp_path):
     finally:
         shutil.rmtree(home, ignore_errors=True)
     assert snapshot() == before
+
+
+def test_repo_env_file_does_not_override_inherited_keys(tmp_path, monkeypatch):
+    # The child loads its home's .env, then the repo's .env. With no home
+    # .env the repo's would override the keys the child inherited.
+    from janus_cli.env_loader import load_janus_dotenv
+
+    base = tmp_path / "base"
+    base.mkdir()
+    home = prepare_home(base)
+    try:
+        repo_env = tmp_path / "repo.env"
+        repo_env.write_text("EVAL_WORKER_TEST_KEY=from-the-repo\n", encoding="utf-8")
+        monkeypatch.setenv("EVAL_WORKER_TEST_KEY", "from-the-parent")
+        monkeypatch.setenv("JANUS_HOME", str(home))
+        load_janus_dotenv(janus_home=home, project_env=repo_env)
+        assert os.environ["EVAL_WORKER_TEST_KEY"] == "from-the-parent"
+    finally:
+        shutil.rmtree(home, ignore_errors=True)
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +289,63 @@ def test_a_lingering_child_is_stopped_once_its_result_is_in(tmp_path, home, work
     assert _wait_gone(int(pid_file.read_text(encoding="utf-8")))
 
 
+# The process outlives the worker, so it is no longer in this test's process
+# tree; it carries this run's id, which is what the kill looks for.
+@pytest.mark.live_system_guard_bypass
+def test_processes_in_their_own_session_are_stopped_too(tmp_path, home, workspace):
+    # The terminal tool starts every command in a session of its own, out of
+    # the worker's process group.
+    pid_file = tmp_path / "server.pid"
+    child = _fake_child(tmp_path, f"""
+        p = subprocess.Popen(
+            [sys.executable, "-c", "import time\\nwhile True:\\n    open('tick.txt', 'a').write('x')\\n    time.sleep(0.05)"],
+            start_new_session=True,
+        )
+        with open({str(pid_file)!r}, "w", encoding="utf-8") as fh:
+            fh.write(str(p.pid))
+        time.sleep(0.3)
+        result = {{"final_response": "ok", "messages": []}}
+    """)
+    run_spec_isolated(_spec(), home=home, workspace=workspace, timeout_s=30, child_argv=child)
+    assert _wait_gone(int(pid_file.read_text(encoding="utf-8")))
+    size = (workspace / "tick.txt").stat().st_size
+    time.sleep(0.3)
+    assert (workspace / "tick.txt").stat().st_size == size
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="Windows has no SIGTERM to catch")
+def test_a_timed_out_child_may_clean_up_before_it_is_killed(tmp_path, home, workspace):
+    marker = tmp_path / "cleaned"
+    child = _fake_child(tmp_path, f"""
+        import signal
+        def stop(signum, frame):
+            open({str(marker)!r}, "w").write("yes")
+            sys.exit(143)
+        signal.signal(signal.SIGTERM, stop)
+        time.sleep(60)
+        result = {{}}
+    """)
+    with pytest.raises(RuntimeError, match="timed out"):
+        run_spec_isolated(_spec(), home=home, workspace=workspace, timeout_s=2, child_argv=child)
+    assert marker.read_text(encoding="utf-8") == "yes"
+
+
+def test_child_main_releases_task_resources_before_its_result(tmp_path, monkeypatch):
+    from tools import terminal_tool
+    from tools.process_registry import process_registry
+
+    result_path = tmp_path / "result.json"
+    calls = []
+    monkeypatch.setattr(evals_mod, "_default_agent_runner", lambda spec: {"final_response": "ok", "messages": []})
+    monkeypatch.setattr(process_registry, "kill_all", lambda *a, **k: calls.append(("processes", result_path.exists())) or 0)
+    monkeypatch.setattr(terminal_tool, "cleanup_all_environments", lambda: calls.append(("sandboxes", result_path.exists())))
+    payload = json.dumps({"spec": dataclasses.asdict(_spec())}).encode("utf-8")
+    monkeypatch.setattr(sys, "stdin", io.TextIOWrapper(io.BytesIO(payload), encoding="utf-8"))
+
+    eval_worker.child_main([str(result_path)])
+    assert calls == [("processes", False), ("sandboxes", False)]
+
+
 def test_a_child_that_dies_without_a_result_is_an_error(tmp_path, home, workspace):
     child = _fake_child(tmp_path, """
         print("something broke")
@@ -383,6 +459,23 @@ def test_timeout_kills_child_and_yields_error_row(tmp_path, monkeypatch):
     # The suite's home and the task's workspace are gone too.
     assert len(homes) == 1 and not homes[0].exists()
     assert not Path(cwd_file.read_text(encoding="utf-8")).exists()
+
+
+def test_each_isolated_spec_gets_a_fresh_home(tmp_path, monkeypatch):
+    seen_file = tmp_path / "seen.txt"
+    child = _fake_child(tmp_path, f"""
+        home = os.environ["JANUS_HOME"]
+        note = os.path.join(home, "left-by-an-earlier-task")
+        with open({str(seen_file)!r}, "a", encoding="utf-8") as fh:
+            fh.write(("seen" if os.path.exists(note) else "clean") + "\\n")
+        open(note, "w").write("x")
+        result = {{"final_response": "ok", "messages": []}}
+    """)
+    monkeypatch.setattr(eval_worker, "_child_argv", lambda: child)
+
+    run_evals([_spec(name="a"), _spec(name="b")], save_results=False, isolated=True, timeout_s=30)
+
+    assert seen_file.read_text(encoding="utf-8").split() == ["clean", "clean"]
 
 
 def test_isolated_runs_take_no_injected_runner():
