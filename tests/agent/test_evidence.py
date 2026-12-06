@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from agent.check_commands import check_runs
 from agent.evidence import TurnEvidence
 
 
@@ -68,7 +69,7 @@ def test_a_passing_build_does_not_clear_failing_tests(ev):
     "scripts/run_tests.sh tests/", "bash ./run_tests.sh", "python -m unittest", "python3 tests/test_x.py",
     "npm test", "npm run test:unit", "npx vitest run", "pnpm build", "yarn run build",
     "cargo test", "go test ./...", "go build ./...", "make", "make -C lib test", "./gradlew build", "mvn -q verify",
-    "timeout 60 pytest", "npm run build && npm test", "npx tsc --noEmit", "pytest 2>&1", "/usr/bin/make all",
+    "timeout 60 pytest", "npm run build && tsc", "npx tsc --noEmit", "pytest 2>&1", "/usr/bin/make all",
     "cd a\npytest", "pytest --override-ini='a;b|c'",
 ])
 def test_check_commands_are_recognised(ev, command):
@@ -105,6 +106,38 @@ def test_an_exit_code_that_is_not_the_checks_says_nothing(ev, command):
 
 def test_pipefail_makes_the_pipes_exit_code_count(ev):
     _sh(ev, "set -o pipefail; pytest | tail -5", 1)
+    assert _kinds(ev) == ["failing_check"]
+
+
+@pytest.mark.parametrize("command", [
+    "set -euo pipefail\npytest | tail -5", "set -e -o pipefail && pytest | tee log",
+    "cd app && set -o pipefail && pytest | tail -5", "set +o pipefail; set -o pipefail; pytest | tail -5",
+])
+def test_an_enabled_pipefail_is_recognised(ev, command):
+    _sh(ev, command, 1)
+    assert _kinds(ev) == ["failing_check"]
+
+
+@pytest.mark.parametrize("command", [
+    "pytest | tail -5 # pipefail", "pytest -k pipefail | tail -5", "echo set -o pipefail; pytest | tail -5",
+    "set +o pipefail; pytest | tail -5", "set -o pipefail; set +o pipefail; pytest | tail -5",
+    "set -- -o pipefail; pytest | tail -5", "(set -o pipefail); pytest | tail -5",
+    "set -o pipefail | cat; pytest | tail -5", "cd app && set -o pipefail; pytest | tail -5",
+    "false || set -o pipefail; pytest | tail -5", "pytest | tail -5; set -o pipefail",
+])
+@pytest.mark.parametrize("exit_code", [0, 1])
+def test_a_pipefail_that_is_not_on_says_nothing(command, exit_code):
+    assert [run.outcome for run in check_runs(command, exit_code)] == ["unknown"]
+
+
+@pytest.mark.parametrize("command", ["pytest && make", "npm run build && npm test", "cd a && pytest && make"])
+def test_a_failed_chain_of_different_checks_does_not_say_which_failed(command):
+    assert [run.outcome for run in check_runs(command, 1)] == ["unknown", "unknown"]
+    assert [run.outcome for run in check_runs(command, 0)] == ["pass", "pass"]
+
+
+def test_a_failed_chain_of_one_kind_of_check_is_a_failure_of_that_kind(ev):
+    _sh(ev, "pytest a && pytest b", 1)
     assert _kinds(ev) == ["failing_check"]
 
 

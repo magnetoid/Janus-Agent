@@ -294,6 +294,37 @@ def _head(segment: Segment) -> str:
     return segment.words[0].rsplit("/", 1)[-1]
 
 
+def _sets_pipefail(words: List[str]) -> Optional[bool]:
+    """True when ``set`` turns pipefail on, False when off, None when it does neither."""
+    state = None
+    for option, value in zip(words[1:], words[2:]):
+        if option == "--":
+            break
+        if value == "pipefail" and re.fullmatch(r"[-+][a-zA-Z]*o", option):
+            state = option[0] == "-"
+    return state
+
+
+def _pipefail_on(segments: List[Segment], i: int) -> bool:
+    """Whether pipefail is surely on when ``segments[i]`` runs.
+
+    A ``set`` that may be skipped (after ``||``, in an ``if``) doesn't turn it
+    on, so only setup commands may come before the one that does.
+    """
+    on, only_setup = False, True
+    for j, segment in enumerate(segments[:i]):
+        only_setup = only_setup and _head(segment) in _SETUP
+        change = _sets_pipefail(segment.words) if _head(segment) == "set" else None
+        if change is False:
+            on = False
+        elif change and only_setup and segments[j + 1].op not in ("|", "&"):
+            # After ``&&`` it counts only for the rest of that chain.
+            on = on or segment.op in ("", ";") or (
+                segment.op == "&&" and all(s.op in ("&&", "|") for s in segments[j + 1:i + 1])
+            )
+    return on
+
+
 @dataclass(frozen=True)
 class CheckRun:
     kind: str  # "tests" or "build"
@@ -312,7 +343,7 @@ def check_runs(command: str, exit_code: Optional[int]) -> List[CheckRun]:
         exit_code = None
     runs = []
     segments = parsed.segments
-    pipefail = "pipefail" in command
+    subshell = "(" in command  # what is set inside one ends with it
     for i, segment in enumerate(segments):
         kind = check_kind(segment.words)
         if kind is None:
@@ -326,14 +357,16 @@ def check_runs(command: str, exit_code: Optional[int]) -> List[CheckRun]:
             exit_code is None
             or parsed.background
             or any(s.op in (";", "||", "&") for s in later)
-            or (any(s.op == "|" for s in later) and not pipefail)
+            or (any(s.op == "|" for s in later) and (subshell or not _pipefail_on(segments, i)))
             or any(s.op == "||" for s in segments[start + 1:i + 1])
         ):
             outcome = "unknown"
         elif exit_code == 0:
             outcome = "pass"
         elif all(s.op == "|" and _head(s) in _PASS_THROUGH for s in later) and all(
-            _head(s) in _SETUP or check_kind(s.words) for s in before
+            # An earlier check of the same kind may be the one that failed; of
+            # another kind, and there is no telling which did.
+            _head(s) in _SETUP or check_kind(s.words) == kind for s in before
         ):
             outcome = "fail"
         else:
