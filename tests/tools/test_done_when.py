@@ -145,3 +145,70 @@ def test_plans_stored_before_load():
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text('["a"]', encoding="utf-8")
     assert plan_mode.load_plan("old") == ["a"] and plan_mode.take_criteria("old", "go") == []
+
+
+def _turn(session_id, task_id, message, act=lambda: None):
+    """A turn of a conversation, up to what the model would do; the criteria it ran with."""
+    from agent import conversation_loop
+
+    agent = SimpleNamespace(session_id=session_id, _current_task_id=task_id, _completion_gate=None)
+    found = []
+
+    def inner(*_):
+        found.extend(plan_mode.take_criteria(agent.session_id or task_id, message))
+        act()
+        return {"final_response": "ok", "completed": True}
+
+    with patch.object(conversation_loop, "_run_conversation_inner", inner):
+        conversation_loop.run_conversation(agent, message)
+    return [c.text for c in found]
+
+
+def test_a_plan_is_found_again_when_each_turn_has_its_own_task_id():
+    assert _turn("s", "t1", "do it all", lambda: propose_plan(["a"], task_id="t1", done_when=["pytest -q"])) == []
+    assert _turn("s", "t2", "go") == ["pytest -q"]
+    assert _turn("s", "t3", "go") == []
+
+
+def test_a_later_plan_without_criteria_replaces_them_across_task_ids():
+    _turn("s", "t1", "plan", lambda: propose_plan(["a"], task_id="t1", done_when=["pytest -q"]))
+    _turn("s", "t2", "another", lambda: propose_plan(["b"], task_id="t2"))
+    assert _turn("s", "t3", "go") == []
+
+
+def test_the_approving_turn_looks_its_criteria_up_by_session():
+    from run_agent import AIAgent
+
+    with (
+        patch("run_agent.get_tool_definitions", return_value=[]),
+        patch("run_agent.check_toolset_requirements", return_value={}),
+        patch("run_agent.OpenAI"),
+    ):
+        agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, max_iterations=3)
+    agent.client = MagicMock()
+    agent._cached_system_prompt = "You are helpful."
+    agent.compression_enabled = False
+    message = SimpleNamespace(content="Hi.", tool_calls=None, reasoning_content=None, reasoning=None)
+    agent.client.chat.completions.create.return_value = SimpleNamespace(
+        choices=[SimpleNamespace(message=message, finish_reason="stop")], model="m", usage=None)
+    plan_mode.record_criteria(agent.session_id, ["pytest -q"])
+    with patch.object(agent, "_persist_session"), patch("janus_cli.plugins.invoke_hook", return_value=[]):
+        agent.run_conversation("go")
+    assert [c.text for c in agent._completion_criteria] == ["pytest -q"]
+
+
+def test_a_plan_follows_its_session_through_compression():
+    from agent.conversation_compression import _carry_goal_to_new_session
+
+    plan_mode.record_criteria("old", ["pytest -q"])
+    _carry_goal_to_new_session(MagicMock(), "old", "new")
+    assert [c.text for c in plan_mode.take_criteria("new", "go")] == ["pytest -q"]
+
+
+def test_no_command_is_dropped(delegate):
+    commands = [f"check {i}" for i in range(25)]
+    run = delegate({"status": "pass"}, goal="g", done_when=commands)
+    assert [c.text for c in run.child._completion_criteria] == commands
+    propose_plan(["a"], task_id="many", done_when=commands)
+    assert [c.text for c in plan_mode.take_criteria("many", "go")] == commands
