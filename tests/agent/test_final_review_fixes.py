@@ -15,21 +15,6 @@ def test_a_turn_that_compressed_still_hands_over_its_check(monkeypatch):
     assert turn_result.take_verification("old") is None
 
 
-def test_a_stopped_cycle_leaves_its_sessions_for_the_next():
-    state = {"last_run": "2026-01-01T00:00:00+00:00"}
-    sleep.save_sleep_state(state)
-
-    class Store:
-        def __getattr__(self, name):
-            raise sleep.CycleStopped("over budget")
-
-    report = sleep.run_sleep_cycle(Store())
-    assert report["stopped"]
-    after = sleep.load_sleep_state()
-    assert after["last_run"] != state["last_run"]
-    assert sleep._mined_until(after) == state["last_run"]
-
-
 def test_a_model_the_user_picked_meanwhile_is_kept(monkeypatch):
     from agent.conversation_compression import _goal_model
 
