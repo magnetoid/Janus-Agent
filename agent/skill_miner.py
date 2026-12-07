@@ -195,6 +195,9 @@ def write_skill_draft(proposal: Dict[str, Any], drafts_dir: Optional[Path] = Non
         (scripts / fname).write_text(proposal["script_content"], encoding="utf-8")
     from agent.learning_drafts import mark_skill
     mark_skill(target)
+    from agent.sleep_undo import _drafts_dir, note_draft
+    if drafts_dir == _drafts_dir():
+        note_draft(target.name)
     return target
 
 
