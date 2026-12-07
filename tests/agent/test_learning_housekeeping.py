@@ -79,6 +79,17 @@ def test_the_exit_process_mines_each_session(monkeypatch):
     assert auto_mine._load_mined() == {"a": 8, "b": 8}  # marked by the child, so also when it is cut short
 
 
+def test_a_new_session_does_not_learn_from_the_one_before(monkeypatch):
+    from run_agent import AIAgent
+    agent = AIAgent.__new__(AIAgent)
+    monkeypatch.setattr(agent, "_transition_context_engine_session", lambda **k: None, raising=False)
+    before = list(MESSAGES)
+    agent._session_messages, agent.session_id = before, "new"
+    agent.reset_session_state()
+    assert auto_mine.exit_session(agent)["messages"] == []
+    assert before == MESSAGES  # others may still hold it
+
+
 def test_the_gateway_learns_from_running_and_idle_sessions_once(monkeypatch):
     from types import SimpleNamespace
 
