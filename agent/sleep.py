@@ -495,8 +495,8 @@ def _learn_by_result(
         elif found == "fixed":
             from agent.lessons import record_contrast_lesson
             from agent.turn_result import session_turns
-            gaps = [str(g) for row in session_turns(session_id) if row.get("status") == "fail"
-                    for g in row.get("gaps") or []]
+            gaps = [str(g) for row in session_turns(session_id)
+                    for g in (row.get("sent_back_gaps") or []) + ((row.get("gaps") or []) if row.get("status") == "fail" else [])]
             rec = record_contrast_lesson(msgs, list(dict.fromkeys(gaps)), session_id=session_id, **llm)
             if rec:
                 report["contrast_lessons"].append(rec["lesson"])
