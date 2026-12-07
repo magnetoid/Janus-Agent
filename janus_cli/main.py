@@ -15702,7 +15702,7 @@ Examples:
                         db.close()
                 except Exception:
                     pass
-            ot.record_outcome(sid, args.outcome == "success", skills=skills)
+            ot.record_outcome(sid, args.outcome == "success", skills=skills, source="user")
             print(f"\n  ✓ Recorded {args.outcome} for session {sid or '(unknown)'}"
                   f" (skills: {', '.join(skills) or 'none'}).\n")
             return

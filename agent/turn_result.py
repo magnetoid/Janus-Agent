@@ -15,6 +15,8 @@ from typing import Any, Dict, List
 logger = logging.getLogger(__name__)
 
 _MAX_BYTES = 2_000_000
+# Who may set criteria that count for learning.
+_CREDITED = ("user", "parent", "grader")
 # Result key -> the agent's attribute.
 _FROM_AGENT = {
     "session_id": "session_id",
@@ -132,3 +134,20 @@ def session_turns(session_id: str) -> List[Dict[str, Any]]:
     except OSError:
         return []
     return rows
+
+
+def session_verdict(session_id: str) -> str:
+    """What checking a session's work showed: "pass", "fail", "unverified", or "" if none was checked.
+
+    The last turn with a verdict speaks for the session. Criteria the agent set
+    for itself earn it nothing, either way; failing evidence (a failed test or
+    edit) counts whoever set the criteria.
+    """
+    checked = [row for row in session_turns(session_id) if row.get("checked")]
+    for row in reversed(checked):
+        credited = row.get("criteria_source") in _CREDITED
+        if row.get("status") == "pass" and credited:
+            return "pass"
+        if row.get("status") == "fail" and (credited or row.get("source") == "evidence"):
+            return "fail"
+    return "unverified" if checked else ""
