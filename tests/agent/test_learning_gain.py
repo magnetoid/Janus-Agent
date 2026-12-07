@@ -109,14 +109,40 @@ def test_the_child_sleeps_on_the_grades(monkeypatch, tmp_path):
         seen.update(sessions=sessions, found={i: turn_result.session_result(i) for i in session_ids})
         return {"cost_usd": 0.1}
 
-    payload = json.dumps([{"session_id": "a", "passed": True, "messages": [{"role": "user", "content": "x"}]},
-                          {"session_id": "b", "passed": False, "messages": []}]).encode()
+    payload = json.dumps({"codex_token": "", "sessions": [{"session_id": "a", "passed": True, "messages": [{"role": "user", "content": "x"}]},
+                          {"session_id": "b", "passed": False, "messages": []}]}).encode()
     monkeypatch.setattr(sleep, "run_sleep_cycle", cycle)
     monkeypatch.setattr(sys, "stdin", argparse.Namespace(buffer=argparse.Namespace(read=lambda: payload)))
     monkeypatch.setattr(sys, "argv", ["-c", str(tmp_path / "r.json")])
     lg.sleep_main()
     assert seen["found"] == {"a": "pass", "b": "fail"} and len(seen["sessions"]) == 2
     assert json.loads((tmp_path / "r.json").read_text(encoding="utf-8")) == {"cost_usd": 0.1}
+
+
+@pytest.mark.parametrize("config, token", [("sleep: {provider: openai-codex}", "lent"), ("sleep: {provider: x}", "")])
+def test_the_sleeping_child_is_lent_the_codex_sign_in(monkeypatch, tmp_path, config, token):
+    from janus_cli import auth, runtime_provider
+    (tmp_path / "config.yaml").write_text(config, encoding="utf-8")
+    monkeypatch.setattr(runtime_provider, "resolve_runtime_provider", lambda **k: {"api_key": "lent"})
+    monkeypatch.setattr(auth, "_codex_access_token_is_expiring", lambda *a: False)
+    monkeypatch.setattr(auth, "_lent_codex_token", "")
+    seen = []
+
+    def child(argv, *, input, env, **k):
+        assert "lent" not in str(argv) and "lent" not in env.values()
+        with monkeypatch.context() as m:
+            m.setattr(sys, "stdin", argparse.Namespace(buffer=argparse.Namespace(read=lambda: input)))
+            m.setattr(sys, "argv", argv)
+            lg.sleep_main()
+
+    def cycle(store, *, sessions, session_ids):
+        seen.append((auth.lent_codex_token(), session_ids))
+        return {}
+
+    monkeypatch.setattr(lg.subprocess, "run", child)
+    monkeypatch.setattr(sleep, "run_sleep_cycle", cycle)
+    lg._sleep_in(tmp_path, [{"session_id": "a", "messages": [], "passed": True}])
+    assert seen == [(token, ["a"])]
 
 
 @pytest.mark.parametrize("argv, code", [([], 0), (["--family", "f"], 0), (["--family", "zzz"], 1)])
