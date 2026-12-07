@@ -855,6 +855,7 @@ def _run_conversation_inner(
 
         agent._completion_criteria = take_criteria(effective_task_id, original_user_message)
     completion_gate = agent._completion_gate = CompletionGate.from_config()
+    unsent_check = None  # the gate's message, until the model has been sent it
     
     # Record the execution thread so interrupt()/clear_interrupt() can
     # scope the tool-level interrupt signal to THIS agent's thread only.
@@ -1052,11 +1053,11 @@ def _run_conversation_inner(
             _injected = False
             for _si in range(len(messages) - 1, -1, -1):
                 _sm = messages[_si]
-                # A completion check is last only while it hasn't been sent;
-                # the tool results before it have been, and must not change.
-                if isinstance(_sm, dict) and (
-                    _sm.get("role") == "tool" or (_si == len(messages) - 1 and is_check_message(_sm))
-                ):
+                # What comes before a completion check has been sent and must
+                # not change; once sent, nor must the check.
+                if is_check_message(_sm) and _sm is not unsent_check:
+                    break
+                if isinstance(_sm, dict) and (_sm.get("role") == "tool" or _sm is unsent_check):
                     from agent.prompt_builder import format_steer_marker
                     marker = format_steer_marker(_pre_api_steer)
                     existing = _sm.get("content", "")
@@ -1089,6 +1090,8 @@ def _run_conversation_inner(
                 else:
                     existing = getattr(agent, "_pending_steer", None)
                     agent._pending_steer = (existing + "\n" + _pre_api_steer) if existing else _pre_api_steer
+
+        unsent_check = None  # it goes out with this call
 
         # Prepare messages for API call
         # If we have an ephemeral system prompt, prepend it to the messages
@@ -4577,7 +4580,8 @@ def _run_conversation_inner(
                 if _check:
                     agent._emit_interim_assistant_message(final_msg)
                     agent._stream_needs_break = True
-                    messages.append({"role": "user", "content": _check})
+                    unsent_check = {"role": "user", "content": _check}
+                    messages.append(unsent_check)
                     completion_gate.send_back(final_msg, final_response)
                     final_response = None
                     agent._session_messages = messages
