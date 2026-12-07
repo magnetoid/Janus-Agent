@@ -51,7 +51,7 @@ def finalize_turn(agent: Any, result: Any) -> Any:
         checked = "verification" in result
         _fill(agent, result)
         _latest.pop(result.get("session_id"), None)
-        _latest[result.get("session_id")] = result["verification"]
+        _latest[result.get("session_id")] = {**result["verification"], **_work(agent)}
         while len(_latest) > _MAX_LATEST:
             _latest.pop(next(iter(_latest)), None)
     except Exception as exc:
@@ -62,6 +62,19 @@ def finalize_turn(agent: Any, result: Any) -> Any:
     except Exception as exc:
         logger.debug("turn result: the outcome was not recorded: %s", exc)
     return result
+
+
+def _work(agent: Any) -> Dict[str, Any]:
+    """What a standing goal needs to know about the turn besides how the check went."""
+    evidence = getattr(agent, "_turn_evidence", None)
+    spent = getattr(agent, "session_estimated_cost_usd", 0.0)
+    before = getattr(agent, "_turn_start_cost", spent)
+    priced = isinstance(spent, (int, float)) and isinstance(before, (int, float))
+    fingerprint = evidence.fingerprint() if evidence is not None else ""
+    return {
+        "fingerprint": fingerprint if isinstance(fingerprint, str) else "",
+        "cost_usd": max(0.0, spent - before) if priced else 0.0,
+    }
 
 
 def _keep_reply(agent: Any, result: Dict[str, Any]) -> None:

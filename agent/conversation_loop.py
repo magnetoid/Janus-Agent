@@ -416,6 +416,7 @@ def run_conversation(
     from agent.turn_result import finalize_turn
 
     agent._completion_gate = None
+    agent._turn_start_cost = getattr(agent, "session_estimated_cost_usd", 0.0)
     result = _run_conversation_inner(
         agent, user_message, system_message, conversation_history, task_id, stream_callback, persist_user_message,
     )
