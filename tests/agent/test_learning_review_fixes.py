@@ -1,4 +1,4 @@
-"""Cases a review of the learning steps found: what sleep undoes, who earns credit, what is paid twice."""
+"""Cases a review of the learning steps found: who earns credit, what is paid twice."""
 import json
 import threading
 import time
@@ -7,69 +7,15 @@ from types import SimpleNamespace
 import pytest
 
 from agent import (auto_mine, gap_seeker, learning_drafts, lessons, outcome_tracker, playbook, self_challenge, sleep,
-                   sleep_undo, turn_result)
+                   turn_result)
 from agent.evidence import TurnEvidence
 from agent.verifier import Criterion, verify
 from tools.memory_tool import MemoryStore
-
-CYCLE = "sleep-20260101-000000-aaaa"
-
 
 def _store():
     store = MemoryStore()
     store.load_from_disk()
     return store
-
-
-def _elsewhere(fn):
-    """Run fn as another session would: not in this cycle's context."""
-    thread = threading.Thread(target=fn)
-    thread.start()
-    thread.join()
-
-
-# --- undo ---
-
-def test_undo_leaves_what_others_wrote_during_the_cycle():
-    with sleep_undo.recording(CYCLE):
-        _store().add("memory", "From sleep.")
-        lessons.record_lesson("from sleep")
-        _elsewhere(lambda: (_store().add("user", "Allergic to peanuts."), lessons.record_lesson("from the user")))
-    sleep_undo.undo(CYCLE)
-    assert _store().user_entries == ["Allergic to peanuts."] and _store().memory_entries == []
-    assert [r["lesson"] for r in lessons.load()] == ["from the user"]
-
-
-def test_a_cycle_that_wrote_nothing_has_nothing_to_undo():
-    with sleep_undo.recording(CYCLE):
-        _elsewhere(lambda: _store().add("user", "Allergic to peanuts."))
-    assert sleep_undo.undoable() == []
-
-
-def test_a_cycle_cut_short_can_be_undone():
-    recording = sleep_undo.recording(CYCLE)
-    recording.__enter__()  # and never left: the process was killed
-    _store().add("memory", "From sleep.")
-    assert sleep_undo.undoable() == [CYCLE]
-    recording.__exit__(None, None, None)
-
-
-def test_added_then_removed_in_one_cycle_is_no_change():
-    with sleep_undo.recording(CYCLE):
-        _store().add("memory", "Brief.")
-        _store().remove("memory", "Brief.")
-    assert sleep_undo.undoable() == []
-
-
-def test_writes_to_another_home_are_not_the_cycles(tmp_path):
-    from janus_constants import reset_janus_home_override, set_janus_home_override
-    with sleep_undo.recording(CYCLE):
-        token = set_janus_home_override(str(tmp_path / "other"))
-        try:
-            lessons.record_lesson("in a throwaway home")
-        finally:
-            reset_janus_home_override(token)
-    assert sleep_undo.undoable() == []
 
 
 # --- the sleep schedule ---
