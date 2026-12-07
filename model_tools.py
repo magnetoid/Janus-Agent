@@ -27,7 +27,7 @@ import threading
 import time
 from typing import Dict, Any, List, Optional, Tuple
 
-from tools.registry import discover_builtin_tools, registry
+from tools.registry import discover_builtin_tools, invalidate_check_fn_cache, registry
 from toolsets import resolve_toolset, validate_toolset
 
 logger = logging.getLogger(__name__)
@@ -231,6 +231,7 @@ _LEGACY_TOOLSET_MAP = {
 # inner check_fn TTL cache in registry.py handles environment drift (Docker
 # daemon start/stop, env var changes, etc.) on a 30 s horizon.
 _tool_defs_cache: Dict[tuple, List[Dict[str, Any]]] = {}
+_checked_cfg_fp: Optional[tuple] = None  # config the cached check_fn answers belong to
 
 
 def _clear_tool_defs_cache() -> None:
@@ -309,6 +310,12 @@ def get_tool_definitions(
         # schemas are treated as read-only by all known callers.
         return list(cached)
 
+    # Some check_fns read the config. Without this, an answer from before the
+    # edit would be stored under the new config's key and outlive its TTL.
+    global _checked_cfg_fp
+    if cfg_fp != _checked_cfg_fp:
+        invalidate_check_fn_cache()
+        _checked_cfg_fp = cfg_fp
     result = _compute_tool_definitions(enabled_toolsets, disabled_toolsets, quiet_mode,
                                        skip_tool_search_assembly=skip_tool_search_assembly)
     # Cache the freshly-computed list, but hand callers a shallow copy so
