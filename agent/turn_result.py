@@ -118,20 +118,29 @@ def _record(result: Dict[str, Any], checked: bool) -> None:
 
     if not flag_enabled("learning", "track_outcomes"):
         return
-    from agent.store_lock import atomic_write_text, locked_store
-    from janus_time import now
-
     verification = result["verification"]
-    row = {
-        "ts": now().isoformat(),
+    _append({
         "session_id": result.get("session_id") or "",
         "model": result.get("model") or "",
         "reason": result["turn_exit_reason"],
         "checked": checked,  # whether the completion gate looked at this turn's work
         **{key: verification.get(key) for key in ("status", "gaps", "source", "criteria_source", "rounds")},
-    }
-    if verification.get("sent_back_gaps"):
-        row["sent_back_gaps"] = verification["sent_back_gaps"]
+        **({"sent_back_gaps": verification["sent_back_gaps"]} if verification.get("sent_back_gaps") else {}),
+    })
+
+
+def record_grade(session_id: str, passed: bool) -> None:
+    """A grader outside the agent judged a session's work."""
+    _append({"session_id": session_id, "model": "", "reason": "graded", "checked": True,
+             "status": "pass" if passed else "fail", "gaps": [], "source": "grader", "criteria_source": "grader",
+             "rounds": 0})
+
+
+def _append(row: Dict[str, Any]) -> None:
+    from agent.store_lock import atomic_write_text, locked_store
+    from janus_time import now
+
+    row = {"ts": now().isoformat(), **row}
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with locked_store(path):

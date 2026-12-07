@@ -335,6 +335,37 @@ def _cmd_ab(args) -> int:
     return 0
 
 
+def _cmd_learning(args) -> int:
+    from agent import evals as ev
+    from agent import learning_gain as lg
+
+    where = _resolve_path(args) or ev.bundled_evals_dir()
+    try:
+        specs = ev.load_eval_specs(where)
+    except Exception as exc:
+        print(f"evals: learning failed — {exc}", file=sys.stderr)
+        return 1
+    if args.family:
+        specs = [s for s in specs if s.family == args.family]
+    trials = max(1, int(args.trials or 1))
+    found = lg.families(specs)
+    if not found:
+        print("evals: no family has both tasks to train on and held-out tasks", file=sys.stderr)
+        return 1
+    print(f"Learning gain: {', '.join(found)} x {trials} trial(s) = {lg.run_count(found, trials)} agent runs, "
+          f"and {len(found) * trials} sleep cycle(s)")
+    out = lg.measure(specs, trials=trials, on_progress=print)
+    print(f"{'family':16}{'without':>9}{'with':>7}{'gain':>8}{'runs':>6}  learned")
+    for name, f in out["families"].items():
+        learned = ", ".join(f"{n} {what.replace('_', ' ')}" for what, n in f["learned"].items() if n) or "nothing"
+        print(f"{name:16}{f['without']:>9.2f}{f['with']:>7.2f}{f['gain']:>+8.2f}{f['runs']:>6}  {learned}")
+    cost = out["cost_usd"]
+    print(f"cost: {'unknown' if cost is None else f'${cost:.4f}'}")
+    for error in out["errors"]:
+        print(f"errored: {error}")
+    return 0
+
+
 # ---------------------------------------------------------------------------
 # argparse wiring (called from janus_cli.main)
 # ---------------------------------------------------------------------------
@@ -396,6 +427,13 @@ def register_cli(parent: argparse.ArgumentParser) -> None:
     p_hz = subs.add_parser(
         "horizon", help="Show the METR-style time-horizon KPI over trend points")
     p_hz.set_defaults(func=_cmd_horizon)
+
+    p_learning = subs.add_parser(
+        "learning", help="Measure what a sleep cycle's learning gains on held-out tasks (many agent runs)")
+    _add_path_arguments(p_learning)
+    p_learning.add_argument("--family", help="Only this family of tasks")
+    p_learning.add_argument("--trials", type=int, default=1, help="Repeat the whole measurement (default 1)")
+    p_learning.set_defaults(func=_cmd_learning)
 
     p_ab = subs.add_parser(
         "ab", help="A/B the suite: a feature flag ON vs OFF, or --set key=value vs your config",
