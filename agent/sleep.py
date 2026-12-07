@@ -437,8 +437,11 @@ class _SleepModel:
     def remaining_usd(self) -> Optional[float]:
         return self._cap - self.cost_usd if self._cap > 0 else None
 
-    def charge(self, run: Optional[Dict[str, Any]]) -> None:
-        """Count an agent run made for this cycle; None is one that ended without saying what it cost."""
+    def charge(self, run: Optional[Dict[str, Any]], *, in_ledger: bool = False) -> None:
+        """Count an agent run made for this cycle; None is one that ended without saying what it cost.
+
+        ``in_ledger``: the run has entered its cost itself.
+        """
         from agent.cost_ledger import _unpriced_rate, record_turn
         from agent.evals import _run_cost_usd, _run_count
         if run is None:
@@ -449,8 +452,9 @@ class _SleepModel:
         status, cost = str(run.get("cost_status") or ""), _run_cost_usd(run)
         if cost is None:
             cost = 0.0 if status == "included" else sum(tokens) / 1000.0 * _unpriced_rate()
-        record_turn(self._cycle, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
-                    cost_usd=cost, status=status)
+        if not in_ledger:
+            record_turn(self._cycle, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
+                        cost_usd=cost, status=status)
         self.cost_usd += cost
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -535,6 +539,7 @@ def run_sleep_cycle(
         "self_challenge": None, "proposed": [], "evaluated": [], "vetoed": [],
         "error": None,
     }
+    read_all = False
     try:
         try:
             # 2. GRADUATE — distill recent sessions into facts + skill drafts.
@@ -561,6 +566,8 @@ def run_sleep_cycle(
                         report["graduated_skills"] += len(ms.get("written", []))
                     except Exception as exc:
                         logger.debug("sleep graduate-skills failed: %s", exc)
+
+            read_all = True
 
             # 2b. PROMOTE — graduated-trust verifiable promotion of draft skills.
             # Opt-in (learning.governor.auto_promote) and gated by the governor's
@@ -646,7 +653,7 @@ def run_sleep_cycle(
                         for pid in proposed:
                             metered.check()
                             try:
-                                if evaluate_proposal(pid).get("evaluated"):
+                                if evaluate_proposal(pid, meter=metered).get("evaluated"):
                                     ev.append(pid)
                             except Exception as exc:
                                 logger.debug("sleep evaluate %s failed: %s", pid, exc)
@@ -668,7 +675,10 @@ def run_sleep_cycle(
 
         if not dry_run:
             state = load_sleep_state()
-            state["last_run"] = _now_iso()
+            # Stopped while still reading sessions: the next cycle starts from the same place.
+            now = _now_iso()
+            state["mined_until"] = now if read_all else _mined_until(state)
+            state["last_run"] = now
             state["last_report"] = {k: (len(v) if isinstance(v, list) else v)
                                     for k, v in report.items() if k != "error"}
             save_sleep_state(state)
@@ -705,6 +715,10 @@ def _parse_iso(s: str) -> Optional[float]:
         return None
 
 
+def _timestamp(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) else _parse_iso(str(value or ""))
+
+
 def should_run_sleep(now_ts: float, state: Dict[str, Any], interval_hours: float) -> bool:
     """True if at least ``interval_hours`` have passed since the last run."""
     last = state.get("last_run")
@@ -714,6 +728,11 @@ def should_run_sleep(now_ts: float, state: Dict[str, Any], interval_hours: float
     if last_ts is None:
         return True
     return (now_ts - last_ts) >= interval_hours * 3600
+
+
+def _mined_until(state: Dict[str, Any]) -> str:
+    """Up to when sessions have been learned from; before this was kept, that was the last cycle."""
+    return str(state.get("mined_until", state.get("last_run")) or "")
 
 
 def _fetch_recent_sessions(
@@ -731,7 +750,7 @@ def _fetch_recent_sessions(
       - child sessions (compression continuations, subagent scratch — rows
         with a ``parent_session_id``) are skipped: near-duplicates of their
         parents that would double aux-LLM mining spend and pollute memory.
-      - ``since_ts`` (the previous cycle's ``last_run``) is the consolidation
+      - ``since_ts`` (how far the previous cycles got) is the consolidation
         watermark: already-mined sessions are not re-fed every cycle, so a
         quiet instance costs nothing and skill drafts don't duplicate.
     Returns (transcripts, summaries, session ids). Best-effort: ``([], [], [])`` when the session DB is unavailable.
@@ -751,8 +770,7 @@ def _fetch_recent_sessions(
                     if s.get("parent_session_id"):
                         continue
                     if since_ts is not None:
-                        row_ts = _parse_iso(str(s.get("last_active")
-                                                or s.get("started_at") or ""))
+                        row_ts = _timestamp(s.get("last_active") or s.get("started_at"))
                         if row_ts is not None and row_ts <= since_ts:
                             continue
                     msgs = db.get_messages_as_conversation(s["id"])
@@ -805,7 +823,7 @@ def maybe_run_sleep(
         _srcs = tuple(_srcs) if isinstance(_srcs, (list, tuple)) and _srcs else ("cli",)
         sessions, summaries, ids = _fetch_recent_sessions(
             limit=int(_config("sleep", "recent_sessions", 10)),
-            since_ts=_parse_iso(str(state.get("last_run") or "")),
+            since_ts=_parse_iso(_mined_until(state)),
             sources=_srcs,
         )
         return run_sleep_cycle(
