@@ -1,0 +1,50 @@
+# A change Janus wrote to its own code (`janus contribute`) may not touch what
+# judges or limits it: evals, CI, the governor, the spend guard, the audit log.
+#
+# pull_request_target, so that this file and the list come from the base branch
+# and the pull request can't change them. For that to be safe nothing of the
+# pull request is checked out or run: only the names of its files are read.
+
+name: contribution-paths
+
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited]
+
+permissions:
+  contents: read
+  pull-requests: read
+
+jobs:
+  contribution-paths:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      GH_TOKEN: ${{ github.token }}
+      PULL: repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}
+      HEAD_REF: ${{ github.event.pull_request.head.ref }}
+      CHANGED_FILES: ${{ github.event.pull_request.changed_files }}
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - name: Check the files of a change Janus wrote
+        run: |
+          set -euo pipefail
+          gh api --paginate "$PULL/commits" --jq '.[].commit.message' > messages.txt
+          case "$HEAD_REF" in
+            janus-contribute/*) ;;
+            *)
+              if ! grep -q '^Janus-Contribution:' messages.txt; then
+                echo "Not written by janus contribute."
+                exit 0
+              fi ;;
+          esac
+          # The API lists no more files than this.
+          if [ "$CHANGED_FILES" -ge 3000 ]; then
+            echo "Too many files to check."
+            exit 1
+          fi
+          gh api --paginate "$PULL/files" --jq '.[] | (.filename, (.previous_filename // empty)) | @json' > files.txt
+          python3 agent/contribution_paths.py < files.txt

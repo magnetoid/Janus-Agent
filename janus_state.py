@@ -1636,6 +1636,18 @@ class SessionDB:
         """
         return self.get_compression_chain(session_id)[-1]
 
+    def recent_tool_results(self, text: str, sources: List[str], limit: int = 2000) -> List[Tuple[str, str]]:
+        """(tool, result) of the tool results that contain ``text``, newest first, in sessions from ``sources``."""
+        marks = ",".join("?" * len(sources))
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT m.tool_name, m.content FROM messages m JOIN sessions s ON s.id = m.session_id "
+                f"WHERE m.role = 'tool' AND m.tool_name IS NOT NULL AND instr(m.content, ?) AND s.source IN ({marks}) "
+                "ORDER BY m.id DESC LIMIT ?",
+                (text, *sources, limit),
+            ).fetchall()
+        return [(row["tool_name"], row["content"]) for row in rows]
+
     def get_compression_chain(self, session_id: str) -> List[str]:
         """The session and, in order, its compression continuations (see ``get_compression_tip``)."""
         chain = [session_id]

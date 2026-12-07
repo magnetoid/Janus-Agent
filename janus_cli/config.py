@@ -2159,6 +2159,14 @@ DEFAULT_CONFIG = {
         "decay_fails": 3,
     },
 
+    # `janus contribute`: Janus fixes one of its own bugs on a local branch, for
+    # you to review. It never pushes. max_cost_usd bounds one contribution.
+    "contribute": {
+        "enabled": False,
+        "max_cost_usd": 5.0,
+        "max_iterations": 60,
+    },
+
     # Measurable self-improvement (docs/superpowers/specs/2026-06-15-...).
     # The eval spine runs the $JANUS_HOME/evals/ suite on a schedule and records
     # a pass-rate learning curve; autopin drafts a regression-pin eval from a
