@@ -289,12 +289,14 @@ def run_spec_isolated(
     workspace: Path,
     timeout_s: float = DEFAULT_TIMEOUT_S,
     child_argv: Optional[List[str]] = None,
+    env: Optional[Dict[str, Optional[str]]] = None,
 ) -> Dict[str, Any]:
     """Run ``spec`` in a child process; returns its run dict plus ``workspace`` and ``home``.
 
     The caller owns ``home`` and ``workspace`` (an empty directory) and removes
     them. Raises ``RuntimeError`` when the run times out, when the child ends
-    without a result, or when the agent could not run.
+    without a result, or when the agent could not run. ``env`` is set on top of
+    the child's environment (None removes a variable).
     """
     # Absolute, because the child starts in the workspace: a relative path
     # handed to it would name a directory inside the workspace.
@@ -305,6 +307,7 @@ def run_spec_isolated(
         _copy_into(Path(spec.fixture), root)
 
     run_id = uuid.uuid4().hex
+    changes = env or {}
     env = dict(os.environ)
     env.update({
         _RUN_ID_VAR: run_id,
@@ -312,6 +315,11 @@ def run_spec_isolated(
         "TERMINAL_CWD": str(workspace),
         "JANUS_WRITE_SAFE_ROOT": str(workspace),
     })
+    for key, value in changes.items():
+        if value is None:
+            env.pop(key, None)
+        else:
+            env[key] = value
     argv = list(child_argv) if child_argv is not None else _child_argv()
     message: Dict[str, Any] = {"spec": dataclasses.asdict(spec)}
     codex_token = _codex_token_for(spec, home)

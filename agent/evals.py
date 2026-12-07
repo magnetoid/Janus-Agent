@@ -137,6 +137,9 @@ class EvalSpec:
     # Run in a process of its own, with a fresh home and workspace, when the
     # default runner runs it. Always true for a spec with a fixture or grader.
     isolated: bool = False
+    # Commands the agent must have run itself, exiting 0, after its last edit;
+    # the run then says so in ``done_when_status``. Practice sets it, not files.
+    done_when: List[str] = field(default_factory=list)
 
 
 def evals_dir() -> Path:
@@ -802,6 +805,12 @@ def _run_spec_turns(spec: EvalSpec, make_agent: Callable[[EvalSpec], Any]) -> Di
     """
     agent = make_agent(spec)
     run = agent.run_conversation(spec.prompt, system_message=spec.system)
+    if spec.done_when:
+        from agent.verifier import Criterion, verify
+
+        run["done_when_status"] = verify(
+            task="", criteria=[Criterion(c, "grader", True) for c in spec.done_when],
+            evidence=agent._turn_evidence, final_response=run.get("final_response") or "").status
     if not spec.followups:
         return run
     turns = [run]

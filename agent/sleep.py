@@ -144,6 +144,8 @@ def render_dream_digest(report: Dict[str, Any], *, ts: str = "") -> str:
                      f"{int(playbook.get('revised') or 0)} revised.")
 
     challenge = report.get("self_challenge")
+    if isinstance(challenge, dict) and challenge.get("skipped"):
+        lines.append(f"- Practice skipped: {challenge['skipped']}")
     if isinstance(challenge, dict) and challenge.get("attempted"):
         drafted = challenge.get("drafted") or []
         lines.append(f"- Practice: attempted {int(challenge.get('attempted') or 0)}, "
@@ -621,7 +623,10 @@ def run_sleep_cycle(
             if not dry_run:
                 try:
                     from agent.self_challenge import enabled as _sc_enabled, run_self_challenge
-                    if _sc_enabled():
+                    if _sc_enabled() and _learn_from_results():
+                        from agent.practice import run_practice
+                        report["self_challenge"] = run_practice(llm_caller=llm_caller)
+                    elif _sc_enabled():
                         report["self_challenge"] = run_self_challenge(
                             llm_caller=llm_caller, provider=provider, model=model)
                 except Exception as exc:
