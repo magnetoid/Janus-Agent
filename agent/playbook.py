@@ -56,6 +56,8 @@ def load() -> List[Dict[str, Any]]:
 
 
 def _save(entries: List[Dict[str, Any]]) -> None:
+    from agent.sleep_undo import note_records
+    note_records("playbook", load, entries)
     p = get_playbook_path()
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
