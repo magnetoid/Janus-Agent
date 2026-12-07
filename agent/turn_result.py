@@ -130,6 +130,8 @@ def _record(result: Dict[str, Any], checked: bool) -> None:
         "checked": checked,  # whether the completion gate looked at this turn's work
         **{key: verification.get(key) for key in ("status", "gaps", "source", "criteria_source", "rounds")},
     }
+    if verification.get("sent_back_gaps"):
+        row["sent_back_gaps"] = verification["sent_back_gaps"]
     path = store_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     with locked_store(path):
@@ -172,6 +174,8 @@ def _verdicts(rows: List[Dict[str, Any]]) -> List[str]:
         status = row.get("status")
         counts = row.get("criteria_source") in _CREDITED or (status == "fail" and row.get("source") == "evidence")
         if row.get("checked") and counts and status in ("pass", "fail"):
+            if status == "pass" and row.get("sent_back_gaps"):
+                found.append("fail")  # the completion gate had it repaired within the turn
             found.append(status)
     return found
 
