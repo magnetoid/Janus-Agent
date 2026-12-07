@@ -54,6 +54,24 @@ def _parse_gaps(raw: Optional[str]) -> List[Dict[str, str]]:
     return out[:5]
 
 
+def _is_trusted(session_id: str) -> bool:
+    """Sleep may learn from this session (``sleep.graduate_sources``): a stranger's words must not set the practice."""
+    try:
+        from agent.sleep import _config
+        from janus_state import SessionDB
+
+        db = SessionDB()
+        try:
+            row = db.get_session(session_id)
+        finally:
+            db.close()
+        sources = _config("sleep", "graduate_sources", ["cli"])
+        return bool(row) and row.get("source") in (sources if isinstance(sources, (list, tuple)) and sources else ["cli"])
+    except Exception as exc:
+        logger.debug("gap seeker: session %s not looked up: %s", session_id, exc)
+        return False
+
+
 def verified_gaps(limit: int = 5) -> List[Dict[str, Any]]:
     """Work whose check failed and hasn't been practised since, newest first; no model is asked."""
     from agent.outcome_tracker import load
@@ -65,6 +83,8 @@ def verified_gaps(limit: int = 5) -> List[Dict[str, Any]]:
     for rec in reversed(load()):
         topic, sid = str(rec.get("note") or "").strip(), str(rec.get("session_id") or "")
         if rec.get("success") or rec.get("source") != "verified" or not topic or sid in done:
+            continue
+        if not _is_trusted(sid):
             continue
         gap = found.setdefault(topic.lower(), {"topic": topic, "why": "", "sessions": []})
         gap["sessions"].append(sid)

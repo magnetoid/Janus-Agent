@@ -85,7 +85,9 @@ def load() -> List[Dict[str, Any]]:
 
 
 def _save(records: List[Dict[str, Any]]) -> None:
+    from agent.sleep_undo import note_records
     from agent.store_lock import atomic_write_text
+    note_records("lessons", load, records)
     atomic_write_text(get_lessons_path(),
                       json.dumps(records, indent=2, ensure_ascii=False) + "\n")
 
@@ -117,8 +119,15 @@ def record_lesson(
     with locked_store(get_lessons_path()):
         records = load()
         norm = lesson.lower()
-        if any(str(r.get("lesson", "")).lower() == norm for r in records):
-            return None  # already learned this
+        from agent.learning_drafts import provenance
+        known = next((r for r in records if str(r.get("lesson", "")).lower() == norm), None)
+        if known is not None:
+            if not known.get("draft") or provenance():
+                return None  # already learned this
+            for key in ("draft", "expired"):  # learned again, and not in sleep
+                known.pop(key, None)
+            _save(records)
+            return known
         rec = {
             "id": _lesson_id(lesson),
             "lesson": lesson,
@@ -130,10 +139,12 @@ def record_lesson(
             "harmful": 0,   # sessions that recalled this and then FAILED
             "ts": _now_iso(),
         }
-        from agent.learning_drafts import provenance
         rec.update(provenance())
         records.append(rec)
         if len(records) > _MAX_LESSONS:
+            drafts = [r for r in records[:-1] if r.get("draft")]
+            drafts.sort(key=lambda r: not r.get("expired"))
+            records.remove(drafts[0] if drafts else records[0])
             records = records[-_MAX_LESSONS:]
         _save(records)
     return rec

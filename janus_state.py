@@ -1634,6 +1634,11 @@ class SessionDB:
         input ``session_id`` if it isn't part of a compression chain (or if the
         input itself doesn't exist).
         """
+        return self.get_compression_chain(session_id)[-1]
+
+    def get_compression_chain(self, session_id: str) -> List[str]:
+        """The session and, in order, its compression continuations (see ``get_compression_tip``)."""
+        chain = [session_id]
         current = session_id
         # Bound the walk defensively — compression chains this deep are
         # pathological and shouldn't happen in practice. 100 = plenty.
@@ -1651,9 +1656,10 @@ class SessionDB:
                 )
                 row = cursor.fetchone()
             if row is None:
-                return current
+                return chain
             current = row["id"]
-        return current
+            chain.append(current)
+        return chain
 
     def list_sessions_rich(
         self,

@@ -95,14 +95,15 @@ def _attempt_isolated(spec: Any, *, backend: str, max_cost_usd: Optional[float] 
 
 def run_practice(
     *, llm_caller: Callable[..., Any], config: Optional[Dict[str, Any]] = None,
-    attempt: Optional[Callable[..., Dict[str, Any]]] = None,
+    attempt: Optional[Callable[..., Dict[str, Any]]] = None, report: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """One round of practice; ``{attempted, passed, drafted, skipped, error}``.
 
     ``llm_caller`` may be a sleep cycle's metered model; the attempts then count
     against its budget, and its CycleStopped passes through.
     """
-    report: Dict[str, Any] = {"attempted": 0, "passed": 0, "drafted": [], "skipped": "", "error": None}
+    report = {} if report is None else report  # the caller's, to still have what was done if this is stopped
+    report.update(attempted=0, passed=0, drafted=[], skipped="", error=None)
     try:
         from agent.evals import EvalSpec
         from agent.gap_seeker import verified_gaps
@@ -114,7 +115,8 @@ def run_practice(
         if not enabled(config):
             return report
         backend = _resolve_sandbox_backend(config)
-        if backend in (None, "ssh"):  # over ssh it would run on a machine of the user's
+        # Over ssh it would run on a machine of the user's; the terminal has no e2b.
+        if backend in (None, "ssh", "e2b"):
             report["skipped"] = "practice needs a sandbox (terminal.backend or self_challenge.sandbox)"
             return report
         check, charge = getattr(llm_caller, "check", None), getattr(llm_caller, "charge", None)

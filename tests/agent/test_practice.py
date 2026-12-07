@@ -35,6 +35,7 @@ def gap():
 @pytest.fixture(autouse=True)
 def learning_on(monkeypatch):
     monkeypatch.setattr(sleep, "_learn_from_results", lambda: True)
+    monkeypatch.setattr(gap_seeker, "_is_trusted", lambda sid: True)
 
 
 def _drafts():

@@ -57,7 +57,7 @@ def clean_commands(value: Any) -> List[str]:
 class Verdict:
     status: str
     gaps: List[str] = field(default_factory=list)
-    source: str = ""  # what decided it: "evidence", "reply" or "judge"
+    source: str = ""  # what decided it: "evidence", "criteria", "reply" or "judge"
     # Who set the criteria; "agent" as soon as one is the agent's own, which
     # must not earn it any credit.
     criteria_source: str = ""
@@ -83,6 +83,7 @@ def verify(
         return Verdict(BLOCKED, [blocked.group(1)[:_MAX_GAP]] if blocked.group(1) else [], "reply", source)
 
     gaps = [finding.message for finding in evidence.findings()] if evidence.did_work() else []
+    found = bool(gaps)
     commands = [c.text for c in criteria if c.command]
     gaps += [
         f"`{command}` has not passed since the last change; run exactly that"
@@ -90,7 +91,7 @@ def verify(
         if not evidence.passed(command, along_with=commands)
     ]
     if gaps:
-        return Verdict(FAIL, gaps[:_MAX_GAPS], "evidence", source)
+        return Verdict(FAIL, gaps[:_MAX_GAPS], "evidence" if found else "criteria", source)
     if not criteria:
         return Verdict(UNVERIFIED)
     if len(commands) == len(criteria):

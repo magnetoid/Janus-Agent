@@ -45,11 +45,14 @@ def finalize_turn(agent: Any, result: Any) -> Any:
     """Complete a turn's result in place and record its outcome. Never raises."""
     if not isinstance(result, dict):
         return result
+    reviewing = getattr(agent, "_memory_write_origin", "") == "background_review"
     try:
         _keep_reply(agent, result)
         _check_criteria(agent, result)
         checked = "verification" in result
         _fill(agent, result)
+        if reviewing:  # under the session id of the conversation it reviews
+            return result
         _latest.pop(result.get("session_id"), None)
         _latest[result.get("session_id")] = {**result["verification"], **_work(agent)}
         while len(_latest) > _MAX_LATEST:
@@ -102,6 +105,8 @@ def _check_criteria(agent: Any, result: Dict[str, Any]) -> None:
     evidence = getattr(agent, "_turn_evidence", None)
     if "verification" in result or not isinstance(criteria, list) or not criteria or evidence is None:
         return
+    if not evidence.did_work() and not any(c.source in ("parent", "grader") for c in criteria):
+        return  # talk, not work
     from agent.verifier import verify
 
     v = verify(task="", criteria=criteria, evidence=evidence, final_response=result.get("final_response") or "")
@@ -168,16 +173,33 @@ def take_verification(session_id: str) -> Optional[Dict[str, Any]]:
     return _latest.pop(session_id, None)
 
 
+def _continuations(session_id: str) -> List[str]:
+    """A session and those that continue its conversation after compression."""
+    try:
+        from janus_state import SessionDB
+        db = SessionDB()
+        try:
+            return db.get_compression_chain(session_id)
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.debug("turn result: no continuations of %s: %s", session_id, exc)
+        return [session_id]
+
+
 def session_turns(session_id: str) -> List[Dict[str, Any]]:
-    """A session's recorded turns, oldest first."""
+    """A conversation's recorded turns from this session on, oldest first."""
     rows = []
+    if not session_id or not store_path().is_file():
+        return rows
+    ids = set(_continuations(session_id))
     try:
         for line in store_path().read_text(encoding="utf-8").splitlines():
             try:
                 row = json.loads(line)
             except ValueError:
                 continue
-            if isinstance(row, dict) and session_id and row.get("session_id") == session_id:
+            if isinstance(row, dict) and row.get("session_id") in ids:
                 rows.append(row)
     except OSError:
         return []

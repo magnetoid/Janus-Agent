@@ -212,9 +212,14 @@ def load_sleep_state() -> Dict[str, Any]:
 
 
 def save_sleep_state(data: Dict[str, Any]) -> None:
-    path = get_sleep_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    from agent.store_lock import atomic_write_text
+    atomic_write_text(get_sleep_state_path(), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def update_sleep_state(**changes: Any) -> None:
+    from agent.store_lock import locked_store
+    with locked_store(get_sleep_state_path()):
+        save_sleep_state({**load_sleep_state(), **changes})
 
 
 # --- importance scoring -----------------------------------------------------
@@ -463,8 +468,11 @@ class _SleepModel:
     def remaining_usd(self) -> Optional[float]:
         return self._cap - self.cost_usd if self._cap > 0 else None
 
-    def charge(self, run: Optional[Dict[str, Any]]) -> None:
-        """Count an agent run made for this cycle; None is one that ended without saying what it cost."""
+    def charge(self, run: Optional[Dict[str, Any]], *, in_ledger: bool = False) -> None:
+        """Count an agent run made for this cycle; None is one that ended without saying what it cost.
+
+        ``in_ledger``: the run has entered its cost itself.
+        """
         from agent.cost_ledger import _unpriced_rate, record_turn
         from agent.evals import _run_cost_usd, _run_count
         if run is None:
@@ -475,8 +483,9 @@ class _SleepModel:
         status, cost = str(run.get("cost_status") or ""), _run_cost_usd(run)
         if cost is None:
             cost = 0.0 if status == "included" else sum(tokens) / 1000.0 * _unpriced_rate()
-        record_turn(self._cycle, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
-                    cost_usd=cost, status=status)
+        if not in_ledger:
+            record_turn(self._cycle, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
+                        cost_usd=cost, status=status)
         self.cost_usd += cost
 
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
@@ -566,6 +575,7 @@ def run_sleep_cycle(
     if not dry_run:
         from agent import sleep_undo
         undo = sleep_undo.recording(cycle)
+        update_sleep_state(started=_now_iso())
     if not dry_run and _learn_from_results():
         from agent import learning_drafts
         learning_drafts.expire()
@@ -656,7 +666,8 @@ def run_sleep_cycle(
                         from agent.self_challenge import enabled as _sc_enabled, run_self_challenge
                         if _sc_enabled() and _learn_from_results():
                             from agent.practice import run_practice
-                            report["self_challenge"] = run_practice(llm_caller=llm_caller)
+                            report["self_challenge"] = {}
+                            run_practice(llm_caller=llm_caller, report=report["self_challenge"])
                         elif _sc_enabled():
                             report["self_challenge"] = run_self_challenge(
                                 llm_caller=llm_caller, provider=provider, model=model)
@@ -684,7 +695,7 @@ def run_sleep_cycle(
                             for pid in proposed:
                                 metered.check()
                                 try:
-                                    if evaluate_proposal(pid).get("evaluated"):
+                                    if evaluate_proposal(pid, meter=metered).get("evaluated"):
                                         ev.append(pid)
                                 except Exception as exc:
                                     logger.debug("sleep evaluate %s failed: %s", pid, exc)
@@ -705,11 +716,8 @@ def run_sleep_cycle(
         report["cost_usd"] = round(metered.cost_usd, 6)
 
         if not dry_run:
-            state = load_sleep_state()
-            state["last_run"] = _now_iso()
-            state["last_report"] = {k: (len(v) if isinstance(v, list) else v)
-                                    for k, v in report.items() if k != "error"}
-            save_sleep_state(state)
+            update_sleep_state(last_run=_now_iso(), last_report={
+                k: (len(v) if isinstance(v, list) else v) for k, v in report.items() if k != "error"})
             _append_sleep_log(report)
             _append_dream_digest(report)
     except Exception as exc:  # a consolidation failure must never break anything
@@ -741,6 +749,13 @@ def _parse_iso(s: str) -> Optional[float]:
         return datetime.fromisoformat(s).timestamp()
     except Exception:
         return None
+
+
+_RETRY_HOURS = 12.0
+
+
+def _timestamp(value: Any) -> Optional[float]:
+    return float(value) if isinstance(value, (int, float)) else _parse_iso(str(value or ""))
 
 
 def should_run_sleep(now_ts: float, state: Dict[str, Any], interval_hours: float) -> bool:
@@ -789,8 +804,7 @@ def _fetch_recent_sessions(
                     if s.get("parent_session_id"):
                         continue
                     if since_ts is not None:
-                        row_ts = _parse_iso(str(s.get("last_active")
-                                                or s.get("started_at") or ""))
+                        row_ts = _timestamp(s.get("last_active") or s.get("started_at"))
                         if row_ts is not None and row_ts <= since_ts:
                             continue
                     msgs = db.get_messages_as_conversation(s["id"])
@@ -825,6 +839,9 @@ def maybe_run_sleep(
             now_ts = time.time()
         interval_hours = float(_config("sleep", "interval_hours", 168))
         if not should_run_sleep(now_ts, state, interval_hours):
+            return None
+        # One is running, or was cut short: not again, at full price, at every start.
+        if not should_run_sleep(now_ts, {"last_run": state.get("started")}, min(_RETRY_HOURS, interval_hours)):
             return None
         from agent.autonomy_guard import blocked_reason
         reason = blocked_reason()

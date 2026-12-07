@@ -1994,6 +1994,10 @@ DEFAULT_CONFIG = {
         "mode": "off",
         "max_verify_rounds": 1,
         "judge": False,  # also ask auxiliary.verifier, where there are criteria to check
+        # Commands of yours that must pass, after the last change, before work
+        # counts as done, e.g. ["make test"]. Only work checked against these
+        # (or graded, or a sub-agent's) is learned from as a success.
+        "done_when": [],
     },
     # Self-learning reinforcement. When track_outcomes is on, each ended
     # session is classified success/failure (cheap aux model) and attributed to

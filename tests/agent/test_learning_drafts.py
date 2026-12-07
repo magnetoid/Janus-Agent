@@ -161,7 +161,7 @@ def test_the_review_thread_knows_what_the_turn_showed(monkeypatch, status, draft
     seen = []
     monkeypatch.setattr(background_review, "_run_review_in_thread",
                         lambda *a: seen.append(learning_drafts.review_drafts()))
-    gate = SimpleNamespace(result=lambda: {"status": status} if status else None)
+    gate = SimpleNamespace(result=lambda: {"status": status, "criteria_source": "user"} if status else None)
     target, _ = background_review.spawn_background_review_thread(
         SimpleNamespace(_completion_gate=gate), [], review_skills=True)
     target()

@@ -34,6 +34,19 @@ def drop_unanswered(messages: List[Any]) -> None:
         messages.pop()
 
 
+def user_criteria() -> List[Any]:
+    """The commands the user wants to see pass before work counts as done (``completion.done_when``)."""
+    try:
+        from agent.verifier import Criterion, clean_commands
+        from janus_cli.config import load_config
+
+        commands = (load_config().get("completion") or {}).get("done_when")
+        return [Criterion(command, "user", True) for command in clean_commands(commands)]
+    except Exception as exc:
+        logger.warning("completion gate: completion.done_when could not be read: %s", exc)
+        return []
+
+
 class CompletionGate:
     """One turn's gate."""
 

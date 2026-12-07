@@ -6,13 +6,14 @@ files, so undoing one leaves alone whatever was written since.
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import json
 import logging
 import re
 import shutil
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -31,12 +32,6 @@ def _drafts_dir() -> Path:
     return get_janus_home() / "skills" / ".drafts"
 
 
-def _memory_entries() -> Dict[str, List[str]]:
-    from tools.memory_tool import MemoryStore
-    store = MemoryStore()
-    return {target: list(store._read_file(store._path_for(target))) for target in _MEMORY}
-
-
 def _record_stores() -> Dict[str, Any]:
     from agent import lessons, outcome_tracker, playbook
     return {
@@ -51,27 +46,69 @@ def _key(record: Dict[str, Any]) -> str:
     return str(record.get("id") or json.dumps(record, sort_keys=True, default=str))
 
 
-def _state() -> Dict[str, Any]:
-    drafts = _drafts_dir()
-    return {
-        "memory": _memory_entries(),
-        "records": {name: load() for name, (load, _, _) in _record_stores().items()},
-        "drafts": sorted(p.name for p in drafts.iterdir() if p.is_dir()) if drafts.is_dir() else [],
-    }
+class _Recorder:
+    """What one cycle changes, saved as it changes it, so a cycle cut short can be undone too.
 
+    Only the cycle's own writes reach it (``_recorder`` is a context variable),
+    not those of a session going on meanwhile.
+    """
 
-def _difference(before: Dict[str, Any], after: Dict[str, Any]) -> Dict[str, Any]:
-    memory, records = {}, {}
-    for target in _MEMORY:
-        old, new = before["memory"][target], after["memory"][target]
-        memory[target] = {"added": [e for e in new if e not in old], "removed": [e for e in old if e not in new]}
-    for name, new in after["records"].items():
-        old = before["records"][name]
+    def __init__(self, cycle: str) -> None:
+        from janus_constants import get_janus_home
+        self.home = get_janus_home()
+        self._cycle = cycle
+        self._diff: Dict[str, Any] = {
+            "memory": {target: {"added": [], "removed": []} for target in _MEMORY},
+            "records": {name: {"added": [], "removed": []} for name in ("lessons", "outcomes", "playbook")},
+            "drafts": [],
+        }
+
+    def memory(self, target: str, old: List[str], new: List[str]) -> None:
+        change = self._diff["memory"][target]
+        for entry in (e for e in new if e not in old):
+            _move(entry, change["removed"], change["added"])
+        for entry in (e for e in old if e not in new):
+            _move(entry, change["added"], change["removed"])
+        self._save()
+
+    def records(self, name: str, old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> None:
+        change = self._diff["records"][name]
         had, has = {_key(r) for r in old}, {_key(r) for r in new}
-        records[name] = {"added": [_key(r) for r in new if _key(r) not in had],
-                         "removed": [r for r in old if _key(r) not in has]}
-    return {"memory": memory, "records": records,
-            "drafts": [d for d in after["drafts"] if d not in before["drafts"]]}
+        came = [key for key in map(_key, new) if key not in had]
+        back = {_key(r) for r in change["removed"]} & set(came)
+        change["removed"] = [r for r in change["removed"] if _key(r) not in back]
+        change["added"] += [key for key in came if key not in back]
+        for record in (r for r in old if _key(r) not in has):
+            if _key(record) in change["added"]:
+                change["added"].remove(_key(record))
+            else:
+                change["removed"].append(record)
+        self._save()
+
+    def draft(self, name: str) -> None:
+        self._diff["drafts"].append(name)
+        self._save()
+
+    def _save(self) -> None:
+        from agent.store_lock import atomic_write_text
+        folder = _undo_dir()
+        if _is_empty(self._diff):
+            (folder / f"{self._cycle}.json").unlink(missing_ok=True)
+            return
+        folder.mkdir(parents=True, exist_ok=True)
+        atomic_write_text(folder / f"{self._cycle}.json", json.dumps(self._diff, indent=2, ensure_ascii=False) + "\n")
+        for old in undoable()[_KEEP:]:
+            (folder / f"{old}.json").unlink(missing_ok=True)
+
+
+_recorder: contextvars.ContextVar[Optional[_Recorder]] = contextvars.ContextVar("janus_sleep_undo", default=None)
+
+
+def _move(item: Any, cancels: List[Any], adds_to: List[Any]) -> None:
+    if item in cancels:
+        cancels.remove(item)
+    else:
+        adds_to.append(item)
 
 
 def _is_empty(diff: Dict[str, Any]) -> bool:
@@ -81,31 +118,39 @@ def _is_empty(diff: Dict[str, Any]) -> bool:
 
 @contextlib.contextmanager
 def recording(cycle: str) -> Iterator[None]:
-    """Keep what changes inside so the cycle can be undone. Never raises of its own."""
-    try:
-        before: Optional[Dict[str, Any]] = _state()
-    except Exception as exc:
-        logger.warning("sleep: this cycle can't be undone: %s", exc)
-        before = None
+    """Keep what is written inside, by this cycle, so it can be undone."""
+    token = _recorder.set(_Recorder(cycle))
     try:
         yield
     finally:
-        if before is not None:
-            try:
-                _save(cycle, _difference(before, _state()))
-            except Exception as exc:
-                logger.warning("sleep: this cycle can't be undone: %s", exc)
+        _recorder.reset(token)
 
 
-def _save(cycle: str, diff: Dict[str, Any]) -> None:
-    if _is_empty(diff):
+def _note(write: Callable[[_Recorder], None]) -> None:
+    recorder = _recorder.get()
+    if recorder is None:
         return
-    from agent.store_lock import atomic_write_text
-    folder = _undo_dir()
-    folder.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(folder / f"{cycle}.json", json.dumps(diff, indent=2, ensure_ascii=False) + "\n")
-    for old in undoable()[_KEEP:]:
-        (folder / f"{old}.json").unlink(missing_ok=True)
+    try:
+        from janus_constants import get_janus_home
+        if get_janus_home() == recorder.home:  # not a throwaway home's
+            write(recorder)
+    except Exception as exc:
+        logger.warning("sleep: a change can't be undone: %s", exc)
+
+
+def note_memory(target: str, read_old: Callable[[], List[str]], new: List[str]) -> None:
+    """A memory file is about to be written."""
+    _note(lambda recorder: recorder.memory(target, list(read_old()), list(new)))
+
+
+def note_records(name: str, read_old: Callable[[], List[Dict[str, Any]]], new: List[Dict[str, Any]]) -> None:
+    """A learning store is about to be written."""
+    _note(lambda recorder: recorder.records(name, read_old(), new))
+
+
+def note_draft(name: str) -> None:
+    """A skill draft was written."""
+    _note(lambda recorder: recorder.draft(name))
 
 
 def undoable() -> List[str]:
@@ -171,7 +216,7 @@ def take_notice() -> str:
     For the screen only: it must not reach the model, whose prompt stays as it is.
     """
     try:
-        from agent.sleep import _config, load_sleep_state, save_sleep_state
+        from agent.sleep import _config, load_sleep_state, update_sleep_state
         if _config("sleep", "notice", False) is not True:
             return ""
         state = load_sleep_state()
@@ -179,8 +224,7 @@ def take_notice() -> str:
         cycle = report.get("cycle") or ""
         if not cycle or state.get("noticed") == cycle or cycle not in undoable():
             return ""
-        state["noticed"] = cycle
-        save_sleep_state(state)
+        update_sleep_state(noticed=cycle)
         lessons = int(report.get("lessons") or 0) + int(report.get("contrast_lessons") or 0)
         counts = [(int(report.get("graduated_facts") or 0), "fact"), (lessons, "lesson"),
                   (int(report.get("graduated_skills") or 0), "skill draft")]
