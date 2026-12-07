@@ -3272,6 +3272,25 @@ def _import_codex_cli_tokens() -> Optional[Dict[str, str]]:
         return None
 
 
+# A Codex access token another process lent this one. Kept in memory only.
+_lent_codex_token = ""
+
+
+def lend_codex_token(token: str) -> None:
+    """Let this process use ``token`` where its home has no Codex sign-in.
+
+    For a process whose home holds no credentials by design (an isolated eval
+    run). The token is never stored, and can't be refreshed here: only the
+    process that lent it holds the refresh token.
+    """
+    global _lent_codex_token
+    _lent_codex_token = str(token or "").strip()
+
+
+def lent_codex_token() -> str:
+    return _lent_codex_token
+
+
 def resolve_codex_runtime_credentials(
     *,
     force_refresh: bool = False,
@@ -3303,6 +3322,18 @@ def resolve_codex_runtime_credentials(
                 "base_url": base_url,
                 "api_key": pool_token,
                 "source": "credential_pool",
+                "last_refresh": None,
+                "auth_mode": "chatgpt",
+            }
+        if _lent_codex_token and not force_refresh:
+            return {
+                "provider": "openai-codex",
+                "base_url": (
+                    os.getenv("JANUS_CODEX_BASE_URL", "").strip().rstrip("/")
+                    or DEFAULT_CODEX_BASE_URL
+                ),
+                "api_key": _lent_codex_token,
+                "source": "lent",
                 "last_refresh": None,
                 "auth_mode": "chatgpt",
             }
