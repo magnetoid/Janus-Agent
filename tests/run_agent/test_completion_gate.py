@@ -175,6 +175,18 @@ def test_a_steer_during_the_rejected_reply_reaches_the_check_message(run):
     assert "use the new API" in turn.checks[0]["content"]
 
 
+def test_a_steer_after_the_check_was_sent_changes_nothing_already_sent(run):
+    def steered(agent):
+        agent._pending_steer = "use the new API"
+        return _say("")
+
+    turn = run(EDIT(), TEST(), _say("Done."), steered, TEST(), _say("Fixed."), codes=[1, 0])
+    for before, after in zip(turn.sent, turn.sent[1:]):
+        assert after[:len(before)] == before
+    assert "use the new API" not in turn.checks[0]["content"]
+    assert "use the new API" in json.dumps(turn.sent[-1])
+
+
 def test_the_next_reply_starts_on_a_line_of_its_own(run):
     breaks = []
 
