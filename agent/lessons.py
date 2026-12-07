@@ -130,6 +130,8 @@ def record_lesson(
             "harmful": 0,   # sessions that recalled this and then FAILED
             "ts": _now_iso(),
         }
+        from agent.learning_drafts import provenance
+        rec.update(provenance())
         records.append(rec)
         if len(records) > _MAX_LESSONS:
             records = records[-_MAX_LESSONS:]
@@ -283,12 +285,14 @@ def log_recall(session_id: str, lesson_ids: List[str]) -> None:
         logger.debug("log_recall failed: %s", exc)
 
 
-def reconcile_lesson_outcomes(session_id: str, success: bool) -> int:
+def reconcile_lesson_outcomes(session_id: str, success: bool, *, verified: bool = False) -> int:
     """Credit (success) or debit (failure) every lesson recalled in ``session_id``.
 
     Idempotent: the session's recall record is POPPED, so a second call is a
     no-op. Returns how many lessons were updated. Best-effort — this is the
     signal recall ranking and pruning use to demote lessons that don't help.
+    ``verified``: the outcome came from checking the work, so a success also
+    proves the session's draft lessons.
     """
     try:
         if not session_id:
@@ -310,6 +314,8 @@ def reconcile_lesson_outcomes(session_id: str, success: bool) -> int:
                 r = by_id.get(lid)
                 if r is not None:
                     r[field] = int(r.get(field, 0) or 0) + 1
+                    if r.get("draft") and success and verified:
+                        r["draft"] = False
                     n += 1
             if n:
                 _save(records)
@@ -527,7 +533,8 @@ def _recency_decay(ts: str, *, now=None, half_life_days: float = _RECENCY_HALF_L
 
 
 def recall_lessons(
-    query: str, *, n: int = 3, now=None, half_life_days: Optional[float] = None
+    query: str, *, n: int = 3, now=None, half_life_days: Optional[float] = None,
+    try_drafts: bool = False,
 ) -> List[Dict[str, Any]]:
     """Return up to ``n`` past lessons most relevant to ``query``, ranked.
 
@@ -536,13 +543,19 @@ def recall_lessons(
     EFFICACY (move 4) — a lesson that keeps riding with failed sessions sinks,
     a helpful one rises — with an optional semantic re-rank when an embedding
     backend is installed. ``now`` / ``half_life_days`` are injectable for testing.
+    ``try_drafts`` lets in the best untested lesson from sleep.
     """
     qt = _tokens(query)
     if not qt:
         return []
     hl = _recency_half_life_days() if half_life_days is None else half_life_days
     scored: List[Dict[str, Any]] = []
+    if try_drafts:
+        from agent.learning_drafts import on
+        try_drafts = on()
     for rec in load():
+        if rec.get("expired") or (rec.get("draft") and not try_drafts):
+            continue
         text = str(rec.get("lesson", ""))
         et = _tokens(text) | _tokens(str(rec.get("task_type", "")))
         if not et:
@@ -559,8 +572,11 @@ def recall_lessons(
             "task_type": rec.get("task_type", "general"),
             "ts": rec.get("ts", ""),
             "score": round(score, 4),
+            **({"draft": True} if rec.get("draft") else {}),
         })
     scored.sort(key=lambda x: x["score"], reverse=True)
+    tried = next((s for s in scored if s.get("draft")), None)
+    scored = [s for s in scored if not s.get("draft") or s is tried]
     try:
         from agent.embeddings import hybrid_fuse
         return hybrid_fuse(query, scored, n, text_of=lambda h: h["lesson"])
@@ -575,6 +591,7 @@ def format_lessons_for_prompt(lessons: List[Dict[str, Any]]) -> str:
     lines = ["Lessons from past mistakes on similar tasks:"]
     for h in lessons:
         tt = h.get("task_type") or "general"
+        tt += ", untested" if h.get("draft") else ""
         lines.append(f"- ({tt}) {h.get('lesson', '').strip()}")
     return "\n".join(lines)
 
@@ -622,7 +639,7 @@ def recall_context_for_turn(query: str, *, n: int = 3, session_id: str = "") -> 
     try:
         if not str(query or "").strip() or not recall_injection_enabled():
             return ""
-        hits = recall_lessons(query, n=n)
+        hits = recall_lessons(query, n=n, try_drafts=True)
         if session_id:
             try:
                 _seen = set(_load_recall_state().get(session_id, []))

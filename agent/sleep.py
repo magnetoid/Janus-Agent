@@ -22,6 +22,7 @@ existing learning modules — it does not reimplement them.
 """
 from __future__ import annotations
 
+import contextlib
 import json
 import logging
 from pathlib import Path
@@ -351,7 +352,7 @@ def synthesize_cross_session_lessons(
         from agent import lessons as _lessons
         groups: Dict[str, List[str]] = {}
         for r in _lessons.load():
-            if str(r.get("source", "")) == "synthesis":
+            if str(r.get("source", "")) == "synthesis" or r.get("draft"):
                 continue  # never re-synthesize a synthesis
             tt = str(r.get("task_type", "general")) or "general"
             txt = str(r.get("lesson", "")).strip()
@@ -540,135 +541,141 @@ def run_sleep_cycle(
         "error": None,
     }
     read_all = False
+    drafts: Any = contextlib.nullcontext()
+    if not dry_run and _learn_from_results():
+        from agent import learning_drafts
+        learning_drafts.expire()
+        drafts = learning_drafts.cycle(cycle, list(session_ids or []))
     try:
         try:
-            # 2. GRADUATE — distill recent sessions into facts + skill drafts.
-            if not dry_run and sessions:
-                from agent.memory_miner import mine_session_memory
-                from agent.skill_miner import mine_session_skills
-                by_result = _learn_from_results()
-                for i, msgs in enumerate(sessions):
-                    sid = session_ids[i] if session_ids and i < len(session_ids) else ""
-                    found = _session_result(sid) if by_result else "pass"
-                    try:
-                        mm = mine_session_memory(msgs, store, llm_caller=llm_caller, provider=provider, model=model)
-                        a = mm.get("added", {})
-                        report["graduated_facts"] += a.get("memory", 0) + a.get("user", 0)
-                    except Exception as exc:
-                        logger.debug("sleep graduate-memory failed: %s", exc)
-                    if by_result:
-                        _learn_by_result(found, msgs, sid, report, llm_caller=llm_caller,
-                                         provider=provider, model=model)
-                    if found not in ("pass", "fixed"):
-                        continue
-                    try:
-                        ms = mine_session_skills(msgs, llm_caller=llm_caller, provider=provider, model=model)
-                        report["graduated_skills"] += len(ms.get("written", []))
-                    except Exception as exc:
-                        logger.debug("sleep graduate-skills failed: %s", exc)
+            with drafts:
+                # 2. GRADUATE — distill recent sessions into facts + skill drafts.
+                if not dry_run and sessions:
+                    from agent.memory_miner import mine_session_memory
+                    from agent.skill_miner import mine_session_skills
+                    by_result = _learn_from_results()
+                    for i, msgs in enumerate(sessions):
+                        sid = session_ids[i] if session_ids and i < len(session_ids) else ""
+                        found = _session_result(sid) if by_result else "pass"
+                        try:
+                            mm = mine_session_memory(msgs, store, llm_caller=llm_caller, provider=provider, model=model)
+                            a = mm.get("added", {})
+                            report["graduated_facts"] += a.get("memory", 0) + a.get("user", 0)
+                        except Exception as exc:
+                            logger.debug("sleep graduate-memory failed: %s", exc)
+                        if by_result:
+                            _learn_by_result(found, msgs, sid, report, llm_caller=llm_caller,
+                                             provider=provider, model=model)
+                        if found not in ("pass", "fixed"):
+                            continue
+                        try:
+                            ms = mine_session_skills(msgs, llm_caller=llm_caller, provider=provider, model=model)
+                            report["graduated_skills"] += len(ms.get("written", []))
+                        except Exception as exc:
+                            logger.debug("sleep graduate-skills failed: %s", exc)
 
-            read_all = True
+                read_all = True
 
-            # 2b. PROMOTE — graduated-trust verifiable promotion of draft skills.
-            # Opt-in (learning.governor.auto_promote) and gated by the governor's
-            # admission state; keeps drafts drafted when the loop looks unhealthy.
-            try:
-                from agent.self_improvement_governor import auto_promote_enabled
-                if auto_promote_enabled():
-                    from agent.skill_graph import auto_promote_drafts
-                    report["promote"] = auto_promote_drafts(llm_caller=llm_caller, dry_run=dry_run)
-            except Exception as exc:
-                logger.debug("sleep promote-drafts failed: %s", exc)
-
-            # 3. RECONCILE contradictions.
-            try:
-                from agent.memory_gardener import reconcile
-                rec = reconcile(store, llm_caller=llm_caller, apply=not dry_run, provider=provider, model=model)
-                report["reconciled"] = rec.get("removed", [])
-            except Exception as exc:
-                logger.debug("sleep reconcile failed: %s", exc)
-
-            # 4. IMPORTANCE-TAG + FORGET.
-            report["pruned"] = prune_low_salience(
-                store, threshold=prune_threshold, keep_min=keep_min,
-                scores=prune_scores, apply=not dry_run)
-
-            # 5. SYNTHESIZE: collapse near-duplicate failure lessons (same task_type)
-            # into higher-level ones, dialectic-gated, written to the lessons store
-            # (not memory). Cache-safe (offline). See plans/self-improvement-roadmap.md 2.2.
-            if not dry_run:
+                # 2b. PROMOTE — graduated-trust verifiable promotion of draft skills.
+                # Opt-in (learning.governor.auto_promote) and gated by the governor's
+                # admission state; keeps drafts drafted when the loop looks unhealthy.
                 try:
-                    synth = synthesize_cross_session_lessons(
-                        llm_caller=llm_caller, provider=provider, model=model)
-                    report["lessons"] = [r.get("lesson", "") for r in synth]
+                    from agent.self_improvement_governor import auto_promote_enabled
+                    if auto_promote_enabled():
+                        from agent.skill_graph import auto_promote_drafts
+                        report["promote"] = auto_promote_drafts(llm_caller=llm_caller, dry_run=dry_run)
                 except Exception as exc:
-                    logger.debug("sleep synthesize failed: %s", exc)
+                    logger.debug("sleep promote-drafts failed: %s", exc)
 
-            # 6. ACE PLAYBOOK: improve the learning loop's OWN prompts. From this
-            # cycle's activity, propose guidance, red-team it (fails closed), and
-            # merge into the capped playbook. Off by default (learning.playbook).
-            if not dry_run and session_summaries:
+                # 3. RECONCILE contradictions.
                 try:
-                    from agent.playbook import enabled as _pb_enabled, run_curation
-                    if _pb_enabled():
-                        report["playbook"] = run_curation(
-                            "\n".join(str(s) for s in session_summaries), llm_caller=llm_caller)
+                    from agent.memory_gardener import reconcile
+                    rec = reconcile(store, llm_caller=llm_caller, apply=not dry_run, provider=provider, model=model)
+                    report["reconciled"] = rec.get("removed", [])
                 except Exception as exc:
-                    logger.debug("sleep playbook curation failed: %s", exc)
+                    logger.debug("sleep reconcile failed: %s", exc)
 
-            # 7. SELF-CHALLENGE: generate verifiable practice tasks targeting known
-            # weaknesses, attempt them in a sandboxed subagent, and draft a QUARANTINED
-            # skill from each deterministically-verified success. Off by default
-            # (self_challenge.enabled); best-effort — never breaks the cycle.
-            if not dry_run:
-                try:
-                    from agent.self_challenge import enabled as _sc_enabled, run_self_challenge
-                    if _sc_enabled() and _learn_from_results():
-                        from agent.practice import run_practice
-                        report["self_challenge"] = run_practice(llm_caller=llm_caller)
-                    elif _sc_enabled():
-                        report["self_challenge"] = run_self_challenge(
+                # 4. IMPORTANCE-TAG + FORGET.
+                report["pruned"] = prune_low_salience(
+                    store, threshold=prune_threshold, keep_min=keep_min,
+                    scores=prune_scores, apply=not dry_run)
+
+                # 5. SYNTHESIZE: collapse near-duplicate failure lessons (same task_type)
+                # into higher-level ones, dialectic-gated, written to the lessons store
+                # (not memory). Cache-safe (offline). See plans/self-improvement-roadmap.md 2.2.
+                if not dry_run:
+                    try:
+                        synth = synthesize_cross_session_lessons(
                             llm_caller=llm_caller, provider=provider, model=model)
-                except Exception as exc:
-                    logger.debug("sleep self-challenge failed: %s", exc)
+                        report["lessons"] = [r.get("lesson", "") for r in synth]
+                    except Exception as exc:
+                        logger.debug("sleep synthesize failed: %s", exc)
 
-            # 8. PROPOSE: generate improved-skill-variant proposals for the worst
-            # agent-created skills and record them for human review (Phase 2.1 — the
-            # generator that feeds self_improve). Gated by learning.self_improve.enabled
-            # + the governor + the autonomy floor; NEVER promotes (human approval
-            # stays required). Off by default. Best-effort.
-            if not dry_run:
-                try:
-                    from agent.proposer import propose_skill_improvements
-                    proposed = propose_skill_improvements(llm_caller=llm_caller).get("proposed", [])
-                    report["proposed"] = proposed
-                    # 8b. EVALUATE (opt-in): run each fresh proposal through the eval
-                    # suite in an isolated profile so it carries promotable evidence.
-                    # Real model cost per proposal → gated by
-                    # learning.self_improve.auto_evaluate (default off); promotion
-                    # still needs human approval on top.
-                    if proposed and _auto_evaluate_enabled():
-                        from agent.eval_orchestrator import evaluate_proposal
-                        ev = []
-                        for pid in proposed:
-                            metered.check()
-                            try:
-                                if evaluate_proposal(pid, meter=metered).get("evaluated"):
-                                    ev.append(pid)
-                            except Exception as exc:
-                                logger.debug("sleep evaluate %s failed: %s", pid, exc)
-                        report["evaluated"] = ev
-                    # 8c. TWIN-CORE REVIEW (opt-in): a separate reviewer core
-                    # red-teams each fresh proposal and may VETO it before a human
-                    # ever sees it — but can never approve one (mutual approval is
-                    # banned; human approval stays required). Gated by
-                    # learning.self_improve.twin_review (default off). Best-effort.
-                    if proposed and _twin_review_enabled():
-                        from agent.twin_review import review_proposals
-                        report["vetoed"] = review_proposals(
-                            proposed, llm_caller=llm_caller).get("vetoed", [])
-                except Exception as exc:
-                    logger.debug("sleep propose/evaluate failed: %s", exc)
+                # 6. ACE PLAYBOOK: improve the learning loop's OWN prompts. From this
+                # cycle's activity, propose guidance, red-team it (fails closed), and
+                # merge into the capped playbook. Off by default (learning.playbook).
+                if not dry_run and session_summaries:
+                    try:
+                        from agent.playbook import enabled as _pb_enabled, run_curation
+                        if _pb_enabled():
+                            report["playbook"] = run_curation(
+                                "\n".join(str(s) for s in session_summaries), llm_caller=llm_caller)
+                    except Exception as exc:
+                        logger.debug("sleep playbook curation failed: %s", exc)
+
+                # 7. SELF-CHALLENGE: generate verifiable practice tasks targeting known
+                # weaknesses, attempt them in a sandboxed subagent, and draft a QUARANTINED
+                # skill from each deterministically-verified success. Off by default
+                # (self_challenge.enabled); best-effort — never breaks the cycle.
+                if not dry_run:
+                    try:
+                        from agent.self_challenge import enabled as _sc_enabled, run_self_challenge
+                        if _sc_enabled() and _learn_from_results():
+                            from agent.practice import run_practice
+                            report["self_challenge"] = run_practice(llm_caller=llm_caller)
+                        elif _sc_enabled():
+                            report["self_challenge"] = run_self_challenge(
+                                llm_caller=llm_caller, provider=provider, model=model)
+                    except Exception as exc:
+                        logger.debug("sleep self-challenge failed: %s", exc)
+
+                # 8. PROPOSE: generate improved-skill-variant proposals for the worst
+                # agent-created skills and record them for human review (Phase 2.1 — the
+                # generator that feeds self_improve). Gated by learning.self_improve.enabled
+                # + the governor + the autonomy floor; NEVER promotes (human approval
+                # stays required). Off by default. Best-effort.
+                if not dry_run:
+                    try:
+                        from agent.proposer import propose_skill_improvements
+                        proposed = propose_skill_improvements(llm_caller=llm_caller).get("proposed", [])
+                        report["proposed"] = proposed
+                        # 8b. EVALUATE (opt-in): run each fresh proposal through the eval
+                        # suite in an isolated profile so it carries promotable evidence.
+                        # Real model cost per proposal → gated by
+                        # learning.self_improve.auto_evaluate (default off); promotion
+                        # still needs human approval on top.
+                        if proposed and _auto_evaluate_enabled():
+                            from agent.eval_orchestrator import evaluate_proposal
+                            ev = []
+                            for pid in proposed:
+                                metered.check()
+                                try:
+                                    if evaluate_proposal(pid, meter=metered).get("evaluated"):
+                                        ev.append(pid)
+                                except Exception as exc:
+                                    logger.debug("sleep evaluate %s failed: %s", pid, exc)
+                            report["evaluated"] = ev
+                        # 8c. TWIN-CORE REVIEW (opt-in): a separate reviewer core
+                        # red-teams each fresh proposal and may VETO it before a human
+                        # ever sees it — but can never approve one (mutual approval is
+                        # banned; human approval stays required). Gated by
+                        # learning.self_improve.twin_review (default off). Best-effort.
+                        if proposed and _twin_review_enabled():
+                            from agent.twin_review import review_proposals
+                            report["vetoed"] = review_proposals(
+                                proposed, llm_caller=llm_caller).get("vetoed", [])
+                    except Exception as exc:
+                        logger.debug("sleep propose/evaluate failed: %s", exc)
         except CycleStopped as stop:
             report["stopped"] = str(stop)
         report["cost_usd"] = round(metered.cost_usd, 6)

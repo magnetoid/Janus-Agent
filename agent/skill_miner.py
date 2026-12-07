@@ -193,6 +193,8 @@ def write_skill_draft(proposal: Dict[str, Any], drafts_dir: Optional[Path] = Non
         scripts.mkdir(exist_ok=True)
         fname = _slug(proposal["script_filename"].rsplit(".", 1)[0]) + ".py"
         (scripts / fname).write_text(proposal["script_content"], encoding="utf-8")
+    from agent.learning_drafts import mark_skill
+    mark_skill(target)
     return target
 
 
