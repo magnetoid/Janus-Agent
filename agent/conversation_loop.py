@@ -816,6 +816,11 @@ def run_conversation(
     # present are surfaced in an advisory footer so the model cannot
     # over-claim success while the file is actually unchanged on disk.
     agent._turn_failed_file_mutations: Dict[str, Dict[str, Any]] = {}
+
+    # What this turn's tools did, recorded by the tool executor.
+    from agent.evidence import TurnEvidence
+
+    agent._turn_evidence = TurnEvidence()
     
     # Record the execution thread so interrupt()/clear_interrupt() can
     # scope the tool-level interrupt signal to THIS agent's thread only.
