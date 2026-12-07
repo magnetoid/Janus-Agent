@@ -48,7 +48,9 @@ def load() -> List[Dict[str, Any]]:
 
 
 def _save(records: List[Dict[str, Any]]) -> None:
+    from agent.sleep_undo import note_records
     from agent.store_lock import atomic_write_text
+    note_records("outcomes", load, records)
     atomic_write_text(get_outcomes_path(),
                       json.dumps(records, indent=2, ensure_ascii=False) + "\n")
 

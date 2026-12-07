@@ -410,7 +410,10 @@ class MemoryStore:
     def save_to_disk(self, target: str):
         """Persist entries to the appropriate file. Called after every mutation."""
         get_memory_dir().mkdir(parents=True, exist_ok=True)
-        self._write_file(self._path_for(target), self._entries_for(target))
+        path, entries = self._path_for(target), self._entries_for(target)
+        from agent.sleep_undo import note_memory
+        note_memory(target, lambda: self._read_file(path), entries)
+        self._write_file(path, entries)
 
     def _entries_for(self, target: str) -> List[str]:
         if target == "user":
