@@ -1921,6 +1921,10 @@ DEFAULT_CONFIG = {
         "max_sessions": 50,
         "importance_threshold": 0.3,  # prune entries scoring below this
         "keep_min_entries": 10,       # never prune below this floor
+        # Score entries by their age and by whether recent sessions touched on
+        # them, so old unused ones are pruned (into the journal). Ages come from
+        # memory.provenance. Off: nothing scores below the threshold.
+        "forget": False,
         "daily_lookback_days": 7,
         "recent_sessions": 10,        # sessions fed to GRADUATE/SYNTHESIZE per cycle
         # Session sources the UNATTENDED cycle may mine (GRADUATE). CLI-only by
@@ -1997,6 +2001,9 @@ DEFAULT_CONFIG = {
     # promote what works. Opt-in (off): spends a small aux call per session.
     "learning": {
         "track_outcomes": False,
+        # Do a session's learning (mining, outcomes) also when the CLI exits or
+        # the gateway stops, waiting up to 20 seconds for it.
+        "at_exit": False,
         # Reflexion write-back: when a tracked session is classified a FAILURE,
         # distill one transferable "do X instead" lesson (one extra aux call, on
         # failures only) and store it keyed to the task type. The agent pulls it

@@ -96,6 +96,21 @@ def add_entry(scope: str, guidance: str, *, source: str = "", score: float = 0.7
     return entry
 
 
+def _shown(entries: List[Dict[str, Any]], scope: str, max_bullets: int = 8) -> List[Dict[str, Any]]:
+    """The entries a step of ``scope`` is given."""
+    mine = [e for e in entries if e.get("scope") in ("general", scope)]
+    return sorted(mine, key=lambda e: e.get("score", 0), reverse=True)[:max_bullets]
+
+
+def _count_use(scope: str) -> None:
+    from agent.store_lock import locked_store
+    with locked_store(get_playbook_path()):
+        entries = load()
+        for entry in _shown(entries, scope):
+            entry["uses"] = int(entry.get("uses", 0) or 0) + 1
+        _save(entries)
+
+
 def for_scope(scope: str, *, max_bullets: int = 8) -> str:
     """Render the playbook guidance for ``scope`` (+ ``general``) as a prompt block.
 
@@ -107,8 +122,7 @@ def for_scope(scope: str, *, max_bullets: int = 8) -> str:
         entries = [e for e in load() if e.get("scope") in ("general", scope)]
         if not entries:
             return ""
-        entries.sort(key=lambda e: e.get("score", 0), reverse=True)
-        bullets = [f"- {str(e.get('guidance', '')).strip()}" for e in entries[:max_bullets]]
+        bullets = [f"- {str(e.get('guidance', '')).strip()}" for e in _shown(entries, scope, max_bullets)]
         return "Learned guidance for this step (apply where relevant):\n" + "\n".join(bullets)
     except Exception as exc:
         logger.debug("for_scope failed: %s", exc)
@@ -126,6 +140,8 @@ def augment_system(base_prompt: str, scope: str) -> str:
         if not enabled():
             return base_prompt
         block = for_scope(scope)
+        if block:
+            _count_use(scope)
         return f"{base_prompt}\n\n{block}" if block else base_prompt
     except Exception as exc:
         logger.debug("augment_system failed: %s", exc)

@@ -1017,6 +1017,12 @@ def _run_cleanup():
                 _active_agent_ref.shutdown_memory_provider()
     except Exception:
         pass
+    try:
+        from agent.auto_mine import exit_session, mine_at_exit
+        if _active_agent_ref:
+            mine_at_exit([exit_session(_active_agent_ref)])
+    except Exception:
+        pass
 
 
 def _emit_interrupted_session_end(cli, *, reason: str = "keyboard_interrupt") -> None:
