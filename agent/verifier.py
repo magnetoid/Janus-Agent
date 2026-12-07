@@ -50,7 +50,7 @@ class Criterion:
 def clean_commands(value: Any) -> List[str]:
     """A tool call's ``done_when`` as a list of commands."""
     value = [value] if isinstance(value, str) else value if isinstance(value, list) else []
-    return [c.strip() for c in value if isinstance(c, str) and c.strip()][:_MAX_GAPS]
+    return [c.strip() for c in value if isinstance(c, str) and c.strip()]
 
 
 @dataclass(frozen=True)
