@@ -1,4 +1,5 @@
 """Undoing a sleep cycle, and the notice of what it learned (agent/sleep_undo.py)."""
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -6,6 +7,7 @@ import pytest
 from agent import lessons, skill_miner, sleep, sleep_undo
 from tools.memory_tool import MemoryStore
 
+CYCLE = "sleep-20260101-000000-aaaa"
 PROPOSAL = {"name": "make-a-build", "description": "Build it", "steps": ["run make"], "category": "dev"}
 
 
@@ -21,6 +23,13 @@ def _store():
 
 def _entries():
     return _store().memory_entries
+
+
+def _elsewhere(fn):
+    """Run fn as another session would: not in this cycle's context."""
+    thread = threading.Thread(target=fn)
+    thread.start()
+    thread.join()
 
 
 @pytest.fixture
@@ -70,6 +79,23 @@ def test_undo_leaves_later_changes_alone(cycle):
     assert [(r["lesson"], r["helpful"]) for r in lessons.load()] == [("An older lesson.", 3), ("Learned since.", 0)]
 
 
+def test_undo_takes_back_only_the_cycles_own_credit():
+    from agent import outcome_tracker
+    rec = lessons.record_lesson("An older lesson.")
+    records = lessons.load()
+    records[0]["harmful"] = 1
+    lessons._save(records)
+    lessons._save_recall_state({"asleep": [rec["id"]], "awake": [rec["id"]], "later": [rec["id"]]})
+    with sleep_undo.recording(CYCLE):
+        outcome_tracker.record_outcome("asleep", False, source="verified", verification="fail")
+        _elsewhere(lambda: outcome_tracker.record_outcome("awake", False))
+    outcome_tracker.record_outcome("later", True)
+    assert [(r["helpful"], r["harmful"]) for r in lessons.load()] == [(1, 3)]
+    sleep_undo.undo(CYCLE)
+    assert [(r["helpful"], r["harmful"]) for r in lessons.load()] == [(1, 2)]
+    assert [r["session_id"] for r in outcome_tracker.load()] == ["awake", "later"]
+
+
 def test_a_cycle_is_undone_once(cycle):
     report = cycle()
     sleep_undo.undo(report["cycle"])
@@ -96,6 +122,48 @@ def test_only_the_last_cycles_are_kept(monkeypatch):
         with sleep_undo.recording(f"sleep-2026010{i}-000000-aaaa"):
             _store().add("memory", f"Fact {i}.")
     assert [c[6:14] for c in sleep_undo.undoable()] == ["20260103", "20260102"]
+
+
+def test_undo_leaves_what_others_wrote_during_the_cycle():
+    with sleep_undo.recording(CYCLE):
+        _store().add("memory", "From sleep.")
+        lessons.record_lesson("from sleep")
+        _elsewhere(lambda: (_store().add("user", "Allergic to peanuts."), lessons.record_lesson("from the user")))
+    sleep_undo.undo(CYCLE)
+    assert _store().user_entries == ["Allergic to peanuts."] and _store().memory_entries == []
+    assert [r["lesson"] for r in lessons.load()] == ["from the user"]
+
+
+def test_a_cycle_that_wrote_nothing_has_nothing_to_undo():
+    with sleep_undo.recording(CYCLE):
+        _elsewhere(lambda: _store().add("user", "Allergic to peanuts."))
+    assert sleep_undo.undoable() == []
+
+
+def test_a_cycle_cut_short_can_be_undone():
+    recording = sleep_undo.recording(CYCLE)
+    recording.__enter__()  # and never left: the process was killed
+    _store().add("memory", "From sleep.")
+    assert sleep_undo.undoable() == [CYCLE]
+    recording.__exit__(None, None, None)
+
+
+def test_added_then_removed_in_one_cycle_is_no_change():
+    with sleep_undo.recording(CYCLE):
+        _store().add("memory", "Brief.")
+        _store().remove("memory", "Brief.")
+    assert sleep_undo.undoable() == []
+
+
+def test_writes_to_another_home_are_not_the_cycles(tmp_path):
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+    with sleep_undo.recording(CYCLE):
+        token = set_janus_home_override(str(tmp_path / "other"))
+        try:
+            lessons.record_lesson("in a throwaway home")
+        finally:
+            reset_janus_home_override(token)
+    assert sleep_undo.undoable() == []
 
 
 # --- the notice ---
@@ -143,3 +211,23 @@ def test_the_tui_shows_it_as_a_notification(cycle, notice_on, monkeypatch):
     server._show_sleep_notice("sid")
     (event, sid, payload), = sent
     assert (event, sid) == ("notification.show", "sid") and "janus sleep undo" in payload["text"]
+
+
+def test_the_tui_shows_the_sessions_own_profiles_notice(cycle, notice_on, monkeypatch, tmp_path):
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+    from tui_gateway import server
+    sent = []
+    monkeypatch.setattr(server, "_emit", lambda *a: sent.append(a[2]["text"]))
+    monkeypatch.setitem(server._sessions, "other", {"profile_home": str(tmp_path / "other")})
+    launch = cycle()["cycle"]
+    token = set_janus_home_override(str(tmp_path / "other"))
+    try:
+        (tmp_path / "other").mkdir()
+        (tmp_path / "other" / "config.yaml").write_text("sleep: {notice: true}\n", encoding="utf-8")
+        _store().add("memory", "Old fact.")
+        other = cycle()["cycle"]
+    finally:
+        reset_janus_home_override(token)
+    server._show_sleep_notice("other")
+    server._show_sleep_notice("launch")
+    assert [text.rsplit(" ", 1)[1] for text in sent] == [other, launch]
