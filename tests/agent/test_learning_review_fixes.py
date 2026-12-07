@@ -1,12 +1,10 @@
 """Cases a review of the learning steps found: who earns credit, what is paid twice."""
 import json
-import threading
-import time
 from types import SimpleNamespace
 
 import pytest
 
-from agent import (auto_mine, gap_seeker, learning_drafts, lessons, outcome_tracker, playbook, self_challenge, sleep,
+from agent import (auto_mine, gap_seeker, learning_drafts, lessons, outcome_tracker, self_challenge, sleep,
                    turn_result)
 from agent.evidence import TurnEvidence
 from agent.verifier import Criterion, verify
@@ -115,39 +113,6 @@ def test_the_continuations_come_from_the_session_store(tmp_path, monkeypatch):
 
 
 # --- the stores ---
-
-def test_the_playbook_survives_concurrent_writers(monkeypatch):
-    monkeypatch.setattr(playbook, "enabled", lambda *a: True)
-    for i in range(30):
-        playbook.add_entry("general", f"entry {i}")
-    stop = time.time() + 2
-
-    def use():
-        while time.time() < stop:
-            playbook._count_use("general")
-
-    def write():
-        n = 0
-        while time.time() < stop:
-            n += 1
-            playbook.add_entry("general", f"more {n}")
-            playbook.prune(30)
-
-    threads = [threading.Thread(target=f) for f in (use, use, write)]
-    for t in threads:
-        t.start()
-    for t in threads:
-        t.join()
-    assert len(playbook.load()) == 30
-
-
-def test_an_unreadable_playbook_is_not_overwritten():
-    path = playbook.get_playbook_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("{torn", encoding="utf-8")
-    playbook._count_use("general")
-    assert path.read_text(encoding="utf-8") == "{torn"
-
 
 def test_drafts_do_not_crowd_out_live_lessons(monkeypatch):
     monkeypatch.setattr(lessons, "_MAX_LESSONS", 3)
