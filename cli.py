@@ -13520,6 +13520,14 @@ class JanusCLI:
             )
         except Exception:
             pass
+        # Before the next cycle may start: what the last one learned.
+        try:
+            from agent.sleep_undo import take_notice
+            _sleep_notice = take_notice()
+            if _sleep_notice:
+                self._console_print(f"[dim #6b7684]💤 {_escape(_sleep_notice)}[/]")
+        except Exception:
+            pass
         # Sleep — offline memory consolidation, same idle/interval-gated, best-effort
         # background pattern as the curator. Runs in a daemon thread so it never
         # blocks startup; internally no-ops unless due (config sleep.*).

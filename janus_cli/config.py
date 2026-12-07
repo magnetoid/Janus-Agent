@@ -1941,6 +1941,9 @@ DEFAULT_CONFIG = {
         "model": "",
         # A cycle makes no more model calls once they cost this much. 0 = no cap.
         "max_cost_usd": 0,
+        # Say at the next session's start, once, what the last cycle learned and
+        # what it cost. Shown on screen only; the model never sees it.
+        "notice": False,
         # Append a human-readable summary of each completed cycle (what was
         # graduated, retired, forgotten, synthesized) to memories/DREAMS.md.
         # Read it with `janus memory log --digest`. Never loaded into prompts.

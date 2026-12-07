@@ -537,13 +537,17 @@ def run_sleep_cycle(
         "error": None,
     }
     drafts: Any = contextlib.nullcontext()
+    undo: Any = contextlib.nullcontext()
+    if not dry_run:
+        from agent import sleep_undo
+        undo = sleep_undo.recording(cycle)
     if not dry_run and _learn_from_results():
         from agent import learning_drafts
         learning_drafts.expire()
         drafts = learning_drafts.cycle(cycle, list(session_ids or []))
     try:
         try:
-            with drafts:
+            with undo, drafts:
                 # 2. GRADUATE — distill recent sessions into facts + skill drafts.
                 if not dry_run and sessions:
                     from agent.memory_miner import mine_session_memory

@@ -3118,6 +3118,15 @@ def _inflight_snapshot(session: dict) -> dict | None:
 # ── Methods: session ─────────────────────────────────────────────────
 
 
+def _show_sleep_notice(sid: str) -> None:
+    from agent.sleep_undo import take_notice
+
+    text = take_notice()
+    if text:
+        _emit("notification.show", sid,
+              {"text": text, "level": "info", "kind": "ttl", "ttl_ms": 20000, "key": "sleep", "id": "sleep"})
+
+
 @method("session.create")
 def _(rid, params: dict) -> dict:
     sid = uuid.uuid4().hex[:8]
@@ -3190,6 +3199,7 @@ def _(rid, params: dict) -> dict:
         session = _sessions.get(sid)
         if session is not None:
             _start_agent_build(sid, session)
+            _show_sleep_notice(sid)
 
     build_timer = threading.Timer(0.05, _deferred_build)
     build_timer.daemon = True
