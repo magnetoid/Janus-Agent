@@ -300,7 +300,10 @@ def _route_precompress_insight_to_lessons(insight: Any, session_id: str = "",
 
 
 def _carry_goal_to_new_session(session_db: Any, old_session_id: str, new_session_id: str) -> None:
-    """Move the conversation's standing /goal to the continuation session."""
+    """Move the conversation's standing /goal, and a plan awaiting approval, to the continuation session."""
+    from agent.plan_mode import move_criteria
+
+    move_criteria(old_session_id, new_session_id)
     try:
         from janus_cli.goals import GOAL_META_PREFIX, HANDOFF_META_PREFIX
 
