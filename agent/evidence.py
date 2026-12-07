@@ -31,6 +31,11 @@ MAX_ENTRIES = 200
 _MAX_SUMMARY = 500
 _MAX_OUTPUT = 1000
 _MAX_SCRIPT = 20_000
+# Times, durations and addresses.
+_EACH_TIME_RE = re.compile(
+    r"(?:\d{4}-\d\d-\d\d[T ])?\b\d\d:\d\d:\d\d(?:[.,]\d+)?(?:Z|[+-]\d\d:?\d\d)?"
+    r"|\b\d+(?:\.\d+)? ?(?:ms|s|secs?|seconds?|mins?|minutes?)\b|\b0x[0-9a-fA-F]+\b"
+)
 # Of an oversized text, the part redacted before it is cut to its final size,
 # so that a secret isn't cut in half first and missed.
 _REDACT_WINDOW = 16_000
@@ -140,6 +145,16 @@ def _one_line(text: str, limit: int = 200) -> str:
     return sanitize_untrusted(" ".join(text.split()))[:limit]
 
 
+def _result_text(tool_name: str, data: Dict[str, Any], raw_result: Any) -> str:
+    """What a call showed, less what differs each time anyway: the same command may get further."""
+    if tool_name in FILE_MUTATING_TOOL_NAMES:
+        return ""  # the same edit leaves the same file
+    text = data.get("output")
+    if not isinstance(text, str):
+        text = str(raw_result)
+    return _EACH_TIME_RE.sub("", text[-_MAX_SCRIPT:])
+
+
 class TurnEvidence:
     """What one turn's tool calls did. Used from the agent's thread only."""
 
@@ -183,7 +198,7 @@ class TurnEvidence:
         else:
             outcome = "failed" if is_error else "ok"
         if self._is_work(tool_name, args):
-            self._work.add(self._work_hash(tool_name, args, outcome))
+            self._work.add(self._work_hash(tool_name, args, outcome, _result_text(tool_name, data, raw_result)))
             self._record_change(_plain(args.get("command")) if tool_name == "terminal" else "")
         self._entries.append(self._entry(tool_name, args, data, raw_result, is_error, outcome))
 
@@ -338,9 +353,9 @@ class TurnEvidence:
         return tool_name != "terminal" or not only_looks(command) or bool(_REWRITES_RE.search(command))
 
     @staticmethod
-    def _work_hash(tool_name: str, args: Dict[str, Any], outcome: str) -> str:
+    def _work_hash(tool_name: str, args: Dict[str, Any], outcome: str, result: str) -> str:
         what = args.get("command") if tool_name == "terminal" else args
-        text = json.dumps([tool_name, what, outcome], sort_keys=True, default=str)
+        text = json.dumps([tool_name, what, outcome, result], sort_keys=True, default=str)
         return hashlib.sha256(text.encode("utf-8", "replace")).hexdigest()[:16]
 
     def fingerprint(self) -> str:
