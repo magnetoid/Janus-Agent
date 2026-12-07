@@ -639,6 +639,10 @@ class AIAgent:
         # Turn counter (added after reset_session_state was first written — #2635)
         self._user_turn_count = 0
 
+        # The session before this one's transcript. Not cleared in place:
+        # whoever was handed it may still be reading it.
+        self._session_messages = []
+
         # Context engine reset/transition (works for built-in compressor and plugins)
         self._transition_context_engine_session(
             old_session_id=old_session_id,
