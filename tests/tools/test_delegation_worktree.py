@@ -307,3 +307,15 @@ def test_schema_offers_isolation_only_when_enabled(monkeypatch):
     _config(monkeypatch, enabled=True)
     props = delegate_tool._build_dynamic_schema_overrides()["parameters"]["properties"]
     assert props["isolation"]["enum"] == ["worktree"]
+
+
+def test_the_agent_passes_every_schema_field_on(monkeypatch):
+    """The agent dispatches delegate_task itself, past the registry's handler."""
+    from run_agent import AIAgent
+
+    fields = {*delegate_tool.DELEGATE_TASK_SCHEMA["parameters"]["properties"], "isolation"}
+    seen = {}
+    monkeypatch.setattr(delegate_tool, "delegate_task", lambda **kw: seen.update(kw) or "{}")
+    AIAgent.__new__(AIAgent)._dispatch_delegate_task({name: name for name in fields})
+
+    assert {name: seen.get(name) for name in fields - {"background"}} == {name: name for name in fields - {"background"}}
