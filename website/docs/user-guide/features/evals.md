@@ -90,6 +90,8 @@ checks:
 
 A task runs in a process of its own, with a fresh Janus home (your `config.yaml` without any external memory provider, and a copy of your skills; no memories, sessions or secrets files) and a fresh workspace. The fixture is copied in before the agent starts, and the grader only after every process the run started has stopped, so the grader isn't in the workspace while the agent works. This keeps runs apart from each other and from your home. It is not a sandbox: with the local terminal backend the agent runs as you and can read anything you can.
 
+API keys come from the environment Janus runs in. If your config uses OpenAI Codex anywhere (the main model, compression, sub-agents), the run is also lent your Codex access token. The token is passed in memory and never written to disk, and the run counts against your Codex plan. Other OAuth sign-ins don't reach isolated runs.
+
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `fixture` / `grader` | — | Folders beside the spec file |
