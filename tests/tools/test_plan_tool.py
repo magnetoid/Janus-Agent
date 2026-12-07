@@ -46,3 +46,21 @@ def test_offered_only_while_plan_mode_is_on(monkeypatch, plan_mode):
 
     assert ("propose_plan" in names) is plan_mode
     assert "recall_agreements" in names  # the rest of the toolset stays
+
+
+def test_changing_plan_mode_takes_effect_at_once():
+    """Availability checks are cached for 30 seconds; an answer from before the
+    config changed must not be kept for the new config."""
+    import os
+
+    from janus_cli.config import get_config_path
+    from model_tools import get_tool_definitions
+
+    def offered(value, mtime):
+        path = get_config_path()
+        path.write_text(f"plan_mode:\n  enabled: {value}\n", encoding="utf-8")
+        os.utime(path, (mtime, mtime))
+        return "propose_plan" in {
+            d["function"]["name"] for d in get_tool_definitions(enabled_toolsets=["memory"], quiet_mode=True)}
+
+    assert [offered("true", 1000), offered("false", 2000), offered("true", 3000)] == [True, False, True]
