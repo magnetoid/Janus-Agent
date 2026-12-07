@@ -5105,10 +5105,6 @@ class GatewayRunner:
                     )
                     self._cleanup_agent_resources(_agent)
 
-            if _ending:
-                from agent.auto_mine import mine_at_exit
-                await asyncio.to_thread(mine_at_exit, _ending)
-
             for platform, adapter in list(self.adapters.items()):
                 _adapter_started_at = time.monotonic()
                 try:
@@ -5256,6 +5252,10 @@ class GatewayRunner:
 
             self._draining = False
             self._update_runtime_status("stopped", self._exit_reason)
+            # Last: a service manager that loses patience then cuts nothing else short.
+            if _ending:
+                from agent.auto_mine import mine_at_exit
+                await asyncio.to_thread(mine_at_exit, _ending)
             logger.info("Gateway stopped (total teardown %.2fs)", _phase_elapsed())
 
         self._stop_task = asyncio.create_task(_stop_impl())

@@ -76,6 +76,7 @@ def test_the_exit_process_mines_each_session(monkeypatch):
     auto_mine.exit_main()
     assert [kw["session_id"] for _, kw in seen] == ["a", "b"]
     assert all(kw["run_in_thread"] is False for _, kw in seen)
+    assert auto_mine._load_mined() == {"a": 8, "b": 8}  # marked by the child, so also when it is cut short
 
 
 def test_the_gateway_learns_from_running_and_idle_sessions_once(monkeypatch):
@@ -151,6 +152,39 @@ def test_playbook_counts_the_guidance_it_gave(monkeypatch):
     playbook.augment_system("base", "memory")
     playbook.augment_system("base", "memory")
     assert {e["guidance"]: e["uses"] for e in playbook.load()} == {"Prefer facts.": 2, "Prefer steps.": 0}
+
+
+def test_the_playbook_survives_concurrent_writers(monkeypatch):
+    monkeypatch.setattr(playbook, "enabled", lambda *a: True)
+    for i in range(30):
+        playbook.add_entry("general", f"entry {i}")
+    stop = time.time() + 2
+
+    def use():
+        while time.time() < stop:
+            playbook._count_use("general")
+
+    def write():
+        n = 0
+        while time.time() < stop:
+            n += 1
+            playbook.add_entry("general", f"more {n}")
+            playbook.prune(30)
+
+    threads = [threading.Thread(target=f) for f in (use, use, write)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert len(playbook.load()) == 30
+
+
+def test_an_unreadable_playbook_is_not_overwritten():
+    path = playbook.get_playbook_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("{torn", encoding="utf-8")
+    playbook._count_use("general")
+    assert path.read_text(encoding="utf-8") == "{torn"
 
 
 def test_every_kind_self_improvement_accepts_is_one_something_reads():
