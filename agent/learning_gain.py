@@ -68,12 +68,15 @@ def _attempt(spec: Any, home: Path) -> Dict[str, Any]:
 
 def _sleep_in(home: Path, runs: List[Dict[str, Any]]) -> Dict[str, Any]:
     """One sleep cycle over graded runs, in a process of its own whose home is ``home``."""
-    sessions = [{k: r[k] for k in ("session_id", "messages", "passed")} for r in runs]
+    from agent.eval_worker import codex_token_for
+
+    payload = {"sessions": [{k: r[k] for k in ("session_id", "messages", "passed")} for r in runs],
+               "codex_token": codex_token_for(home, "the sleep cycle")}
     with tempfile.TemporaryDirectory(prefix="janus-sleep-") as tmp:
         report = Path(tmp) / "report.json"
         subprocess.run(
             [sys.executable, "-c", "from agent.learning_gain import sleep_main; sleep_main()", str(report)],
-            input=json.dumps(sessions, default=str).encode("utf-8"), stdout=subprocess.DEVNULL,
+            input=json.dumps(payload, default=str).encode("utf-8"), stdout=subprocess.DEVNULL,
             env={**os.environ, "JANUS_HOME": str(home)}, cwd=str(Path(__file__).resolve().parents[1]),
             timeout=_SLEEP_TIMEOUT_S, check=True)
         return json.loads(report.read_text(encoding="utf-8"))
@@ -84,7 +87,12 @@ def sleep_main() -> None:
     from agent import sleep, turn_result
     from tools.memory_tool import MemoryStore
 
-    sessions = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if payload["codex_token"]:
+        from janus_cli.auth import lend_codex_token
+
+        lend_codex_token(payload["codex_token"])  # its home holds no sign-in
+    sessions = payload["sessions"]
     for session in sessions:
         turn_result.record_grade(session["session_id"], session["passed"])
     store = MemoryStore()
