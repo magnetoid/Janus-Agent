@@ -421,6 +421,37 @@ _CONTRAST_SYSTEM = (
 )
 
 
+_MAX_CALL = 400
+
+
+def _render_work(messages: List[Dict[str, Any]], max_chars: int) -> str:
+    """A session's text, the tool calls the agent made and their exit codes; the most recent ``max_chars``.
+
+    Not what the tools returned: that may be anyone's text, and a lesson is kept.
+    """
+    from agent.redact import redact_sensitive_text
+
+    parts: List[str] = []
+    for m in messages:
+        content = m.get("content")
+        if m.get("role") in ("user", "assistant"):
+            if isinstance(content, str) and content.strip():
+                parts.append(f"{m['role'].upper()}: {content.strip()}")
+            for call in m.get("tool_calls") or []:
+                function = call.get("function") if isinstance(call, dict) else None
+                if isinstance(function, dict):
+                    args = redact_sensitive_text(str(function.get("arguments") or ""), force=True)
+                    parts.append(f"TOOL CALL: {function.get('name')} {args[:_MAX_CALL]}")
+        elif m.get("role") == "tool" and isinstance(content, str):
+            try:
+                code = json.loads(content).get("exit_code")
+            except (ValueError, AttributeError):
+                continue
+            if isinstance(code, int):
+                parts.append(f"TOOL RESULT: exit {code}")
+    return redact_sensitive_text("\n\n".join(parts), force=True)[-max_chars:]
+
+
 def record_contrast_lesson(
     messages: List[Dict[str, Any]], gaps: List[str], *, session_id: str = "",
     llm_caller: Optional[Callable[..., Any]] = None,
@@ -428,8 +459,7 @@ def record_contrast_lesson(
 ) -> Optional[Dict[str, Any]]:
     """One screened lesson from work that failed its check and then passed. Never raises."""
     try:
-        from agent.memory_miner import _render_transcript
-        transcript = _render_transcript(messages, max_chars=8000)
+        transcript = _render_work(messages, 8000)
         if not transcript.strip():
             return None
         if llm_caller is None:
