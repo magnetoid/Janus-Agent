@@ -3121,7 +3121,14 @@ def _inflight_snapshot(session: dict) -> dict | None:
 def _show_sleep_notice(sid: str) -> None:
     from agent.sleep_undo import take_notice
 
-    text = take_notice()
+    # The notice of the session's own profile, not of the one the gateway runs under.
+    profile_home = (_sessions.get(sid) or {}).get("profile_home")
+    home_token = set_janus_home_override(profile_home) if profile_home else None
+    try:
+        text = take_notice()
+    finally:
+        if home_token is not None:
+            reset_janus_home_override(home_token)
     if text:
         _emit("notification.show", sid,
               {"text": text, "level": "info", "kind": "ttl", "ttl_ms": 20000, "key": "sleep", "id": "sleep"})

@@ -20,6 +20,7 @@ logger = logging.getLogger(__name__)
 _KEEP = 10  # cycles that can be undone
 _CYCLE_RE = re.compile(r"sleep-[0-9a-z-]+")
 _MEMORY = ("memory", "user")
+_COUNTERS = ("helpful", "harmful")  # what a session's result adds to a lesson it recalled
 
 
 def _undo_dir() -> Path:
@@ -59,7 +60,7 @@ class _Recorder:
         self._cycle = cycle
         self._diff: Dict[str, Any] = {
             "memory": {target: {"added": [], "removed": []} for target in _MEMORY},
-            "records": {name: {"added": [], "removed": []} for name in ("lessons", "outcomes", "playbook")},
+            "records": {name: {"added": [], "removed": [], "counted": {}} for name in ("lessons", "outcomes", "playbook")},
             "drafts": [],
         }
 
@@ -73,7 +74,16 @@ class _Recorder:
 
     def records(self, name: str, old: List[Dict[str, Any]], new: List[Dict[str, Any]]) -> None:
         change = self._diff["records"][name]
-        had, has = {_key(r) for r in old}, {_key(r) for r in new}
+        before = {_key(r): r for r in old}
+        had, has = set(before), {_key(r) for r in new}
+        for record in (r for r in new if _key(r) in had):
+            key = _key(record)
+            counts = change["counted"].get(key, {})
+            for field in _COUNTERS:
+                by = _count(record, field) - _count(before[key], field)
+                if by:
+                    counts[field] = counts.get(field, 0) + by
+                    change["counted"][key] = counts
         came = [key for key in map(_key, new) if key not in had]
         back = {_key(r) for r in change["removed"]} & set(came)
         change["removed"] = [r for r in change["removed"] if _key(r) not in back]
@@ -104,6 +114,10 @@ class _Recorder:
 _recorder: contextvars.ContextVar[Optional[_Recorder]] = contextvars.ContextVar("janus_sleep_undo", default=None)
 
 
+def _count(record: Dict[str, Any], field: str) -> int:
+    return int(record.get(field, 0) or 0)
+
+
 def _move(item: Any, cancels: List[Any], adds_to: List[Any]) -> None:
     if item in cancels:
         cancels.remove(item)
@@ -113,7 +127,7 @@ def _move(item: Any, cancels: List[Any], adds_to: List[Any]) -> None:
 
 def _is_empty(diff: Dict[str, Any]) -> bool:
     changes = [*diff["memory"].values(), *diff["records"].values()]
-    return not diff["drafts"] and not any(c["added"] or c["removed"] for c in changes)
+    return not diff["drafts"] and not any(any(c.values()) for c in changes)
 
 
 @contextlib.contextmanager
@@ -185,7 +199,7 @@ def undo(cycle: str) -> Dict[str, int]:
     from agent.store_lock import locked_store
     for name, (load, save, where) in _record_stores().items():
         change = diff["records"][name]
-        if not change["added"] and not change["removed"]:
+        if not any(change.values()):
             continue
         with locked_store(where):
             now = load()
@@ -193,6 +207,11 @@ def undo(cycle: str) -> Dict[str, int]:
             have = {_key(r) for r in kept}
             back = [r for r in change["removed"] if _key(r) not in have]
             done[name] += len(now) - len(kept) + len(back)
+            for record in back + kept:
+                counts = change["counted"].get(_key(record), {})
+                for field, by in counts.items():
+                    record[field] = max(0, _count(record, field) - by)
+                done[name] += bool(counts) and _key(record) in have
             save(back + kept)
 
     drafts = _drafts_dir()
