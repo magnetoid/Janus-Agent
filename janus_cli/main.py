@@ -16243,6 +16243,8 @@ Examples:
     sleep_sub.add_parser("status", help="Show last run + schedule")
     sleep_sub.add_parser("pause", help="Pause automatic sleep")
     sleep_sub.add_parser("unpause", help="Resume automatic sleep")
+    _sleep_undo = sleep_sub.add_parser("undo", help="Take back what a cycle changed")
+    _sleep_undo.add_argument("cycle", nargs="?", help="The cycle's id (leave out to list them)")
 
     def cmd_sleep(args):
         from agent import sleep as sl
@@ -16255,6 +16257,20 @@ Examples:
         if sub == "unpause":
             st = sl.load_sleep_state(); st["paused"] = False; sl.save_sleep_state(st)
             print("\n  ✓ Automatic sleep resumed.\n")
+            return
+        if sub == "undo":
+            from agent import sleep_undo
+            if not args.cycle:
+                cycles = sleep_undo.undoable()
+                print("\n  " + ("\n  ".join(cycles) if cycles else "No cycle to undo.") + "\n")
+                return
+            try:
+                done = sleep_undo.undo(args.cycle)
+            except ValueError as exc:
+                print(f"\n  ⚠ {exc}\n")
+                return
+            changes = ", ".join(f"{n} {what}" for what, n in done.items() if n) or "nothing left to change"
+            print(f"\n  ✓ Undone: {changes}. Skills a cycle promoted: janus curator rollback\n")
             return
         if getattr(args, "now", False) or getattr(args, "dry_run", False):
             from tools.memory_tool import MemoryStore
