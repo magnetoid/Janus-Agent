@@ -120,16 +120,23 @@ def _criteria_path(session: Any) -> Path:
 
 
 def record_criteria(session: Any, commands: List[str]) -> None:
-    """Keep the commands that show the proposed plan is done; none clears them."""
+    """Keep the commands that show the proposed plan is done; none replaces an earlier plan's."""
     try:
         path = _criteria_path(session)
-        if not commands:
-            path.unlink(missing_ok=True)
-            return
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(commands, ensure_ascii=False) + "\n", encoding="utf-8")
     except Exception as exc:
         logger.debug("record_criteria failed: %s", exc)
+
+
+def move_criteria(old: Any, new: Any) -> None:
+    """Hand a waiting plan's criteria to another key: the tool knows only its turn's task id, which
+    may be new each turn, and a compression gives the conversation a new session id."""
+    try:
+        if old and new and _criteria_path(old) != _criteria_path(new) and _criteria_path(old).is_file():
+            _criteria_path(old).replace(_criteria_path(new))
+    except Exception as exc:
+        logger.debug("move_criteria failed: %s", exc)
 
 
 _APPROVAL_RE = re.compile(

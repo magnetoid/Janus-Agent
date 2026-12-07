@@ -412,13 +412,17 @@ def run_conversation(
     Returns:
         Dict: Complete conversation result with final response and message history
     """
+    from agent.plan_mode import move_criteria
     from agent.turn_result import finalize_turn
 
     agent._completion_gate = None
     agent._turn_start_cost = getattr(agent, "session_estimated_cost_usd", 0.0)
-    return finalize_turn(agent, _run_conversation_inner(
+    result = _run_conversation_inner(
         agent, user_message, system_message, conversation_history, task_id, stream_callback, persist_user_message,
-    ))
+    )
+    # A plan proposed in this turn waits for a later one, which may have another task id.
+    move_criteria(getattr(agent, "_current_task_id", None), getattr(agent, "session_id", None))
+    return finalize_turn(agent, result)
 
 
 def _run_conversation_inner(
@@ -853,7 +857,8 @@ def _run_conversation_inner(
     if not getattr(agent, "_delegate_depth", 0):
         from agent.plan_mode import take_criteria
 
-        agent._completion_criteria = take_criteria(effective_task_id, original_user_message)
+        agent._completion_criteria = take_criteria(
+            agent.session_id or effective_task_id, original_user_message)
     completion_gate = agent._completion_gate = CompletionGate.from_config()
     unsent_check = None  # the gate's message, until the model has been sent it
     
