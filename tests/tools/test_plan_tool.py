@@ -1,6 +1,8 @@
 """Tests for the propose_plan tool."""
 import json
 
+import pytest
+
 from agent import plan_mode as pm
 import tools.plan_tool as t
 
@@ -23,3 +25,24 @@ def test_tool_registered_and_exposed():
     from toolsets import TOOLSETS, _JANUS_CORE_TOOLS
     assert "propose_plan" in TOOLSETS["memory"]["tools"]
     assert "propose_plan" in _JANUS_CORE_TOOLS
+
+
+@pytest.mark.parametrize("plan_mode", [True, False])
+def test_offered_only_while_plan_mode_is_on(monkeypatch, plan_mode):
+    """Its description tells the model to stop and wait for "go", so an agent
+    that can see it keeps asking even with Plan mode off."""
+    import tools.agreements_tool  # noqa: F401  — registers the neighbour checked below
+    from model_tools import _clear_tool_defs_cache, get_tool_definitions
+    from tools.registry import invalidate_check_fn_cache
+
+    monkeypatch.setattr(pm, "enabled", lambda config=None: plan_mode)
+    _clear_tool_defs_cache()
+    invalidate_check_fn_cache()
+    try:
+        names = {d["function"]["name"] for d in get_tool_definitions(enabled_toolsets=["memory"], quiet_mode=True)}
+    finally:
+        _clear_tool_defs_cache()
+        invalidate_check_fn_cache()
+
+    assert ("propose_plan" in names) is plan_mode
+    assert "recall_agreements" in names  # the rest of the toolset stays
