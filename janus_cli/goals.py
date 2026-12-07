@@ -100,6 +100,8 @@ _NEXT_STEP = (
 
 # This many turns in a row with the same work and the same results is being stuck.
 _STUCK_TURNS = 3
+# This many turns in a row that failed their check the same way call for another approach.
+_SAME_GAPS = 2
 
 
 JUDGE_SYSTEM_PROMPT = (
@@ -199,6 +201,7 @@ class GoalState:
     criteria_met: List[str] = field(default_factory=list)  # the subgoals the judge found met
     last_gaps: List[str] = field(default_factory=list)     # what checking the last turn's work found
     fingerprints: List[str] = field(default_factory=list)  # of the last turns' work, newest last
+    gap_repeats: int = 0     # turns in a row that failed their check with the same gaps
     cost_usd: float = 0.0    # spent since the goal was set or resumed
     run_started_at: float = 0.0
 
@@ -227,6 +230,7 @@ class GoalState:
             criteria_met=_strings(data.get("criteria_met")),
             last_gaps=_strings(data.get("last_gaps")),
             fingerprints=_strings(data.get("fingerprints")),
+            gap_repeats=int(_number(data.get("gap_repeats"))),
             cost_usd=_number(data.get("cost_usd")),
             run_started_at=_number(data.get("run_started_at")),
         )
@@ -931,13 +935,16 @@ class GoalManager:
                 "Janus has, or the goal? Answer, then /goal resume.",
             )
 
+        second_look = ""
+        if config.get("replan") is True and state.gap_repeats == _SAME_GAPS:
+            second_look = self._second_look(state, last_response)
         save_goal(self.session_id, state)
         if config.get("handoff") is True:
             _leave_handoff(self.session_id, state)
         return {
             "status": "active",
             "should_continue": True,
-            "continuation_prompt": self.next_continuation_prompt(gaps=reason if settled else ""),
+            "continuation_prompt": self.next_continuation_prompt(gaps=reason if settled else "") + second_look,
             "verdict": "continue",
             "reason": reason,
             "message": (
@@ -948,7 +955,12 @@ class GoalManager:
     @staticmethod
     def _note_turn(state: GoalState, verification: Optional[Dict[str, Any]]) -> None:
         found = verification if isinstance(verification, dict) else {}
+        before = state.last_gaps
         state.last_gaps = [str(gap) for gap in found.get("gaps") or [] if str(gap).strip()]
+        if found.get("status") == "fail" and state.last_gaps:
+            state.gap_repeats = state.gap_repeats + 1 if state.last_gaps == before else 1
+        else:
+            state.gap_repeats = 0
         fingerprint = found.get("fingerprint")
         state.fingerprints.append(fingerprint if isinstance(fingerprint, str) else "")
         del state.fingerprints[:-_STUCK_TURNS]
@@ -965,6 +977,19 @@ class GoalManager:
         if 0 < max_hours <= hours:
             return f"it has run {hours:.1f} hours, and the limit is {max_hours:g}"
         return ""
+
+    def _second_look(self, state: GoalState, last_response: str) -> str:
+        """A critique of what keeps failing and another way to try, for the next prompt."""
+        try:
+            from agent import reflexion
+
+            plan, cost = reflexion.critique_and_replan(
+                task=state.goal, attempt=last_response, gaps=state.last_gaps, session_id=self.session_id)
+        except Exception as exc:
+            logger.info("goal: no second look: %s", exc)
+            return ""
+        state.cost_usd += cost
+        return f"\n\nThe last {_SAME_GAPS} tries failed the same way. A second look at why:\n{plan}" if plan else ""
 
     def _pause_now(self, state: GoalState, reason: str, why: str, message: str) -> Dict[str, Any]:
         state.status = "paused"

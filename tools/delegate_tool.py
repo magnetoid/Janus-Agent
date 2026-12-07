@@ -2182,6 +2182,49 @@ def _resolve_isolation(isolation, cfg, parent_agent, task_list, acp_command):
     return repo, cap, None
 
 
+def _max_attempts(cfg) -> int:
+    section = (cfg or {}).get("worktree")
+    try:
+        wanted = int((section if isinstance(section, dict) else {}).get("max_attempts") or 1)
+    except (TypeError, ValueError):
+        wanted = 1
+    return min(max(wanted, 1), _MOST_ATTEMPTS)
+
+
+def _resolve_attempts(attempts, cfg, max_children, goal, tasks, done_when, background):
+    """``(how many, error)`` for the ``attempts`` argument."""
+    if attempts in (None, "", 1, "1"):
+        return 1, None
+    try:
+        n = int(attempts)
+    except (TypeError, ValueError):
+        return 1, f"attempts must be a number, not {attempts!r}."
+    most = min(_max_attempts(cfg), max_children)
+    if most < 2:
+        return 1, ("attempts is off. Set delegation.worktree.max_attempts (and delegation.worktree.enabled) in "
+                   "config.yaml to try one task several times at once.")
+    if not 1 <= n <= most:
+        return 1, f"attempts must be from 1 to {most}."
+    if tasks or not (isinstance(goal, str) and goal.strip()):
+        return 1, "attempts applies to a single goal, not to tasks."
+    if background:
+        return 1, "attempts does not work with background=true."
+    from agent.verifier import clean_commands
+
+    if n > 1 and not clean_commands(done_when):
+        return 1, "attempts needs done_when: the commands that decide which attempt worked."
+    return n, None
+
+
+def _chosen_attempt(results) -> Optional[Dict[str, Any]]:
+    """The first attempt whose own check passed. Never a vote: no pass, no choice."""
+    for entry in results:
+        branch = (entry.get("worktree") or {}).get("branch")
+        if branch and (entry.get("verification") or {}).get("status") == "pass":
+            return {"task_index": entry["task_index"], "branch": branch}
+    return None
+
+
 def delegate_task(
     goal: Optional[str] = None,
     context: Optional[str] = None,
@@ -2196,6 +2239,7 @@ def delegate_task(
     profile: Optional[str] = None,
     isolation: Optional[str] = None,
     done_when: Optional[List[str]] = None,
+    attempts: Any = None,
 ) -> str:
     """
     Spawn one or more child agents to handle delegated tasks.
@@ -2206,6 +2250,10 @@ def delegate_task(
 
     ``done_when`` lists commands that must exit 0 for a child's work to count
     as done (per-task ones beat the top-level list).
+
+    ``attempts`` (needs ``delegation.worktree.max_attempts``) has that many
+    children try the same goal, each in a worktree; ``chosen`` in the result
+    names the first whose ``done_when`` commands passed.
 
     With ``background=True`` the children are started on worker threads
     and this call returns their handles at once; each result is delivered
@@ -2308,6 +2356,13 @@ def delegate_task(
         return tool_error(tasks_error)
     if recovered_tasks is not None:
         tasks = recovered_tasks
+
+    n_attempts, attempts_error = _resolve_attempts(attempts, cfg, max_children, goal, tasks, done_when, background)
+    if attempts_error:
+        return tool_error(attempts_error)
+    if n_attempts > 1:
+        isolation = isolation or "worktree"
+        tasks = [{"goal": goal, "context": context, "toolsets": toolsets, "role": role} for _ in range(n_attempts)]
 
     if tasks and isinstance(tasks, list):
         if len(tasks) > max_children:
@@ -2737,6 +2792,7 @@ def delegate_task(
         {
             "results": results,
             "total_duration_seconds": total_duration,
+            **({"chosen": _chosen_attempt(results)} if n_attempts > 1 else {}),
         },
         ensure_ascii=False,
     )
@@ -3213,6 +3269,9 @@ def _build_dynamic_schema_overrides() -> dict:
         worktree_on = False
     if worktree_on:
         overrides_params["properties"]["isolation"] = dict(_ISOLATION_PARAM)
+        most = _max_attempts(_load_config())
+        if most > 1:
+            overrides_params["properties"]["attempts"] = {**_ATTEMPTS_PARAM, "maximum": most}
     return {
         "description": _build_top_level_description(),
         "parameters": overrides_params,
@@ -3230,6 +3289,18 @@ _ISOLATION_PARAM = {
         "children that only read or research."
     ),
 }
+
+
+_ATTEMPTS_PARAM = {
+    "type": "integer",
+    "minimum": 1,
+    "description": (
+        "Have this many subagents try the same goal independently, each in its own worktree. Needs "
+        "done_when. The result's 'chosen' names the branch of the first attempt whose commands passed, or is "
+        "null. It costs that many times as much, so use it only after an ordinary attempt failed."
+    ),
+}
+_MOST_ATTEMPTS = 3
 
 
 DELEGATE_TASK_SCHEMA = {
@@ -3443,6 +3514,7 @@ registry.register(
         parent_agent=kw.get("parent_agent"),
         background=bool(args.get("background", False)),
         isolation=args.get("isolation"),
+        attempts=args.get("attempts"),
         done_when=args.get("done_when"),
     ),
     check_fn=check_delegate_requirements,
