@@ -16289,6 +16289,9 @@ Examples:
             print(f"  synthesized: {len(rep['lessons'])} cross-session lesson(s)")
             for lesson in rep["lessons"]:
                 print(f"    • {lesson}")
+            print(f"  cost:        ${rep['cost_usd']:.4f}")
+            if rep["stopped"]:
+                print(f"  ⚠ stopped early: {rep['stopped']}")
             if not dry:
                 print("  digest:      janus memory log --digest")
             print()

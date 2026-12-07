@@ -1916,7 +1916,7 @@ DEFAULT_CONFIG = {
     # `janus sleep --now`.
     "sleep": {
         "enabled": True,
-        "interval_hours": 168,        # at most once a week automatically
+        "interval_hours": 168,        # at most once a week automatically; 24 = nightly
         "min_idle_hours": 2.0,        # only when idle this long
         "max_sessions": 50,
         "importance_threshold": 0.3,  # prune entries scoring below this
@@ -1933,6 +1933,11 @@ DEFAULT_CONFIG = {
         # learning.track_outcomes): procedures only from work that passed, a
         # lesson from work that failed and then passed, facts only from the rest.
         "learn_from_results": False,
+        # The model for every step of a cycle. Empty: each step's own auxiliary one.
+        "provider": "",
+        "model": "",
+        # A cycle makes no more model calls once they cost this much. 0 = no cap.
+        "max_cost_usd": 0,
         # Append a human-readable summary of each completed cycle (what was
         # graduated, retired, forgotten, synthesized) to memories/DREAMS.md.
         # Read it with `janus memory log --digest`. Never loaded into prompts.
