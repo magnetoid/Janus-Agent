@@ -3,6 +3,8 @@
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from agent.system_prompt import build_system_prompt_parts
 
 
@@ -54,3 +56,26 @@ class TestContextFileCwd:
     def test_configured_dir_when_terminal_cwd_set(self, monkeypatch, tmp_path):
         monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
         assert _captured_context_cwd(_make_agent()) == tmp_path
+
+
+class TestPlanModeDirective:
+    """Asking for a plan to be approved only works where there is a tool and a user."""
+
+    def _stable(self, monkeypatch, **overrides):
+        monkeypatch.setattr("agent.plan_mode.enabled", lambda config=None: True)
+        with (
+            patch("run_agent.load_soul_md", return_value=""),
+            patch("run_agent.build_environment_hints", return_value=""),
+            patch("run_agent.build_context_files_prompt", return_value=""),
+        ):
+            return build_system_prompt_parts(_make_agent(**overrides))["stable"]
+
+    @pytest.mark.parametrize("platform, tools, wanted", [
+        ("cli", ["propose_plan"], True),
+        ("telegram", ["propose_plan"], True),
+        ("cli", ["terminal"], False),
+        ("cron", ["terminal"], False),
+        ("cron", ["propose_plan"], False),
+    ])
+    def test_only_where_a_plan_can_be_approved(self, monkeypatch, platform, tools, wanted):
+        assert ("propose_plan" in self._stable(monkeypatch, platform=platform, valid_tool_names=tools)) is wanted
