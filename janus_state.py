@@ -2798,14 +2798,17 @@ class SessionDB:
 
         By default only active messages are returned.
         """
+        from agent.completion_gate import PREFIX  # its messages are not the user's
+
         active_clause = "" if include_inactive else " AND active = 1"
         with self._lock:
             cursor = self._conn.execute(
                 "SELECT id, timestamp, content FROM messages "
                 "WHERE session_id = ? AND role = 'user'"
                 f"{active_clause} "
+                "AND (content IS NULL OR substr(content, 1, ?) != ?) "
                 "ORDER BY id DESC LIMIT ?",
-                (session_id, int(limit)),
+                (session_id, len(PREFIX), PREFIX, int(limit)),
             )
             rows = cursor.fetchall()
 

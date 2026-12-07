@@ -1483,6 +1483,9 @@ class AIAgent:
         """
         self._drop_trailing_empty_response_scaffolding(messages)
         if not mid_turn:
+            from agent.completion_gate import drop_unanswered
+
+            drop_unanswered(messages)
             self._apply_persist_user_message_override(messages)
         self._session_messages = messages
         self._save_session_log(messages)

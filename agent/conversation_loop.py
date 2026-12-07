@@ -58,6 +58,7 @@ from agent.retry_utils import jittered_backoff
 from agent.trajectory import has_incomplete_scratchpad
 from agent.usage_pricing import estimate_usage_cost, normalize_usage
 from agent import cost_ledger
+from agent.completion_gate import CompletionGate, is_check_message
 from janus_constants import PARTIAL_STREAM_STUB_ID
 from janus_logging import set_session_context, set_turn_context
 from tools.skill_provenance import set_current_write_origin
@@ -374,6 +375,15 @@ def _relocate_turn_user_message(
     return None
 
 
+def _unanswered_reply(agent, completion_gate, messages) -> Optional[str]:
+    """The reply the completion gate sent back, when the model never got to answer."""
+    reply = completion_gate.unanswered(messages)
+    if reply is None and messages and messages[-1].get("_empty_terminal_sentinel"):
+        agent._drop_trailing_empty_response_scaffolding(messages)
+        reply = completion_gate.unanswered(messages)
+    return reply
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -543,7 +553,7 @@ def run_conversation(
     # See issue #22357.
     if conversation_history and agent._user_turn_count == 0:
         prior_user_turns = sum(
-            1 for m in conversation_history if m.get("role") == "user"
+            1 for m in conversation_history if m.get("role") == "user" and not is_check_message(m)
         )
         if prior_user_turns > 0:
             agent._user_turn_count = prior_user_turns
@@ -821,6 +831,8 @@ def run_conversation(
     from agent.evidence import TurnEvidence
 
     agent._turn_evidence = TurnEvidence()
+    completion_gate = CompletionGate.from_config()
+    unsent_check = None  # the gate's message, until the model has been sent it
     
     # Record the execution thread so interrupt()/clear_interrupt() can
     # scope the tool-level interrupt signal to THIS agent's thread only.
@@ -1018,7 +1030,11 @@ def run_conversation(
             _injected = False
             for _si in range(len(messages) - 1, -1, -1):
                 _sm = messages[_si]
-                if isinstance(_sm, dict) and _sm.get("role") == "tool":
+                # What comes before a completion check has been sent and must
+                # not change; once sent, nor must the check.
+                if is_check_message(_sm) and _sm is not unsent_check:
+                    break
+                if isinstance(_sm, dict) and (_sm.get("role") == "tool" or _sm is unsent_check):
                     from agent.prompt_builder import format_steer_marker
                     marker = format_steer_marker(_pre_api_steer)
                     existing = _sm.get("content", "")
@@ -1051,6 +1067,8 @@ def run_conversation(
                 else:
                     existing = getattr(agent, "_pending_steer", None)
                     agent._pending_steer = (existing + "\n" + _pre_api_steer) if existing else _pre_api_steer
+
+        unsent_check = None  # it goes out with this call
 
         # Prepare messages for API call
         # If we have an ephemeral system prompt, prepend it to the messages
@@ -4529,7 +4547,23 @@ def run_conversation(
                     messages.pop()
 
                 messages.append(final_msg)
-                
+
+                _check = completion_gate.review(
+                    agent, original_user_message, final_response,
+                    can_continue=(
+                        api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0
+                    ),
+                )
+                if _check:
+                    agent._emit_interim_assistant_message(final_msg)
+                    agent._stream_needs_break = True
+                    unsent_check = {"role": "user", "content": _check}
+                    messages.append(unsent_check)
+                    completion_gate.send_back(final_msg, final_response)
+                    final_response = None
+                    agent._session_messages = messages
+                    continue
+
                 _turn_exit_reason = f"text_response(finish_reason={finish_reason})"
                 if not agent.quiet_mode:
                     agent._safe_print(f"🎉 Conversation completed after {api_call_count} OpenAI-compatible API call(s)")
@@ -4593,6 +4627,15 @@ def run_conversation(
                 messages.append({"role": "assistant", "content": final_response})
                 break
     
+    if rejected_reply := _unanswered_reply(agent, completion_gate, messages):
+        final_response = rejected_reply
+        stopped = interrupted or _turn_exit_reason == "cost_budget_exhausted"
+        if not stopped:
+            failed = False
+            _turn_exit_reason = "text_response(check_unanswered)"
+    else:
+        stopped = False
+
     if final_response is None and (
         api_call_count >= agent.max_iterations
         or agent.iteration_budget.remaining <= 0
@@ -4673,6 +4716,7 @@ def run_conversation(
         final_response is not None
         and api_call_count < agent.max_iterations
         and not failed
+        and not stopped
     )
 
     # Save trajectory if enabled.  ``user_message`` may be a multimodal
@@ -4900,6 +4944,9 @@ def run_conversation(
         "cost_unpriced_calls": getattr(agent, "session_cost_unpriced_calls", 0),
         "session_id": agent.session_id,
     }
+    _verification = completion_gate.result()
+    if _verification is not None:
+        result["verification"] = _verification
     if agent._tool_guardrail_halt_decision is not None:
         result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
     # If a /steer landed after the final assistant turn (no more tool

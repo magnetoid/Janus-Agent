@@ -5622,6 +5622,8 @@ class JanusCLI:
 
         # Collect displayable entries (skip system, tool-result messages)
         entries = []  # list of (role, display_text)
+        from agent.completion_gate import is_check_message
+
         _last_asst_idx = None       # index of last assistant entry
         _last_asst_full = None      # un-truncated display text for last assistant
         for msg in self.conversation_history:
@@ -5635,6 +5637,8 @@ class JanusCLI:
                 continue
 
             if role == "user":
+                if is_check_message(msg):
+                    continue
                 text = "" if content is None else str(content)
                 # Handle multimodal content (list of dicts)
                 if isinstance(content, list):
@@ -7535,9 +7539,12 @@ class JanusCLI:
             return None
         
         # Walk backwards to find the last user message
+        from agent.completion_gate import is_check_message
+
         last_user_idx = None
         for i in range(len(self.conversation_history) - 1, -1, -1):
-            if self.conversation_history[i].get("role") == "user":
+            message = self.conversation_history[i]
+            if message.get("role") == "user" and not is_check_message(message):
                 last_user_idx = i
                 break
         
@@ -7583,9 +7590,12 @@ class JanusCLI:
             n = 1
 
         # Walk backwards collecting the indices of the last N user messages.
+        from agent.completion_gate import is_check_message
+
         user_indices = []
         for i in range(len(self.conversation_history) - 1, -1, -1):
-            if self.conversation_history[i].get("role") == "user":
+            message = self.conversation_history[i]
+            if message.get("role") == "user" and not is_check_message(message):
                 user_indices.append(i)
                 if len(user_indices) >= n:
                     break
