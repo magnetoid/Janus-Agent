@@ -87,6 +87,10 @@ def verify(
         return Verdict(FAIL, gaps[:_MAX_GAPS], "evidence", source)
     if not criteria:
         return Verdict(UNVERIFIED)
+    if not all(evidence.passed(command) for command in commands):
+        # One of the commands may have changed what another had checked. No
+        # gap: with two such commands, no order of running them would do.
+        return Verdict(UNVERIFIED, [], "", source)
     if len(commands) == len(criteria):
         return Verdict(PASS, [], "evidence", source)
     if not judge:
