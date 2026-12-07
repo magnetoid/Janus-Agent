@@ -21,6 +21,11 @@ logger = logging.getLogger(__name__)
 
 _ATTEMPT_TIMEOUT_S = 1800.0
 _MAX_COMMAND = 2000
+# A fresh sandbox for each attempt, with no folder or secret of the user's in it.
+_SANDBOX: Dict[str, Any] = {
+    "docker_persist_across_processes": False, "container_persistent": False, "docker_mount_cwd_to_workspace": False,
+    "docker_volumes": [], "docker_forward_env": [], "docker_env": {},
+}
 # Commands that show nothing.
 _EMPTY_CHECKS = frozenset({"true", ":", "exit 0", "/bin/true", "ls", "pwd"})
 
@@ -74,18 +79,21 @@ def _make_task(gap: Dict[str, Any], llm_caller: Callable[..., Any]) -> Optional[
 
 
 def _attempt_isolated(spec: Any, *, backend: str, max_cost_usd: Optional[float] = None) -> Dict[str, Any]:
+    from agent.cost_ledger import session_cost_limit_usd
     from agent.eval_worker import prepare_home, run_spec_isolated
     from janus_constants import get_janus_home
 
-    overrides: Dict[str, Any] = {"terminal.backend": backend}
-    if max_cost_usd is not None:
-        overrides["budget.session_cost_usd"] = max_cost_usd
+    overrides: Dict[str, Any] = {"terminal.backend": backend, **{f"terminal.{k}": v for k, v in _SANDBOX.items()}}
+    limits = [c for c in (max_cost_usd, session_cost_limit_usd()) if c is not None]
+    if limits:
+        overrides["budget.session_cost_usd"] = min(limits)
     home = workspace = None
     try:
         home = prepare_home(get_janus_home(), overrides=overrides)
         workspace = Path(tempfile.mkdtemp(prefix="janus-practice-"))
         # The work happens in the sandbox, so no folder of this machine applies to it.
-        env = {"TERMINAL_ENV": backend, "TERMINAL_CWD": None, "JANUS_WRITE_SAFE_ROOT": None}
+        env = {"TERMINAL_ENV": backend, "TERMINAL_CWD": None, "JANUS_WRITE_SAFE_ROOT": None,
+               **{f"TERMINAL_{k.upper()}": json.dumps(v) for k, v in _SANDBOX.items()}}
         return run_spec_isolated(spec, home=home, workspace=workspace, timeout_s=_ATTEMPT_TIMEOUT_S, env=env)
     finally:
         for made in (home, workspace):
