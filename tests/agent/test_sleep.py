@@ -277,7 +277,7 @@ def test_maybe_run_sleep_feeds_recent_sessions(tmp_path, monkeypatch):
     fetch_kwargs = {}
     def fake_fetch(limit=10, **kw):
         fetch_kwargs.update(kw, limit=limit)
-        return fake_sessions, ["summary"]
+        return fake_sessions, ["summary"], ["s1"]
     monkeypatch.setattr(sleep, "_fetch_recent_sessions", fake_fetch)
     captured = {}
     def fake_cycle(store, **kw):
@@ -321,7 +321,7 @@ def test_fetch_recent_sessions_filters_sources_children_watermark(monkeypatch):
             pass
     monkeypatch.setattr(janus_state, "SessionDB", _FakeDB)
     since = sleep._parse_iso("2026-06-15T00:00:00")
-    sessions, summaries = sleep._fetch_recent_sessions(since_ts=since, sources=("cli",))
+    sessions, summaries, _ = sleep._fetch_recent_sessions(since_ts=since, sources=("cli",))
     # Only the fresh, parentless CLI session survives: the compression child,
     # the pre-watermark session, and the telegram session are all excluded.
     assert len(sessions) == 1 and len(summaries) == 1
@@ -331,5 +331,5 @@ def test_fetch_recent_sessions_filters_sources_children_watermark(monkeypatch):
 def test_fetch_recent_sessions_best_effort_empty(tmp_path, monkeypatch):
     home = tmp_path / ".janus"; home.mkdir(parents=True)
     monkeypatch.setenv("JANUS_HOME", str(home))
-    sessions, summaries = sleep._fetch_recent_sessions()
+    sessions, summaries, _ = sleep._fetch_recent_sessions()
     assert sessions == [] and summaries == []

@@ -127,6 +127,12 @@ def render_dream_digest(report: Dict[str, Any], *, ts: str = "") -> str:
     lines += _digest_list("Forgotten as low-salience", list(report.get("pruned") or []))
     lines += _digest_list("Lessons synthesized across sessions", list(report.get("lessons") or []))
 
+    lines += _digest_list("Lessons from work that failed its check, then passed",
+                          list(report.get("contrast_lessons") or []))
+    lines += _digest_list("Work that failed its check", list(report.get("gaps") or []))
+    if report.get("unverified_sessions"):
+        lines.append(f"- {int(report['unverified_sessions'])} session(s) whose work was not checked: facts only.")
+
     playbook = report.get("playbook")
     if isinstance(playbook, dict) and (playbook.get("added") or playbook.get("revised")):
         lines.append(f"- Playbook: {int(playbook.get('added') or 0)} added, "
@@ -389,10 +395,46 @@ def _twin_review_enabled() -> bool:
         return False
 
 
+def _learn_from_results() -> bool:
+    """sleep.learn_from_results — treat each session by what checking its work showed."""
+    return _config("sleep", "learn_from_results", False) is True
+
+
+def _session_result(session_id: str) -> str:
+    from agent.turn_result import session_result
+    return session_result(session_id)
+
+
+def _learn_by_result(
+    found: str, msgs: List[Dict[str, Any]], session_id: str, report: Dict[str, Any], **llm: Any,
+) -> None:
+    """What a session teaches besides facts (all do) and procedures (passed work). Never raises."""
+    try:
+        if found == "unverified":
+            report["unverified_sessions"] += 1
+        elif found == "fixed":
+            from agent.lessons import record_contrast_lesson
+            from agent.turn_result import session_turns
+            gaps = [str(g) for row in session_turns(session_id)
+                    for g in (row.get("sent_back_gaps") or []) + ((row.get("gaps") or []) if row.get("status") == "fail" else [])]
+            rec = record_contrast_lesson(msgs, list(dict.fromkeys(gaps)), session_id=session_id, **llm)
+            if rec:
+                report["contrast_lessons"].append(rec["lesson"])
+        elif found == "fail":
+            from agent.outcome_tracker import load, record_outcome, skills_used_in
+            topic = next((str(m.get("content") or "").strip()[:120] for m in msgs if m.get("role") == "user"), "")
+            report["gaps"].append(topic)
+            if not any(r.get("session_id") == session_id for r in load()):
+                record_outcome(session_id, False, skills=skills_used_in(msgs), note=topic,
+                               source="verified", verification="fail")
+    except Exception as exc:
+        logger.debug("sleep learn-by-result failed: %s", exc)
+
+
 def run_sleep_cycle(
     store: Any, *, llm_caller: Optional[Callable[..., Any]] = None,
     dry_run: bool = False, sessions: Optional[List[List[Dict[str, Any]]]] = None,
-    session_summaries: Optional[List[str]] = None,
+    session_summaries: Optional[List[str]] = None, session_ids: Optional[List[str]] = None,
     prune_threshold: float = 0.3, keep_min: int = 10, prune_scores: Optional[Dict[str, float]] = None,
     provider: Optional[str] = None, model: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -406,6 +448,7 @@ def run_sleep_cycle(
     report: Dict[str, Any] = {
         "dry_run": dry_run, "graduated_facts": 0, "graduated_skills": 0,
         "promote": None, "reconciled": [], "pruned": [], "lessons": [],
+        "contrast_lessons": [], "gaps": [], "unverified_sessions": 0,
         "self_challenge": None, "proposed": [], "evaluated": [], "vetoed": [],
         "error": None,
     }
@@ -414,13 +457,21 @@ def run_sleep_cycle(
         if not dry_run and sessions:
             from agent.memory_miner import mine_session_memory
             from agent.skill_miner import mine_session_skills
-            for msgs in sessions:
+            by_result = _learn_from_results()
+            for i, msgs in enumerate(sessions):
+                sid = session_ids[i] if session_ids and i < len(session_ids) else ""
+                found = _session_result(sid) if by_result else "pass"
                 try:
                     mm = mine_session_memory(msgs, store, llm_caller=llm_caller, provider=provider, model=model)
                     a = mm.get("added", {})
                     report["graduated_facts"] += a.get("memory", 0) + a.get("user", 0)
                 except Exception as exc:
                     logger.debug("sleep graduate-memory failed: %s", exc)
+                if by_result:
+                    _learn_by_result(found, msgs, sid, report, llm_caller=llm_caller,
+                                     provider=provider, model=model)
+                if found not in ("pass", "fixed"):
+                    continue
                 try:
                     ms = mine_session_skills(msgs, llm_caller=llm_caller, provider=provider, model=model)
                     report["graduated_skills"] += len(ms.get("written", []))
@@ -592,9 +643,9 @@ def _fetch_recent_sessions(
       - ``since_ts`` (the previous cycle's ``last_run``) is the consolidation
         watermark: already-mined sessions are not re-fed every cycle, so a
         quiet instance costs nothing and skill drafts don't duplicate.
-    Best-effort: ``([], [])`` when the session DB is unavailable.
+    Returns (transcripts, summaries, session ids). Best-effort: ``([], [], [])`` when the session DB is unavailable.
     """
-    sessions, summaries = [], []
+    sessions, summaries, ids = [], [], []
     try:
         from janus_state import SessionDB
         from agent.memory_miner import _render_transcript
@@ -616,12 +667,13 @@ def _fetch_recent_sessions(
                     msgs = db.get_messages_as_conversation(s["id"])
                     if msgs:
                         sessions.append(msgs)
+                        ids.append(s["id"])
                         summaries.append(_render_transcript(msgs, max_chars=2000))
         finally:
             db.close()
     except Exception as exc:
         logger.debug("sleep session fetch failed: %s", exc)
-    return sessions, summaries
+    return sessions, summaries, ids
 
 
 def maybe_run_sleep(
@@ -655,7 +707,7 @@ def maybe_run_sleep(
         # sources only, children excluded, watermarked to the previous cycle.
         _srcs = _config("sleep", "graduate_sources", ["cli"])
         _srcs = tuple(_srcs) if isinstance(_srcs, (list, tuple)) and _srcs else ("cli",)
-        sessions, summaries = _fetch_recent_sessions(
+        sessions, summaries, ids = _fetch_recent_sessions(
             limit=int(_config("sleep", "recent_sessions", 10)),
             since_ts=_parse_iso(str(state.get("last_run") or "")),
             sources=_srcs,
@@ -664,6 +716,7 @@ def maybe_run_sleep(
             store,
             sessions=sessions or None,
             session_summaries=summaries or None,
+            session_ids=ids or None,
             prune_threshold=float(_config("sleep", "importance_threshold", 0.3)),
             keep_min=int(_config("sleep", "keep_min_entries", 10)),
         )

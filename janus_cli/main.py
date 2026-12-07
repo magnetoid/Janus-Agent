@@ -16261,7 +16261,7 @@ Examples:
             from agent.memory_miner import _render_transcript
 
             store = MemoryStore(); store.load_from_disk()
-            sessions, summaries = [], []
+            sessions, summaries, ids = [], [], []
             try:
                 from janus_state import SessionDB
                 db = SessionDB()
@@ -16270,6 +16270,7 @@ Examples:
                         msgs = db.get_messages_as_conversation(s["id"])
                         if msgs:
                             sessions.append(msgs)
+                            ids.append(s["id"])
                             summaries.append(_render_transcript(msgs, max_chars=2000))
                 finally:
                     db.close()
@@ -16277,7 +16278,8 @@ Examples:
                 pass
             dry = getattr(args, "dry_run", False)
             print(f"\n  {'Dry-run — ' if dry else ''}consolidating over {len(sessions)} recent session(s)…")
-            rep = sl.run_sleep_cycle(store, sessions=sessions, session_summaries=summaries, dry_run=dry)
+            rep = sl.run_sleep_cycle(store, sessions=sessions, session_summaries=summaries,
+                                     session_ids=ids, dry_run=dry)
             if rep.get("error"):
                 print(f"  ⚠ {rep['error']}\n")
                 return

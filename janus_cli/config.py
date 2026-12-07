@@ -1929,6 +1929,10 @@ DEFAULT_CONFIG = {
         # prompt-injection persistence vector. Widen deliberately, e.g.
         # ["cli", "telegram"], only for surfaces whose senders you trust.
         "graduate_sources": ["cli"],
+        # Treat each session by what checking its work showed (completion.mode,
+        # learning.track_outcomes): procedures only from work that passed, a
+        # lesson from work that failed and then passed, facts only from the rest.
+        "learn_from_results": False,
         # Append a human-readable summary of each completed cycle (what was
         # graduated, retired, forgotten, synthesized) to memories/DREAMS.md.
         # Read it with `janus memory log --digest`. Never loaded into prompts.
