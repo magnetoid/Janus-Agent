@@ -161,18 +161,36 @@ def session_turns(session_id: str) -> List[Dict[str, Any]]:
     return rows
 
 
+def _verdicts(rows: List[Dict[str, Any]]) -> List[str]:
+    """The passes and fails among checked turns that learning may count, oldest first.
+
+    Criteria the agent set for itself earn it nothing, either way; failing
+    evidence (a failed test or edit) counts whoever set the criteria.
+    """
+    found = []
+    for row in rows:
+        status = row.get("status")
+        counts = row.get("criteria_source") in _CREDITED or (status == "fail" and row.get("source") == "evidence")
+        if row.get("checked") and counts and status in ("pass", "fail"):
+            found.append(status)
+    return found
+
+
 def session_verdict(session_id: str) -> str:
     """What checking a session's work showed: "pass", "fail", "unverified", or "" if none was checked.
 
-    The last turn with a verdict speaks for the session. Criteria the agent set
-    for itself earn it nothing, either way; failing evidence (a failed test or
-    edit) counts whoever set the criteria.
+    The last turn with a verdict speaks for the session.
     """
-    checked = [row for row in session_turns(session_id) if row.get("checked")]
-    for row in reversed(checked):
-        credited = row.get("criteria_source") in _CREDITED
-        if row.get("status") == "pass" and credited:
-            return "pass"
-        if row.get("status") == "fail" and (credited or row.get("source") == "evidence"):
-            return "fail"
-    return "unverified" if checked else ""
+    rows = session_turns(session_id)
+    verdicts = _verdicts(rows)
+    if verdicts:
+        return verdicts[-1]
+    return "unverified" if any(row.get("checked") for row in rows) else ""
+
+
+def session_result(session_id: str) -> str:
+    """Like ``session_verdict``, with "fixed" for a pass after a fail; "unverified" if none was checked."""
+    verdicts = _verdicts(session_turns(session_id))
+    if not verdicts:
+        return "unverified"
+    return "fixed" if verdicts[-1] == "pass" and "fail" in verdicts else verdicts[-1]
