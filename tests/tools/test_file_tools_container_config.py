@@ -63,3 +63,8 @@ class TestFileToolsContainerConfig:
         del cfg["docker_forward_env"]
         cc = self._run(cfg, "t4")
         assert cc.get("docker_forward_env") == []
+
+    def test_container_reuse_setting_passed(self):
+        """Turning off cross-process reuse holds when a file tool starts the container."""
+        cc = self._run(_make_env_config(docker_persist_across_processes=False), "t5")
+        assert cc.get("docker_persist_across_processes") is False
