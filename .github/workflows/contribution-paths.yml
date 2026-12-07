@@ -47,4 +47,4 @@ jobs:
             exit 1
           fi
           gh api --paginate "$PULL/files" --jq '.[] | (.filename, (.previous_filename // empty)) | @json' > files.txt
-          python3 agent/contribution_paths.py < files.txt
+          python3 -I agent/contribution_paths.py < files.txt

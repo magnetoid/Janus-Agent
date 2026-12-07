@@ -176,7 +176,13 @@ def _append(row: Dict[str, Any]) -> None:
 
 def take_verification(session_id: str) -> Optional[Dict[str, Any]]:
     """What checking the last turn of a session in this process showed; handed over once."""
-    return _latest.pop(session_id, None)
+    if session_id in _latest:
+        return _latest.pop(session_id)
+    # The turn may have compressed, and so ended under a newer id than its caller holds.
+    for newer in reversed(_continuations(session_id) if session_id and _latest else []):
+        if newer in _latest:
+            return _latest.pop(newer)
+    return None
 
 
 def _continuations(session_id: str) -> List[str]:

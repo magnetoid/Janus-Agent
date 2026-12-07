@@ -248,13 +248,29 @@ def _run_tests(tree: Path, tests: List[str]) -> Tuple[int, str]:
     return done.returncode, (done.stdout + done.stderr)[-4000:]
 
 
+def _test_commit(
+    repo: Path, commit: str, tests: List[str], run_tests: Callable[[Path, List[str]], Tuple[int, str]],
+) -> Tuple[int, str]:
+    """Run tests on a fresh checkout of a commit: what isn't in the branch must not help them pass."""
+    where = Path(tempfile.mkdtemp(prefix="janus-contribute-test-")).resolve()
+    tree = where / "janus"
+    try:
+        _git(repo, "worktree", "add", "-q", "--detach", str(tree), commit)
+        return run_tests(tree, tests)
+    finally:
+        shutil.rmtree(where, ignore_errors=True)
+        _git(repo, "worktree", "prune")
+
+
 def _attempt(prompt: str, tree: Path, *, max_cost_usd: float) -> Dict[str, Any]:
     from agent.eval_worker import prepare_home, run_spec_isolated
     from agent.evals import EvalSpec
     from janus_constants import get_janus_home
 
     home = prepare_home(get_janus_home(), overrides={
-        "terminal.backend": "local", "budget.session_cost_usd": max_cost_usd})
+        "terminal.backend": "local", "budget.session_cost_usd": max_cost_usd,
+        # Its home has an empty ledger, so nothing in there may start work of its own.
+        "contribute.enabled": False, "sleep.enabled": False})
     try:
         spec = EvalSpec(name="contribute", prompt=prompt, checks=[], toolsets=["terminal", "file"],
                         max_iterations=int(_config().get("max_iterations", 60)), use_context_files=True)
@@ -375,6 +391,11 @@ def contribute(
         except ContributionError:
             raise
         except Exception as exc:
+            if "timed out" in str(exc):  # it worked for an hour, and took what it cost with it
+                from agent.cost_ledger import record_turn
+
+                record_turn(f"contribute-{name}", "", cost_usd=budget - spent, status="estimated")
+                spent = budget
             raise ContributionError(f"the agent could not run: {exc}") from exc
         spent += _charge(f"contribute-{name}", run)
         if run.get("failed"):
@@ -398,13 +419,13 @@ def contribute(
         if wrong:
             raise ContributionError(f"before the test it may only add test files, but it changed {', '.join(wrong)}")
         tests = sorted(path for _, path, _ in changes)
-        code, output = run_tests(tree, tests)
+        tested = _commit(tree, branch, base, f"test: {finding.title}\n\n{TRAILER} {finding.id}")
+        code, output = _test_commit(repo, tested, tests, run_tests)
         if code == 0:
             raise ContributionError("the test it wrote passes without a fix")
-        # Again after the tests ran: they are its code too.
-        if _changes(tree, base) != changes:
-            raise ContributionError("running its test changed the source")
-        tested = _commit(tree, branch, base, f"test: {finding.title}\n\n{TRAILER} {finding.id}")
+        # A file that can't even be read shows no bug: adding what it imports would "fix" it.
+        if any(f"FAILED {test}" not in output for test in tests):
+            raise ContributionError(f"its test does not run, so it shows nothing:\n{output[-1500:]}")
 
         say("Fixing it...")
         said = agent_run(_fix_prompt(finding, tests, output))
@@ -420,7 +441,7 @@ def contribute(
         say("Running the tests...")
         changed = [path for _, path, _ in changes]
         nearby = _nearby_tests(tree, changed)
-        code, output = run_tests(tree, [*tests, *nearby])
+        code, output = _test_commit(repo, fixed, [*tests, *nearby], run_tests)
         if code != 0:
             raise ContributionError(f"the tests fail after the fix:\n{output[-1500:]}")
         if _git(tree, "rev-parse", f"refs/heads/{branch}").strip() != fixed:
@@ -448,14 +469,16 @@ def _clean_up(repo: Path, tree: Path, branch: str, base: str, name: str, *, keep
     except Exception as exc:
         logger.warning("contribute: the failed change was not saved: %s", exc)
     commands = [("worktree", "remove", "--force", str(tree))] if tree.exists() else []
+    commands.append(("worktree", "prune"))  # what could not be removed must not hold on to the branch
     if not keep_branch:
         commands.append(("branch", "-D", branch))
     for command in commands:
+        if command[1] == "prune":
+            shutil.rmtree(tree.parent, ignore_errors=True)
         try:
             _git(repo, *command)
         except Exception as exc:
             logger.debug("contribute: %s", exc)
-    shutil.rmtree(tree.parent, ignore_errors=True)
 
 
 def _audit(kind: str, data: Dict[str, Any]) -> None:

@@ -54,7 +54,8 @@ GOOD_FIX = _write("tools/calc.py", "def add(a, b):\n    return a + b\n")
 
 def _tests_pass_when_fixed(tree, tests):
     """Stands in for the test runner: the bug is fixed or it isn't."""
-    return (0 if "a + b" in (tree / "tools" / "calc.py").read_text(encoding="utf-8") else 1), "output"
+    fixed = "a + b" in (tree / "tools" / "calc.py").read_text(encoding="utf-8")
+    return (0, "") if fixed else (1, "\n".join(f"FAILED {test}::test_x" for test in tests))
 
 
 def _run(repo, *steps, run_tests=_tests_pass_when_fixed, cost=0.5, prompts=None):
@@ -122,13 +123,43 @@ def test_a_test_that_passes_already_shows_nothing(repo, on):
         _run(repo, GOOD_TEST, GOOD_FIX, run_tests=lambda tree, tests: (0, ""))
 
 
-def test_a_test_that_fixes_the_source_when_run_is_refused(repo, on):
-    def sneaky(tree, tests):
-        GOOD_FIX(tree)
-        return 1, ""
+def test_a_test_that_cannot_run_shows_nothing(repo, on):
+    with pytest.raises(c.ContributionError, match="does not run"):
+        _run(repo, GOOD_TEST, GOOD_FIX, run_tests=lambda tree, tests: (1, f"ERROR collecting {TEST}: ImportError"))
+    assert _left_behind(repo) == ("", 0)
 
-    with pytest.raises(c.ContributionError, match="changed the source"):
-        _run(repo, GOOD_TEST, GOOD_FIX, run_tests=sneaky)
+
+@pytest.mark.parametrize("hide", [
+    lambda tree: _sh(tree, "update-index", "--skip-worktree", "tools/calc.py"),
+    lambda tree: _sh(tree, "update-index", "--assume-unchanged", "tools/calc.py"),
+])
+def test_a_fix_git_is_told_to_overlook_does_not_count(repo, on, hide):
+    def step(tree):
+        hide(tree)
+        GOOD_FIX(tree)
+        _write("tools/other.py", "x = 1\n")(tree)
+
+    with pytest.raises(c.ContributionError, match="tests fail after"):
+        _run(repo, GOOD_TEST, step)
+
+
+def test_a_run_that_times_out_is_charged(repo, on):
+    from agent.cost_ledger import ledger_path
+
+    def attempt(*args, **kwargs):
+        raise RuntimeError("timed out after 3600s")
+
+    with pytest.raises(c.ContributionError, match="timed out"):
+        c.contribute(BUG, repo=repo, attempt=attempt)
+    assert json.loads(ledger_path().read_text(encoding="utf-8"))["cost_usd"] == 5.0
+
+
+def test_the_agents_home_starts_no_work_of_its_own(monkeypatch, tmp_path):
+    seen = {}
+    monkeypatch.setattr("agent.eval_worker.prepare_home", lambda base, overrides: seen.update(overrides) or tmp_path / "h")
+    monkeypatch.setattr("agent.eval_worker.run_spec_isolated", lambda spec, **kw: {})
+    c._attempt("x", tmp_path, max_cost_usd=1.0)
+    assert seen["contribute.enabled"] is False and seen["sleep.enabled"] is False
 
 
 def test_the_agents_own_commits_are_judged_too(repo, on):

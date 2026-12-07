@@ -716,7 +716,9 @@ def run_sleep_cycle(
         report["cost_usd"] = round(metered.cost_usd, 6)
 
         if not dry_run:
-            update_sleep_state(last_run=_now_iso(), last_report={
+            # A stopped cycle didn't get to all of its sessions, so the next one starts from where it did.
+            done_until = _mined_until(load_sleep_state()) if report["stopped"] else _now_iso()
+            update_sleep_state(last_run=_now_iso(), mined_until=done_until, last_report={
                 k: (len(v) if isinstance(v, list) else v) for k, v in report.items() if k != "error"})
             _append_sleep_log(report)
             _append_dream_digest(report)
@@ -767,6 +769,11 @@ def should_run_sleep(now_ts: float, state: Dict[str, Any], interval_hours: float
     if last_ts is None:
         return True
     return (now_ts - last_ts) >= interval_hours * 3600
+
+
+def _mined_until(state: Dict[str, Any]) -> str:
+    """Up to when sessions have been learned from; before this was kept, that was the last cycle."""
+    return str(state.get("mined_until", state.get("last_run")) or "")
 
 
 def _fetch_recent_sessions(
@@ -860,7 +867,7 @@ def maybe_run_sleep(
         _srcs = tuple(_srcs) if isinstance(_srcs, (list, tuple)) and _srcs else ("cli",)
         sessions, summaries, ids = _fetch_recent_sessions(
             limit=int(_config("sleep", "recent_sessions", 10)),
-            since_ts=_parse_iso(str(state.get("last_run") or "")),
+            since_ts=_parse_iso(_mined_until(state)),
             sources=_srcs,
         )
         return run_sleep_cycle(

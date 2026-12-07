@@ -18,7 +18,7 @@ ROOT = Path(cp.__file__).resolve().parent.parent
     "agent/autonomy_guard.py", "agent/cost_ledger.py", "agent/self_improve.py", "agent/audit_log.py",
     "agent/contribution_paths.py", "agent/contribute.py", "janus_cli/contribute.py", "run_agent.py", "cli.py",
     "gateway/runner.py", "janus_cli/main.py", "tests/conftest.py", "tests/agent/conftest.py", "scripts/run_tests.sh",
-    "pyproject.toml", "uv.lock", "apps/desktop/package.json", "tools/approval.py", "Agent/Evals.py",
+    "pyproject.toml", "uv.lock", "janus_constants.py", "tools/delegation_worktree.py", "agent/sleep.py", "apps/desktop/package.json", "tools/approval.py", "Agent/Evals.py",
     "agent/../agent/evals.py", "/etc/passwd", "tools\\approval.py", "tools/a\nb.py", "web/.env",
 ])
 def test_denied(path):

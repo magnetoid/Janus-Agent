@@ -24,6 +24,7 @@ _MAX_SHOWN = 8
 _MAX_COMMANDS = 20  # kept per directory
 _MAX_PLACES = 100
 _MAX_LENGTH = 120
+_MAX_WORDS = 6  # not room for much of an instruction
 
 # One simple command: no quotes, pipes, substitutions or comments.
 _PLAIN_RE = re.compile(r"[\w./:=@+,\- \[\]]+\Z", re.ASCII)
@@ -65,6 +66,7 @@ def _is_plain(command: Any) -> bool:
     return (
         isinstance(command, str)
         and len(command) <= _MAX_LENGTH
+        and len(command.split()) <= _MAX_WORDS
         and bool(_PLAIN_RE.match(command))
         and not _RISKY_RE.search(command)
         and redact_sensitive_text(command, force=True) == command
@@ -102,6 +104,8 @@ def note_turn(agent: Any) -> None:
     evidence = getattr(agent, "_turn_evidence", None)
     if evidence is None or getattr(agent, "_delegate_depth", 0) or not enabled():
         return
+    if (getattr(agent, "platform", None) or "cli") not in ("cli", "tui"):
+        return  # a chat's commands, possibly a stranger's, are not for the prompt of other sessions
     here = _here()
     if here is None:
         return

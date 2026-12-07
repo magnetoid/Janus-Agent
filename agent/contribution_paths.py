@@ -34,7 +34,8 @@ _DENIED = (
     "agent/self_improve.py", "agent/self_improvement_governor.py", "agent/autonomy_guard.py", "agent/cost_ledger.py",
     "agent/audit_log.py", "agent/proposer.py", "agent/contribut*", "janus_cli/contribut*", "agent/file_safety.py",
     "agent/iteration_budget.py", "agent/tool_guardrails.py", "agent/untrusted_content.py", "agent/redact.py",
-    "agent/feature_flags.py", "agent/learning_drafts.py", "agent/sleep_undo.py", "tools/approval.py",
+    "agent/feature_flags.py", "agent/learning_drafts.py", "agent/sleep*.py", "agent/store_lock.py",
+    "agent/runtime_cwd.py", "janus_constants.py", "tools/delegation_worktree.py", "*makefile", "tools/approval.py",
     "tools/threat_patterns.py", "tools/*guard*", "tools/*security*",
     "janus_cli/autonomy*", "janus_cli/auth.py", "agent/credential*",
     # What the model is told about itself and its work.
