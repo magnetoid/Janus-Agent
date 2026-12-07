@@ -595,7 +595,8 @@ def spawn_background_review_thread(
     # Now, not in the thread: the next turn has a gate of its own.
     gate = getattr(agent, "_completion_gate", None)
     found = gate.result() if gate is not None else None
-    verified = isinstance(found, dict) and found.get("status") == "pass"
+    verified = (isinstance(found, dict) and found.get("status") == "pass"
+                and found.get("criteria_source") in ("user", "parent", "grader"))
 
     def _target() -> None:
         if cron_var is not None and cron_flag:

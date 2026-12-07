@@ -155,13 +155,36 @@ def test_off_leaves_reviews_alone(review_creates, monkeypatch):
     assert review_creates(False) is False
 
 
-@pytest.mark.parametrize("status, drafts", [("pass", False), ("fail", True), (None, True)])
-def test_the_review_thread_knows_what_the_turn_showed(monkeypatch, status, drafts):
+def test_a_review_can_finish_its_own_draft_and_no_other(monkeypatch, tmp_path):
+    import tools.skill_manager_tool as sm
+    from tools.skill_provenance import reset_current_write_origin, set_current_write_origin
+    monkeypatch.setattr(sm, "SKILLS_DIR", tmp_path / "skills")
+    monkeypatch.setattr("agent.skill_utils.get_all_skills_dirs", lambda: [tmp_path / "skills"])
+    token = set_current_write_origin("background_review")
+    try:
+        with learning_drafts.review(False):
+            assert sm._create_skill("new-skill", SKILL)["success"]
+            assert sm._write_file("new-skill", "references/a.md", "notes")["success"]
+            assert sm._edit_skill("new-skill", SKILL + "More.\n")["success"]
+            assert sm._patch_skill("new-skill", "More.", "Less.")["success"]
+        draft = tmp_path / "skills" / ".drafts" / "new-skill"
+        assert (draft / "references" / "a.md").read_text(encoding="utf-8") == "notes"
+        assert "Less." in (draft / "SKILL.md").read_text(encoding="utf-8")
+        with learning_drafts.review(False):
+            assert sm._find_skill("new-skill") is None
+    finally:
+        reset_current_write_origin(token)
+    assert sm._find_skill("new-skill") is None
+
+
+@pytest.mark.parametrize("status, source, drafts", [
+    ("pass", "user", False), ("pass", "agent", True), ("fail", "user", True), (None, "", True)])
+def test_the_review_thread_knows_what_the_turn_showed(monkeypatch, status, source, drafts):
     from agent import background_review
     seen = []
     monkeypatch.setattr(background_review, "_run_review_in_thread",
                         lambda *a: seen.append(learning_drafts.review_drafts()))
-    gate = SimpleNamespace(result=lambda: {"status": status} if status else None)
+    gate = SimpleNamespace(result=lambda: {"status": status, "criteria_source": source} if status else None)
     target, _ = background_review.spawn_background_review_thread(
         SimpleNamespace(_completion_gate=gate), [], review_skills=True)
     target()
