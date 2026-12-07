@@ -592,10 +592,17 @@ def spawn_background_review_thread(
     except Exception:
         cron_var = cron_flag = None
 
+    # Now, not in the thread: the next turn has a gate of its own.
+    gate = getattr(agent, "_completion_gate", None)
+    found = gate.result() if gate is not None else None
+    verified = isinstance(found, dict) and found.get("status") == "pass"
+
     def _target() -> None:
         if cron_var is not None and cron_flag:
             cron_var.set(cron_flag)
-        _run_review_in_thread(agent, messages_snapshot, prompt)
+        from agent.learning_drafts import review
+        with review(verified):
+            _run_review_in_thread(agent, messages_snapshot, prompt)
 
     return _target, prompt
 

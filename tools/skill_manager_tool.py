@@ -552,7 +552,16 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
         }
 
     # Create the skill directory
-    skill_dir = _resolve_skill_dir(name, category)
+    from agent.learning_drafts import review_drafts
+    from tools.skill_provenance import is_background_review
+
+    if is_background_review() and review_drafts():
+        # Learned from work that wasn't shown to be right, so not live yet.
+        skill_dir = SKILLS_DIR / ".drafts" / name
+        if skill_dir.exists():
+            return {"success": False, "error": f"A draft skill named '{name}' already exists."}
+    else:
+        skill_dir = _resolve_skill_dir(name, category)
     skill_dir.mkdir(parents=True, exist_ok=True)
 
     # Write SKILL.md atomically

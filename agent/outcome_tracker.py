@@ -120,7 +120,7 @@ def record_outcome(
     # recalled based on whether it succeeded. Best-effort; idempotent per session.
     try:
         from agent.lessons import reconcile_lesson_outcomes
-        reconcile_lesson_outcomes(session_id, bool(success))
+        reconcile_lesson_outcomes(session_id, bool(success), verified=source == "verified")
     except Exception:
         pass
     # Move 10: the implicit-feedback signals for this session have now been

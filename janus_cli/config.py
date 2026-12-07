@@ -1933,6 +1933,9 @@ DEFAULT_CONFIG = {
         # learning.track_outcomes): procedures only from work that passed, a
         # lesson from work that failed and then passed, facts only from the rest.
         "learn_from_results": False,
+        # With it, what sleep learns starts as a draft, set aside after this many
+        # days unless a session that used it passed its check. 0 = never.
+        "draft_days": 30,
         # The model for every step of a cycle. Empty: each step's own auxiliary one.
         "provider": "",
         "model": "",
