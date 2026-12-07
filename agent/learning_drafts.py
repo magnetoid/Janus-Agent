@@ -22,7 +22,8 @@ PROVENANCE_FILE = ".sleep.json"
 _DRAFT_DAYS = 30.0
 
 _cycle: contextvars.ContextVar[Optional[Dict[str, Any]]] = contextvars.ContextVar("janus_sleep_cycle", default=None)
-_review_drafts: contextvars.ContextVar[bool] = contextvars.ContextVar("janus_review_drafts", default=False)
+# The skills made so far by a review whose skills must be drafts.
+_review_drafts: contextvars.ContextVar[Optional[List[Path]]] = contextvars.ContextVar("janus_review_drafts", default=None)
 
 
 def on() -> bool:
@@ -123,7 +124,7 @@ def expire(*, now: Optional[datetime] = None) -> int:
 @contextlib.contextmanager
 def review(verified: bool) -> Iterator[None]:
     """A background review of a turn whose work did, or didn't, pass its check."""
-    token = _review_drafts.set(not verified)
+    token = _review_drafts.set(None if verified else [])
     try:
         yield
     finally:
@@ -132,4 +133,15 @@ def review(verified: bool) -> Iterator[None]:
 
 def review_drafts() -> bool:
     """Whether a skill the current background review creates must be a draft."""
-    return _review_drafts.get() and on()
+    return _review_drafts.get() is not None and on()
+
+
+def add_review_draft(draft_dir: Path) -> None:
+    made = _review_drafts.get()
+    if made is not None:
+        made.append(draft_dir)
+
+
+def own_review_draft(name: str) -> Optional[Path]:
+    """The draft skill of this name that the current background review made, to finish it."""
+    return next((d for d in _review_drafts.get() or [] if d.name == name and (d / "SKILL.md").is_file()), None)
