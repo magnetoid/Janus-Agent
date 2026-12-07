@@ -145,7 +145,7 @@ This is the difference between the README's claim ("it can propose careful impro
 
 1. `learning.self_improve.enabled` on (`:303`; default off, `janus_cli/config.py:1846`).
 2. Proposal status `evaluated`/`approved` with `gate_ok` — a **strict** measured improvement, `score_after > score_before`, so a fabricated 0→0 pair fails (`:276`, `:310`).
-3. Target re-validation against the allowlist — kinds `(skill, prompt_fragment, lesson_policy)` (`:38`), roots `skills/.drafts | prompts | policies` under `$JANUS_HOME` only (`:42-46`), `..`/absolute/symlink escapes refused with `O_NOFOLLOW` writes (`resolve_target` `:87-108`).
+3. Target re-validation against the allowlist — kinds `(skill)` (`:38`), roots `skills/.drafts | prompts | policies` under `$JANUS_HOME` only (`:42-46`), `..`/absolute/symlink escapes refused with `O_NOFOLLOW` writes (`resolve_target` `:87-108`).
 4. Live eval-suite regression cross-check — **fails closed** (`:318-324`), explicitly to defeat the DGM fabricated-evidence failure mode.
 5. Governor not FROZEN — **fails closed** at this call site (`:326-331`) even though the governor itself fails open internally.
 6. Autonomy floor clear — **fails closed** (`:333-339`) — plus human approval unless deliberately graduated (`require_human_approval` defaults True even on garbled config, `:80-82`).

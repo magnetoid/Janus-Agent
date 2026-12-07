@@ -35,7 +35,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_KINDS = ("skill", "prompt_fragment", "lesson_policy")
+ALLOWED_KINDS = ("skill",)
 # Target paths (relative to $JANUS_HOME) may only live under these roots. Skill
 # variants go to the drafts dir — they still face the curator's own promotion
 # gate afterwards, so this never bypasses skill graduation.

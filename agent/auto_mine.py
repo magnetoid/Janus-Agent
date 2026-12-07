@@ -11,8 +11,13 @@ it runs unattended. A short session is skipped (nothing worth mining).
 """
 from __future__ import annotations
 
+import json
 import logging
+import os
+import subprocess
+import sys
 import threading
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
@@ -188,3 +193,81 @@ def maybe_automine(
     except Exception as exc:  # the session boundary must never break
         logger.debug("maybe_automine failed: %s", exc)
         return None
+
+
+# --- at exit ---
+
+_EXIT_SECONDS = 20.0
+_MAX_REMEMBERED = 500
+
+
+def _exit_argv() -> List[str]:
+    return [sys.executable, "-c", "from agent.auto_mine import exit_main; exit_main()"]
+
+
+def _mined_path() -> Path:
+    from janus_constants import get_janus_home
+    return get_janus_home() / "learning" / "mined_at_exit.json"
+
+
+def _load_mined() -> Dict[str, int]:
+    try:
+        data = json.loads(_mined_path().read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _mark_mined(sessions: List[Dict[str, Any]]) -> None:
+    from agent.store_lock import atomic_write_text, locked_store
+    with locked_store(_mined_path()):
+        mined = {**_load_mined(), **{s["session_id"]: len(s["messages"]) for s in sessions}}
+        atomic_write_text(_mined_path(), json.dumps(dict(list(mined.items())[-_MAX_REMEMBERED:])))
+
+
+def wants_exit_mining() -> bool:
+    return _flag("learning", "at_exit") and any(
+        _flag(*key) for key in (("memory", "session_mining"), ("skills", "session_mining"),
+                                ("learning", "track_outcomes")))
+
+
+def mine_at_exit(sessions: List[Dict[str, Any]], *, seconds: float = _EXIT_SECONDS) -> None:
+    """Learn from sessions as the process ends (``learning.at_exit``), for at most ``seconds``.
+
+    ``sessions``: ``{messages, session_id, model?, active_persona?}``. The work is
+    done in a child process, which is killed when time is up: a thread couldn't
+    be, and one still running at interpreter exit can crash it. Never raises.
+    """
+    try:
+        if not wants_exit_mining():
+            return
+        mined = _load_mined()
+        todo = [s for s in sessions
+                if s.get("session_id") and len(s.get("messages") or []) >= _MIN_MESSAGES
+                and mined.get(s["session_id"]) != len(s["messages"])]
+        if not todo:
+            return
+        from janus_constants import get_janus_home
+        subprocess.run(
+            _exit_argv(), input=json.dumps(todo, default=str).encode("utf-8"), timeout=seconds, check=True,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parents[1]),
+            env={**os.environ, "JANUS_HOME": str(get_janus_home())})
+        _mark_mined(todo)
+    except (Exception, KeyboardInterrupt) as exc:
+        logger.debug("learning at exit ended early: %s", exc)
+
+
+def exit_main() -> None:
+    """The child side of ``mine_at_exit``."""
+    for session in json.loads(sys.stdin.buffer.read().decode("utf-8")):
+        maybe_automine(session["messages"], run_in_thread=False, session_id=session["session_id"],
+                       model=session.get("model"), active_persona=session.get("active_persona"))
+        _mark_mined([session])
+
+
+def exit_session(agent: Any) -> Dict[str, Any]:
+    """What ``mine_at_exit`` needs of an agent whose session is ending."""
+    messages = getattr(agent, "_session_messages", None)
+    return {"messages": messages if isinstance(messages, list) else [],
+            "session_id": getattr(agent, "session_id", "") or "", "model": getattr(agent, "model", None),
+            "active_persona": getattr(agent, "_active_persona", None)}

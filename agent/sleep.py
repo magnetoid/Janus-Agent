@@ -245,6 +245,31 @@ def score_memory_importance(
     }
 
 
+_FORGET_DAYS = 365.0  # an entry this old counts as fully faded
+
+
+def memory_scores(entries: List[str], sessions: List[List[Dict[str, Any]]]) -> Dict[str, float]:
+    """Importance per entry: its age (``memory.provenance``) and whether recent sessions touched on it.
+
+    An entry whose age isn't known counts as recent, so it is never forgotten for want of a record.
+    """
+    import time
+
+    from agent.lessons import _tokens
+    from agent.memory_provenance import lookup
+
+    said = _tokens(" ".join(str(m.get("content") or "") for msgs in sessions for m in msgs
+                            if m.get("role") in ("user", "assistant")))
+    decays, reuses = {}, {}
+    for entry in entries:
+        known = lookup("memory", entry) or {}
+        age = (time.time() - float(known["created_at"])) / 86400 if known.get("created_at") else 0.0
+        decays[entry] = age / _FORGET_DAYS
+        words = _tokens(entry)
+        reuses[entry] = len(words & said) / len(words) if words else 0.0
+    return score_memory_importance(entries, decays=decays, reuses=reuses)
+
+
 def prune_low_salience(
     store: Any, *, threshold: float = 0.3, keep_min: int = 10,
     scores: Optional[Dict[str, float]] = None, apply: bool = True, target: str = "memory",
@@ -600,6 +625,8 @@ def run_sleep_cycle(
                     logger.debug("sleep reconcile failed: %s", exc)
 
                 # 4. IMPORTANCE-TAG + FORGET.
+                if prune_scores is None and _config("sleep", "forget", False) is True:
+                    prune_scores = memory_scores(list(getattr(store, "memory_entries", [])), sessions or [])
                 report["pruned"] = prune_low_salience(
                     store, threshold=prune_threshold, keep_min=keep_min,
                     scores=prune_scores, apply=not dry_run)

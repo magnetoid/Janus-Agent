@@ -17,6 +17,22 @@ for _n in dir(_core):
         globals()[_n] = getattr(_core, _n)
 del _core, _n
 
+def _sessions_to_learn_from(active_agents: Dict[str, Any], cache: Any) -> List[Dict[str, Any]]:
+    """The sessions of running and idle agents, when learning at exit is on."""
+    try:
+        from agent.auto_mine import exit_session, wants_exit_mining
+        if not wants_exit_mining():
+            return []
+        cached = dict(cache or {}).values()
+        agents = [*active_agents.values(), *(c[0] if isinstance(c, tuple) else c for c in cached)]
+        agents = [a for a in agents if a is not None]
+        # An agent can be both running and cached.
+        return list({s["session_id"]: s for s in map(exit_session, agents)}.values())
+    except Exception as exc:
+        logger.debug("Learning at exit skipped: %s", exc)
+        return []
+
+
 class GatewayRunner:
     """
     Main gateway controller.
@@ -5068,6 +5084,8 @@ class GatewayRunner:
                 except Exception as e:
                     logger.error("Failed to launch detached gateway restart: %s", e)
 
+            # Before closing them clears what they hold.
+            _ending = _sessions_to_learn_from(active_agents, getattr(self, "_agent_cache", None))
             self._finalize_shutdown_agents(active_agents)
 
             # Also shut down memory providers on idle cached agents.
@@ -5234,6 +5252,10 @@ class GatewayRunner:
 
             self._draining = False
             self._update_runtime_status("stopped", self._exit_reason)
+            # Last: a service manager that loses patience then cuts nothing else short.
+            if _ending:
+                from agent.auto_mine import mine_at_exit
+                await asyncio.to_thread(mine_at_exit, _ending)
             logger.info("Gateway stopped (total teardown %.2fs)", _phase_elapsed())
 
         self._stop_task = asyncio.create_task(_stop_impl())
