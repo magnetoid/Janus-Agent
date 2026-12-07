@@ -104,6 +104,7 @@ def _ask_judge(
     task: str, criteria: Sequence[Criterion], evidence: Any, reply: str,
     llm_caller: Callable[[List[Dict[str, str]]], Any], session_id: str, source: str,
 ) -> Verdict:
+    from agent import cost_ledger
     from agent.untrusted_content import fence_untrusted
 
     listed = "\n".join(f"{i}. {c.text}" + (" (met)" if c.command else "") for i, c in enumerate(criteria, start=1))
@@ -120,7 +121,7 @@ def _ask_judge(
     except Exception as exc:
         logger.info("verifier: the judge could not be asked: %s", exc)
         return Verdict(UNVERIFIED, [], "", source)
-    cost = _record_cost(response, session_id)
+    cost = cost_ledger.record_auxiliary_call(response, "verifier", session_id=session_id)
     try:
         status, gaps = _parse(response.choices[0].message.content)
     except Exception as exc:
@@ -156,40 +157,3 @@ def _call_judge(messages: List[Dict[str, str]]) -> Any:
     from agent.auxiliary_client import call_llm
 
     return call_llm(task="verifier", messages=messages, temperature=0, max_tokens=_JUDGE_MAX_TOKENS)
-
-
-def _record_cost(response: Any, session_id: str) -> float:
-    """Put the judge's call in the cost ledger, as auxiliary calls are not metered; its cost in USD."""
-    try:
-        from agent import cost_ledger
-        from agent.usage_pricing import estimate_usage_cost, normalize_usage
-
-        raw = getattr(response, "usage", None)
-        if raw is None:
-            return 0.0
-        usage = normalize_usage(raw)
-        model, provider = str(getattr(response, "model", "") or ""), None
-        try:
-            from agent.auxiliary_client import _resolve_task_provider_model
-
-            provider = _resolve_task_provider_model("verifier")[0]
-        except Exception as exc:
-            logger.debug("verifier: no provider for pricing: %s", exc)
-        if not provider or provider == "auto":
-            from janus_cli.config import load_config
-
-            main = load_config().get("model")
-            provider = main.get("provider") if isinstance(main, dict) else None
-        priced = estimate_usage_cost(model, usage, provider=provider)
-        known = float(priced.amount_usd) if priced.amount_usd is not None else 0.0
-        cost_ledger.record_turn(
-            session_id, model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_tokens, cost_usd=known, status=priced.status,
-        )
-        if known or priced.status in ("actual", "included", "estimated"):
-            return known
-        # The ledger's own estimate for a model without a price.
-        return round((usage.input_tokens + usage.output_tokens) / 1000.0 * cost_ledger._unpriced_rate(), 6)
-    except Exception as exc:
-        logger.debug("verifier: the judge's cost was not recorded: %s", exc)
-        return 0.0

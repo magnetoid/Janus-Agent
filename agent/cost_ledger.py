@@ -103,6 +103,48 @@ def record_turn(
         return False
 
 
+def record_auxiliary_call(
+    response: Any, task: str, *, session_id: str = "", provider: Optional[str] = None,
+) -> float:
+    """Put an auxiliary model call in the ledger; its cost in USD. Never raises.
+
+    ``provider`` is the one the call named; without it, the task's own, else the main one.
+    """
+    try:
+        from agent.usage_pricing import estimate_usage_cost, normalize_usage
+
+        raw = getattr(response, "usage", None)
+        if raw is None:
+            return 0.0
+        usage = normalize_usage(raw)
+        model = str(getattr(response, "model", "") or "")
+        if not provider:
+            try:
+                from agent.auxiliary_client import _resolve_task_provider_model
+
+                provider = _resolve_task_provider_model(task)[0]
+            except Exception as exc:
+                logger.debug("no provider for pricing %s: %s", task, exc)
+        if not provider or provider == "auto":
+            from janus_cli.config import load_config
+
+            main = load_config().get("model")
+            provider = main.get("provider") if isinstance(main, dict) else None
+        priced = estimate_usage_cost(model, usage, provider=provider)
+        known = float(priced.amount_usd) if priced.amount_usd is not None else 0.0
+        record_turn(
+            session_id, model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
+            cache_read_tokens=usage.cache_read_tokens, cost_usd=known, status=priced.status,
+        )
+        if known or priced.status in ("actual", "included", "estimated"):
+            return known
+        # The ledger's own estimate for a model without a price.
+        return round((usage.input_tokens + usage.output_tokens) / 1000.0 * _unpriced_rate(), 6)
+    except Exception as exc:
+        logger.debug("the cost of a %s call was not recorded: %s", task, exc)
+        return 0.0
+
+
 def session_cost_limit_usd(config: Optional[Dict[str, Any]] = None) -> Optional[float]:
     """The per-session USD ceiling from ``budget.session_cost_usd``. Returns None
     when unset / <= 0 (unlimited)."""
