@@ -256,9 +256,9 @@ def _uses_codex(config: Any) -> bool:
     return isinstance(config, list) and any(_uses_codex(v) for v in config)
 
 
-def _codex_token_for(spec: EvalSpec, home: Path) -> str:
-    """The user's Codex access token when this run uses Codex anywhere, else ""."""
-    if not _is_codex(spec.provider):
+def codex_token_for(home: Path, what: str, provider: Any = None) -> str:
+    """The user's Codex access token when a run in ``home`` uses Codex anywhere, else ""."""
+    if not _is_codex(provider):
         import yaml
 
         try:
@@ -274,10 +274,10 @@ def _codex_token_for(spec: EvalSpec, home: Path) -> str:
         # refreshing early spends the refresh token other sessions hold.
         token = str(runtime_provider.resolve_runtime_provider(requested="openai-codex").get("api_key") or "")
     except Exception as exc:
-        logger.warning("eval %r runs without your Codex sign-in: %s", spec.name, exc)
+        logger.warning("%s runs without your Codex sign-in: %s", what, exc)
         return ""
     if auth._codex_access_token_is_expiring(token, 0):
-        logger.warning("eval %r runs without your Codex sign-in: it has expired", spec.name)
+        logger.warning("%s runs without your Codex sign-in: it has expired", what)
         return ""
     return token
 
@@ -322,7 +322,7 @@ def run_spec_isolated(
             env[key] = value
     argv = list(child_argv) if child_argv is not None else _child_argv()
     message: Dict[str, Any] = {"spec": dataclasses.asdict(spec)}
-    codex_token = _codex_token_for(spec, home)
+    codex_token = codex_token_for(home, f"eval {spec.name!r}", spec.provider)
     if codex_token:
         message["codex_token"] = codex_token
     payload = json.dumps(message, default=str).encode("utf-8")
