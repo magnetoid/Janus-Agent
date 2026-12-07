@@ -47,6 +47,7 @@ def finalize_turn(agent: Any, result: Any) -> Any:
         return result
     try:
         _keep_reply(agent, result)
+        _check_criteria(agent, result)
         checked = "verification" in result
         _fill(agent, result)
         _latest.pop(result.get("session_id"), None)
@@ -80,6 +81,19 @@ def _keep_reply(agent: Any, result: Dict[str, Any]) -> None:
     if not result.get("interrupted"):
         result.update(completed=True, failed=False, partial=False)
         result.pop("error", None)
+
+
+def _check_criteria(agent: Any, result: Dict[str, Any]) -> None:
+    """With criteria set, the work is checked against them even when the gate is off; no model is called."""
+    criteria = getattr(agent, "_completion_criteria", None)
+    evidence = getattr(agent, "_turn_evidence", None)
+    if "verification" in result or not isinstance(criteria, list) or not criteria or evidence is None:
+        return
+    from agent.verifier import verify
+
+    v = verify(task="", criteria=criteria, evidence=evidence, final_response=result.get("final_response") or "")
+    result["verification"] = {"status": v.status, "gaps": list(v.gaps), "source": v.source,
+                              "criteria_source": v.criteria_source, "rounds": 0}
 
 
 def _fill(agent: Any, result: Dict[str, Any]) -> None:

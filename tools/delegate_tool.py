@@ -1447,6 +1447,13 @@ def _run_single_child(
     return entry
 
 
+def _done_when_note(criteria: list) -> str:
+    if not criteria:
+        return ""
+    listed = "\n".join(f"- `{c.text}`" for c in criteria)
+    return f"\n\nThe work is done when these exit 0. Run each exactly as written, after your last change:\n{listed}"
+
+
 def _run_child(
     task_index: int,
     goal: str,
@@ -1455,6 +1462,8 @@ def _run_child(
 ) -> Dict[str, Any]:
     """Body of :func:`_run_single_child` (no worktree handling)."""
     child_start = time.monotonic()
+    criteria = getattr(child, "_completion_criteria", None)
+    criteria = criteria if isinstance(criteria, list) else []
 
     # Get the progress callback from the child agent
     child_progress_cb = getattr(child, "tool_progress_callback", None)
@@ -1630,7 +1639,7 @@ def _run_child(
         def _run_with_thread_capture():
             _worker_thread_holder["t"] = threading.current_thread()
             return child.run_conversation(
-                user_message=goal,
+                user_message=goal + _done_when_note(criteria),
                 task_id=child_task_id,
             )
 
@@ -1762,6 +1771,11 @@ def _run_child(
         else:
             status = "failed"
 
+        verification = result.get("verification") if criteria else None
+        verification = verification if isinstance(verification, dict) else None
+        if verification and status == "completed" and verification.get("status") in ("fail", "blocked"):
+            status = "failed"
+
         # Build tool trace from conversation messages (already in memory).
         # Uses tool_call_id to correctly pair parallel tool calls with results.
         tool_trace: list[Dict[str, Any]] = []
@@ -1855,6 +1869,12 @@ def _run_child(
         }
         if status == "failed":
             entry["error"] = result.get("error", "Subagent did not produce a response.")
+        if verification:
+            gaps = [str(g) for g in verification.get("gaps") or []]
+            entry["verification"] = {"status": verification.get("status"), "gaps": gaps}
+            if status == "failed" and summary:
+                what = "is blocked" if verification.get("status") == "blocked" else "did not pass its done_when check"
+                entry["error"] = f"The work {what}" + (f": {'; '.join(gaps)}" if gaps else ".")
 
         # Cross-agent file-state reminder.  If this subagent wrote any
         # files the parent had already read, surface it so the parent
@@ -2175,6 +2195,7 @@ def delegate_task(
     background: bool = False,
     profile: Optional[str] = None,
     isolation: Optional[str] = None,
+    done_when: Optional[List[str]] = None,
 ) -> str:
     """
     Spawn one or more child agents to handle delegated tasks.
@@ -2182,6 +2203,9 @@ def delegate_task(
     ``isolation="worktree"`` (needs ``delegation.worktree.enabled``) gives
     each child its own git worktree of the parent's repository and returns
     the branch holding its work.
+
+    ``done_when`` lists commands that must exit 0 for a child's work to count
+    as done (per-task ones beat the top-level list).
 
     With ``background=True`` the children are started on worker threads
     and this call returns their handles at once; each result is delivered
@@ -2373,6 +2397,8 @@ def delegate_task(
     # Wrapped in try/finally so the global is always restored even if a
     # child build raises (otherwise _last_resolved_tool_names stays corrupted).
     children = []
+    from agent.verifier import Criterion, clean_commands
+
     routing_by_index: Dict[int, Dict[str, Any]] = {}
     try:
         for i, t in enumerate(task_list):
@@ -2426,6 +2452,8 @@ def delegate_task(
             )
             if wt:
                 child._delegate_worktree = wt
+            commands = clean_commands(t.get("done_when") or done_when)
+            child._completion_criteria = [Criterion(c, "parent", True) for c in commands]
             # Override with correct parent tool names (before child construction mutated global)
             child._delegate_saved_tool_names = _parent_tool_names
             budget = _profile_budget_usd(prof)
@@ -2582,12 +2610,16 @@ def delegate_task(
         info = routing_by_index.get(entry.get("task_index"))
         if not info or entry.get("status") == "interrupted":
             continue
+        # Checked work counts by its check; "can't tell" teaches nothing.
+        verified = (entry.get("verification") or {}).get("status")
+        if verified and verified not in ("pass", "fail"):
+            continue
         try:
             from agent.model_strengths import record_outcome
             record_outcome(
                 f"delegation-{info['band']}",
                 info["model"],
-                entry.get("status") == "completed",
+                verified == "pass" if verified else entry.get("status") == "completed",
                 source="delegation-routing",
             )
         except Exception as exc:
@@ -3283,6 +3315,11 @@ DELEGATE_TASK_SCHEMA = {
                             "type": "string",
                             "description": "Per-task profile override. See top-level 'profile'.",
                         },
+                        "done_when": {
+                            "type": "array",
+                            "items": {"type": "string"},
+                            "description": "Per-task done_when override. See top-level 'done_when'.",
+                        },
                     },
                     "required": ["goal"],
                 },
@@ -3318,6 +3355,14 @@ DELEGATE_TASK_SCHEMA = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Arguments for acp_command (default: ['--acp', '--stdio']). Only used when acp_command is set.",
+            },
+            "done_when": {
+                "type": "array",
+                "items": {"type": "string"},
+                "description": (
+                    "Optional: shell commands that exit 0 once the work is done (tests, build, lint). "
+                    "A child whose work doesn't pass them is reported as failed."
+                ),
             },
             "background": {
                 "type": "boolean",
@@ -3398,6 +3443,7 @@ registry.register(
         parent_agent=kw.get("parent_agent"),
         background=bool(args.get("background", False)),
         isolation=args.get("isolation"),
+        done_when=args.get("done_when"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",

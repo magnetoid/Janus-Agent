@@ -11,15 +11,18 @@ import json
 from tools.registry import registry
 
 
-def propose_plan(steps, task_id: str = None) -> str:
+def propose_plan(steps, task_id: str = None, done_when=None) -> str:
     try:
-        from agent.plan_mode import record_plan, format_plan
+        from agent.plan_mode import record_plan, record_criteria, format_plan
+        from agent.verifier import clean_commands
         if isinstance(steps, str):
             steps = [steps]
         cleaned = record_plan(task_id or "default", list(steps or []))
         if not cleaned:
             return json.dumps({"success": False, "error": "no plan steps provided"})
-        return format_plan(cleaned)
+        commands = clean_commands(done_when)
+        record_criteria(task_id or "default", commands)
+        return format_plan(cleaned, commands)
     except Exception as exc:
         return json.dumps({"success": False, "error": str(exc)})
 
@@ -44,9 +47,19 @@ registry.register(
                     "items": {"type": "string"},
                     "description": "Ordered, concrete steps you intend to take.",
                 },
+                "done_when": {
+                    "type": "array",
+                    "items": {"type": "string"},
+                    "description": (
+                        "Optional: shell commands that exit 0 once the work is done (tests, build, lint). "
+                        "Run each exactly as written after your last change."
+                    ),
+                },
             },
             "required": ["steps"],
         },
     },
-    handler=lambda args, **kw: propose_plan(steps=args.get("steps", []), task_id=kw.get("task_id")),
+    handler=lambda args, **kw: propose_plan(
+        steps=args.get("steps", []), task_id=kw.get("task_id"), done_when=args.get("done_when"),
+    ),
 )

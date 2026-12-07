@@ -4877,6 +4877,7 @@ class AIAgent:
             parent_agent=self,
             background=bool(function_args.get("background", False)),
             profile=function_args.get("profile"),
+            done_when=function_args.get("done_when"),
         )
 
     def _invoke_tool(self, function_name: str, function_args: dict, effective_task_id: str,

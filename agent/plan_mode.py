@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
@@ -114,6 +115,50 @@ def record_plan(session: Any, steps: List[str]) -> List[str]:
     return cleaned
 
 
+def _criteria_path(session: Any) -> Path:
+    return _store_path(session).with_suffix(".done_when.json")
+
+
+def record_criteria(session: Any, commands: List[str]) -> None:
+    """Keep the commands that show the proposed plan is done; none clears them."""
+    try:
+        path = _criteria_path(session)
+        if not commands:
+            path.unlink(missing_ok=True)
+            return
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(commands, ensure_ascii=False) + "\n", encoding="utf-8")
+    except Exception as exc:
+        logger.debug("record_criteria failed: %s", exc)
+
+
+_APPROVAL_RE = re.compile(
+    r"\s*(?:go(?: ahead)?|yes|yep|ok(?:ay)?|approved?|lgtm|do it|proceed|sounds good)\b[^?]*\Z", re.I
+)
+_MAX_APPROVAL = 80
+
+
+def take_criteria(session: Any, user_message: Any) -> list:
+    """The proposed plan's criteria, once, in the turn the user approves it.
+
+    The agent wrote them, so they can hold its work back but earn it nothing.
+    """
+    try:
+        path = _criteria_path(session)
+        if not path.is_file() or not isinstance(user_message, str):
+            return []
+        if len(user_message) > _MAX_APPROVAL or not _APPROVAL_RE.match(user_message):
+            return []
+        commands = json.loads(path.read_text(encoding="utf-8"))
+        path.unlink()
+        from agent.verifier import Criterion
+
+        return [Criterion(str(c), "agent", True) for c in commands]
+    except Exception as exc:
+        logger.debug("take_criteria failed: %s", exc)
+        return []
+
+
 def load_plan(session: Any) -> List[str]:
     p = _store_path(session)
     if not p.is_file():
@@ -136,12 +181,14 @@ def clear(session: Any) -> int:
     return n
 
 
-def format_plan(steps: List[str]) -> str:
+def format_plan(steps: List[str], done_when: Optional[List[str]] = None) -> str:
     """Render the plan as a numbered list + approval prompt (empty when no steps)."""
     cleaned = [s.strip() for s in (steps or []) if str(s).strip()]
     if not cleaned:
         return ""
     lines = ["📋 **Plan** — here's what I'll do:"]
     lines.extend(f"{i}. {s}" for i, s in enumerate(cleaned, 1))
+    if done_when:
+        lines.append("\nDone when these pass: " + ", ".join(f"`{c}`" for c in done_when))
     lines.append("\nReply **go** to approve, or tell me what to change.")
     return "\n".join(lines)

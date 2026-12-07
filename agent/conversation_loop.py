@@ -849,6 +849,10 @@ def _run_conversation_inner(
     from agent.evidence import TurnEvidence
 
     agent._turn_evidence = TurnEvidence()
+    if not getattr(agent, "_delegate_depth", 0):
+        from agent.plan_mode import take_criteria
+
+        agent._completion_criteria = take_criteria(effective_task_id, original_user_message)
     completion_gate = agent._completion_gate = CompletionGate.from_config()
     
     # Record the execution thread so interrupt()/clear_interrupt() can

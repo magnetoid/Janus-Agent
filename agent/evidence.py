@@ -119,8 +119,11 @@ _REWRITES_RE = re.compile(r"(?:^|\s)--?(?:fix|write|in-place)\b")
 
 def _is_elsewhere(directory: Any) -> bool:
     """Whether a directory is not the one the turn's commands start in, as far as can be told."""
+    from agent.runtime_cwd import _session_cwd_override
+
     path = os.path.expanduser(str(directory))
-    start = os.environ.get("TERMINAL_CWD") or os.getcwd()
+    # Not resolve_agent_cwd(): in a container or over SSH the directory isn't on this machine.
+    start = _session_cwd_override() or os.environ.get("TERMINAL_CWD") or os.getcwd()
     return os.path.realpath(os.path.join(start, path)) != os.path.realpath(start)
 
 
