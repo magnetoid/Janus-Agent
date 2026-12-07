@@ -106,9 +106,16 @@ def _tail(text: str, limit: int = _MAX_OUTPUT) -> str:
     return _redact(text[-_REDACT_WINDOW:].strip())[-limit:]
 
 
+# Quotes, escapes and heredocs, in which spaces are part of the text.
+_SPACING_MATTERS_RE = re.compile(r"""['"\\]|<<""")
+
+
 def _plain(command: Any) -> str:
-    """A command as two runs of it are compared: spacing aside, the same text."""
-    return re.sub(r"[ \t]+", " ", str(command or "")).strip()
+    """A command as two runs of it are compared: the same text, spacing aside where it surely means nothing."""
+    text = str(command or "")
+    if _SPACING_MATTERS_RE.search(text):
+        return text
+    return re.sub(r"[ \t]+", " ", text).strip()
 
 
 # A shell that moves stays there for the calls that follow.
@@ -119,8 +126,11 @@ _REWRITES_RE = re.compile(r"(?:^|\s)--?(?:fix|write|in-place)\b")
 
 def _is_elsewhere(directory: Any) -> bool:
     """Whether a directory is not the one the turn's commands start in, as far as can be told."""
+    from agent.runtime_cwd import _session_cwd_override
+
     path = os.path.expanduser(str(directory))
-    start = os.environ.get("TERMINAL_CWD") or os.getcwd()
+    # Not resolve_agent_cwd(): in a container or over SSH the directory isn't on this machine.
+    start = _session_cwd_override() or os.environ.get("TERMINAL_CWD") or os.getcwd()
     return os.path.realpath(os.path.join(start, path)) != os.path.realpath(start)
 
 
@@ -305,11 +315,11 @@ class TurnEvidence:
     def passed(self, command: str, *, along_with: Iterable[str] = ()) -> bool:
         """Whether ``command`` exited 0 and nothing may have changed since.
 
-        Only the very same command counts. Running the ``along_with`` commands
-        (the other checks) is no change.
+        Only the very same command counts. The ``along_with`` commands are
+        taken to change nothing, except those that plainly do (``--fix``).
         """
         seq, exit_code = self._runs.get(_plain(command), (0, None))
-        checks = {_plain(command), *(c for c in map(_plain, along_with) if not _REWRITES_RE.search(c))}
+        checks = {c for c in map(_plain, along_with) if not _REWRITES_RE.search(c)}
         return exit_code == 0 and all(
             changed <= seq for by, changed in self._changes.items() if by not in checks
         )
@@ -324,7 +334,8 @@ class TurnEvidence:
             return not _READING_MCP_TOOL_RE.search(tool_name)
         if tool_name not in MUTATING_TOOL_NAMES or tool_name in _NOT_WORK:
             return False
-        return tool_name != "terminal" or not only_looks(str(args.get("command") or ""))
+        command = str(args.get("command") or "")
+        return tool_name != "terminal" or not only_looks(command) or bool(_REWRITES_RE.search(command))
 
     @staticmethod
     def _work_hash(tool_name: str, args: Dict[str, Any], outcome: str) -> str:
