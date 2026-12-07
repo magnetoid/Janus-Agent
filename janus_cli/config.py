@@ -2334,6 +2334,9 @@ DEFAULT_CONFIG = {
         # in the prompt that continues it, and pause with a question when
         # three turns in a row did the same work with the same results.
         "track_progress": False,
+        # Between two turns of a goal, compress a long context before it is
+        # full, with the goal's state as what to keep.
+        "handoff": False,
         # Pause a goal once it has cost this much, or run this long, since it
         # was set or resumed. 0 = no limit.
         "max_cost_usd": 0,

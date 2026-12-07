@@ -250,6 +250,8 @@ class GoalState:
 # the continuation session (agent/conversation_compression.py), so a goal
 # outlives the session id it was set under.
 GOAL_META_PREFIX = "goal:"
+# What the next turn's compression should keep, left by the turn before it.
+HANDOFF_META_PREFIX = "handoff:"
 
 
 def _meta_key(session_id: str) -> str:
@@ -337,6 +339,46 @@ def save_goal(session_id: str, state: GoalState) -> None:
         db.set_meta(_meta_key(_live_session_id(db, session_id)), state.to_json())
     except Exception as exc:
         logger.debug("GoalManager: set_meta failed: %s", exc)
+
+
+def _leave_handoff(session_id: str, state: GoalState) -> None:
+    db = _get_session_db() if session_id else None
+    if db is None:
+        return
+    try:
+        db.set_meta(f"{HANDOFF_META_PREFIX}{_live_session_id(db, session_id)}", render_state(state))
+    except Exception as exc:
+        logger.debug("GoalManager: could not leave a handoff: %s", exc)
+
+
+def take_handoff(db: Any, session_id: str) -> str:
+    """What the goal's last turn left for this one to keep when it compresses; handed over once.
+
+    Empty when nothing was left, or the goal has since stopped.
+    """
+    if db is None or not session_id:
+        return ""
+    try:
+        key = f"{HANDOFF_META_PREFIX}{session_id}"
+        text = db.get_meta(key)
+        if not isinstance(text, str) or not text:
+            return ""
+        db.set_meta(key, "")
+        state = load_goal(session_id)
+        return text if state is not None and state.status == "active" else ""
+    except Exception as exc:
+        logger.debug("GoalManager: could not take the handoff: %s", exc)
+        return ""
+
+
+def state_block(session_id: str) -> str:
+    """The active goal's state, to put back after compression; empty without goals.track_progress."""
+    if not session_id or _goals_config().get("track_progress") is not True:
+        return ""
+    state = load_goal(session_id)
+    if state is None or state.status != "active":
+        return ""
+    return f"[Your standing goal was preserved across context compression]\n{render_state(state)}"
 
 
 def clear_goal(session_id: str) -> None:
@@ -890,6 +932,8 @@ class GoalManager:
             )
 
         save_goal(self.session_id, state)
+        if config.get("handoff") is True:
+            _leave_handoff(self.session_id, state)
         return {
             "status": "active",
             "should_continue": True,

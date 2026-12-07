@@ -114,6 +114,20 @@ goals:
   # /goal resume. Default 20. Lower this if you want tighter loops;
   # raise it for long-running refactors.
   max_turns: 20
+
+  # Keep the goal's progress in the prompt that continues it, put it back
+  # after compression, and pause with a question when three turns in a row
+  # did the same work with the same results.
+  track_progress: false
+
+  # Between two turns of a goal, compress a long context before it is full,
+  # with the goal's state as what to keep.
+  handoff: false
+
+  # Pause once the goal has cost this much, or run this many hours, since it
+  # was set or resumed. 0 means no limit.
+  max_cost_usd: 0
+  max_hours: 0
 ```
 
 ### Choosing the judge model

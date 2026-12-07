@@ -351,6 +351,10 @@ def _is_turn_message(candidate: Any, content: Any) -> bool:
     return False
 
 
+# A goal's context is handed over at this share of the compression threshold.
+_HANDOFF_AT = 0.6
+
+
 def _relocate_turn_user_message(
     messages: List[Dict[str, Any]], content: Any,
 ) -> Optional[int]:
@@ -636,12 +640,18 @@ def _run_conversation_inner(
     messages.append(user_msg)
     current_turn_user_idx = len(messages) - 1
 
+    from janus_cli.goals import take_handoff
+
+    handoff = take_handoff(getattr(agent, "_session_db", None), agent.session_id)
+
     def _compress_turn(msgs, *args, **kwargs):
         """agent._compress_context, keeping current_turn_user_idx on the
         turn's user message: memory prefetch, plugin context and lesson
         recall all find that message by this index."""
         nonlocal current_turn_user_idx
         turn_content = _turn_user_content(msgs, current_turn_user_idx)
+        if handoff:
+            kwargs.setdefault("focus_topic", handoff)
         compressed, new_system_prompt = agent._compress_context(msgs, *args, **kwargs)
         current_turn_user_idx = _relocate_turn_user_message(compressed, turn_content)
         return compressed, new_system_prompt
@@ -739,7 +749,12 @@ def _run_conversation_inner(
                 f"{_compressor.threshold_tokens:,}",
                 f"{_compressor.last_real_prompt_tokens:,}",
             )
-        elif _compressor.should_compress(_preflight_tokens):
+        elif _compressor.should_compress(_preflight_tokens) or (
+            handoff
+            and _preflight_tokens >= _compressor.threshold_tokens * _HANDOFF_AT
+            # Asked as if full, so compressions that don't help stop these too.
+            and _compressor.should_compress(_compressor.threshold_tokens)
+        ):
             logger.info(
                 "Preflight compression: ~%s tokens >= %s threshold (model %s, ctx %s)",
                 f"{_preflight_tokens:,}",
@@ -751,6 +766,8 @@ def _run_conversation_inner(
                 f"📦 Preflight compression: ~{_preflight_tokens:,} tokens "
                 f">= {_compressor.threshold_tokens:,} threshold. "
                 "This may take a moment."
+                if _preflight_tokens >= _compressor.threshold_tokens or not handoff else
+                f"📦 Handing the goal over to a fresh context (~{_preflight_tokens:,} tokens)."
             )
             # May need multiple passes for very large sessions with small
             # context windows (each pass summarises the middle N turns).
@@ -954,7 +971,7 @@ def _run_conversation_inner(
     if isinstance(_child_cap, (int, float)) and _child_cap > 0:
         _cost_limit_usd = _child_cap if _cost_limit_usd is None else min(_cost_limit_usd, _child_cap)
 
-    while (api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0) or agent._budget_grace_call:
+    while api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0:
         # Reset per-turn checkpoint dedup so each iteration can take one snapshot
         agent._checkpoint_mgr.new_turn()
 
@@ -982,12 +999,7 @@ def _run_conversation_inner(
         agent._api_call_count = api_call_count
         agent._touch_activity(f"starting API call #{api_call_count}")
 
-        # Grace call: the budget is exhausted but we gave the model one
-        # more chance.  Consume the grace flag so the loop exits after
-        # this iteration regardless of outcome.
-        if agent._budget_grace_call:
-            agent._budget_grace_call = False
-        elif not agent.iteration_budget.consume():
+        if not agent.iteration_budget.consume():
             _turn_exit_reason = "budget_exhausted"
             if not agent.quiet_mode:
                 agent._safe_print(f"\n⚠️  Iteration budget exhausted ({agent.iteration_budget.used}/{agent.iteration_budget.max_total} iterations used)")

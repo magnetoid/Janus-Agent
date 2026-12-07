@@ -302,11 +302,24 @@ def _route_precompress_insight_to_lessons(insight: Any, session_id: str = "",
 def _carry_goal_to_new_session(session_db: Any, old_session_id: str, new_session_id: str) -> None:
     """Move the conversation's standing /goal to the continuation session."""
     try:
-        from janus_cli.goals import GOAL_META_PREFIX
+        from janus_cli.goals import GOAL_META_PREFIX, HANDOFF_META_PREFIX
 
-        session_db.rekey_meta((GOAL_META_PREFIX,), old_session_id, new_session_id)
+        session_db.rekey_meta((GOAL_META_PREFIX, HANDOFF_META_PREFIX), old_session_id, new_session_id)
     except Exception as exc:
         logger.warning("Could not carry the session goal across compression: %s", exc)
+
+
+def _goal_state_block(agent: Any) -> str:
+    """The standing goal's state, for an agent that owns its session."""
+    if not getattr(agent, "_session_db", None):
+        return ""
+    try:
+        from janus_cli.goals import state_block
+
+        return state_block(agent.session_id or "")
+    except Exception as exc:
+        logger.debug("goal state not put back after compression: %s", exc)
+        return ""
 
 
 def compress_context(
@@ -560,6 +573,9 @@ def compress_context(
                 )
 
     todo_snapshot = agent._todo_store.format_for_injection()
+    goal_state = _goal_state_block(agent)
+    if goal_state:
+        todo_snapshot = f"{goal_state}\n\n{todo_snapshot}" if todo_snapshot else goal_state
     if todo_snapshot:
         compressed.append({"role": "user", "content": todo_snapshot})
 
