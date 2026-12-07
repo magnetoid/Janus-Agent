@@ -54,6 +54,26 @@ def _parse_gaps(raw: Optional[str]) -> List[Dict[str, str]]:
     return out[:5]
 
 
+def verified_gaps(limit: int = 5) -> List[Dict[str, Any]]:
+    """Work whose check failed and hasn't been practised since, newest first; no model is asked."""
+    from agent.outcome_tracker import load
+    from agent.practice import practised_sessions
+    from agent.turn_result import session_turns
+
+    done = set(practised_sessions())
+    found: Dict[str, Dict[str, Any]] = {}
+    for rec in reversed(load()):
+        topic, sid = str(rec.get("note") or "").strip(), str(rec.get("session_id") or "")
+        if rec.get("success") or rec.get("source") != "verified" or not topic or sid in done:
+            continue
+        gap = found.setdefault(topic.lower(), {"topic": topic, "why": "", "sessions": []})
+        gap["sessions"].append(sid)
+        if not gap["why"]:
+            gap["why"] = "; ".join(
+                str(g) for row in session_turns(sid) if row.get("status") == "fail" for g in row.get("gaps") or [])[:400]
+    return list(found.values())[:limit]
+
+
 def identify_gaps(
     *, llm_caller: Optional[Callable[..., Any]] = None,
     lookback: int = 30, min_failures: int = 2,
@@ -62,6 +82,11 @@ def identify_gaps(
     """Cluster recent failures into knowledge gaps. Returns {gaps, considered, error}."""
     result: Dict[str, Any] = {"gaps": [], "considered": 0, "error": None}
     try:
+        from agent.sleep import _learn_from_results
+        if _learn_from_results():
+            result["gaps"] = verified_gaps()
+            result["considered"] = sum(len(g["sessions"]) for g in result["gaps"])
+            return result
         from agent.outcome_tracker import load
         topics = _failure_topics(load(), lookback)
         result["considered"] = len(topics)

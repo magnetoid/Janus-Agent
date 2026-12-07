@@ -144,6 +144,8 @@ def render_dream_digest(report: Dict[str, Any], *, ts: str = "") -> str:
                      f"{int(playbook.get('revised') or 0)} revised.")
 
     challenge = report.get("self_challenge")
+    if isinstance(challenge, dict) and challenge.get("skipped"):
+        lines.append(f"- Practice skipped: {challenge['skipped']}")
     if isinstance(challenge, dict) and challenge.get("attempted"):
         drafted = challenge.get("drafted") or []
         lines.append(f"- Practice: attempted {int(challenge.get('attempted') or 0)}, "
@@ -431,6 +433,26 @@ class _SleepModel:
             if reason:
                 raise CycleStopped(reason)
 
+    @property
+    def remaining_usd(self) -> Optional[float]:
+        return self._cap - self.cost_usd if self._cap > 0 else None
+
+    def charge(self, run: Optional[Dict[str, Any]]) -> None:
+        """Count an agent run made for this cycle; None is one that ended without saying what it cost."""
+        from agent.cost_ledger import _unpriced_rate, record_turn
+        from agent.evals import _run_cost_usd, _run_count
+        if run is None:
+            if self._cap > 0:
+                raise CycleStopped("a practice run's cost could not be measured")
+            return
+        tokens = [_run_count(run, key) or 0 for key in ("input_tokens", "output_tokens")]
+        status, cost = str(run.get("cost_status") or ""), _run_cost_usd(run)
+        if cost is None:
+            cost = 0.0 if status == "included" else sum(tokens) / 1000.0 * _unpriced_rate()
+        record_turn(self._cycle, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
+                    cost_usd=cost, status=status)
+        self.cost_usd += cost
+
     def __call__(self, *args: Any, **kwargs: Any) -> Any:
         self.check()
         if self._provider or self._model:
@@ -594,7 +616,10 @@ def run_sleep_cycle(
             if not dry_run:
                 try:
                     from agent.self_challenge import enabled as _sc_enabled, run_self_challenge
-                    if _sc_enabled():
+                    if _sc_enabled() and _learn_from_results():
+                        from agent.practice import run_practice
+                        report["self_challenge"] = run_practice(llm_caller=llm_caller)
+                    elif _sc_enabled():
                         report["self_challenge"] = run_self_challenge(
                             llm_caller=llm_caller, provider=provider, model=model)
                 except Exception as exc:

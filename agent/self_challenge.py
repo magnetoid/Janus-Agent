@@ -190,12 +190,11 @@ def _draft_skill_from_success(challenge: Dict[str, Any], result: Any) -> Optiona
             "description": "(self-challenge) " + str(challenge.get("instruction", ""))[:140],
             "steps": [
                 "Restate the task: " + str(challenge.get("instruction", ""))[:200],
-                "Apply the verified approach below.",
+                "Apply the approach that passed: " + " ".join(str(final).split())[:2000],
                 "Check the result against the deterministic criteria before finishing.",
             ],
             "category": "self-challenge",
             "source": "self-challenge",
-            "body": str(final)[:2000],
         }
         path = write_skill_draft(proposal)
         return str(path)
