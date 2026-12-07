@@ -885,6 +885,15 @@ def build_environment_hints() -> str:
     if is_wsl():
         hints.append(WSL_ENVIRONMENT_HINT)
 
+    try:
+        from agent.environment_card import render as render_environment_card
+
+        card = render_environment_card()
+        if card:
+            hints.append(card)
+    except Exception as e:
+        logger.debug("No environment card: %s", e)
+
     # Embedder-supplied environment description. Lets a host that wraps Janus
     # (e.g. a sandbox runner / managed platform) explain the environment the
     # agent is running in — proxy, credential handling, mount layout — without

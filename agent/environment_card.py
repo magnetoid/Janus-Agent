@@ -1,0 +1,141 @@
+"""What works in a directory: the commands that ran there and exited 0.
+
+After each turn the test, build and project commands the evidence ledger saw
+succeed are saved; the next session in that directory starts knowing them. Off
+unless ``agent.environment_card`` is on. No model call, nothing is probed or
+run. The lines end up in the system prompt, so only plain commands qualify, and
+the store is screened again when it is read.
+
+Local terminals only: the directory of a container or a remote host may be a
+different one each time.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Any, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+_MAX_SHOWN = 8
+_MAX_COMMANDS = 20  # kept per directory
+_MAX_PLACES = 100
+_MAX_LENGTH = 120
+
+# One simple command: no quotes, pipes, substitutions or comments.
+_PLAIN_RE = re.compile(r"[\w./:=@+,\- \[\]]+\Z", re.ASCII)
+_INTERPRETER_RE = re.compile(r"(python[\d.]*|node|bun|deno|ruby|perl|php|lua|bash|sh|zsh)\Z")
+# Worked once is no reason to suggest these again.
+_RISKY_RE = re.compile(
+    r"(?:\b|_)(deploy|publish|release|push|upload|delete|remove|destroy|drop|reset|wipe|purge|prod|production|migrate|rm)(?:\b|_)",
+    re.I,
+)
+
+
+def enabled() -> bool:
+    from agent.feature_flags import flag_enabled
+
+    return flag_enabled("agent", "environment_card")
+
+
+def store_path() -> Path:
+    from janus_constants import get_janus_home
+
+    return get_janus_home() / "learning" / "environment_cards.json"
+
+
+def _here() -> Optional[Path]:
+    """The directory commands run in, when it is a project on this machine."""
+    from agent.runtime_cwd import resolve_agent_cwd
+
+    if (os.getenv("TERMINAL_ENV") or "local").strip().lower() != "local":
+        return None
+    here = Path(os.path.realpath(resolve_agent_cwd()))
+    return None if here in (Path(os.path.realpath(Path.home())), Path(here.anchor)) else here
+
+
+def _is_plain(command: Any) -> bool:
+    """Whether a command may be shown in the prompt."""
+    from agent.redact import redact_sensitive_text
+    from tools.threat_patterns import first_threat_message
+
+    return (
+        isinstance(command, str)
+        and len(command) <= _MAX_LENGTH
+        and bool(_PLAIN_RE.match(command))
+        and not _RISKY_RE.search(command)
+        and redact_sensitive_text(command, force=True) == command
+        and not first_threat_message(command)
+    )
+
+
+def _runs_the_project(command: str, here: Path) -> bool:
+    """A test or build, or a program of the project itself."""
+    from agent.check_commands import check_runs
+
+    if check_runs(command, 0):
+        return True
+    words = [w for w in command.split() if "=" not in w]
+    if len(words) > 1 and _INTERPRETER_RE.match(words[0]):
+        words = words[1:]
+    program = words[0] if words else ""
+    return ("/" in program or program != command.split()[0]) and not os.path.isabs(program) and (here / program).is_file()
+
+
+def _load() -> Dict[str, Dict[str, int]]:
+    try:
+        data = json.loads(store_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {
+        where: {c: n for c, n in commands.items() if isinstance(n, int)}
+        for where, commands in (data.items() if isinstance(data, dict) else ())
+        if isinstance(commands, dict)
+    }
+
+
+def note_turn(agent: Any) -> None:
+    """Remember which of a turn's commands worked here, and forget those that no longer do."""
+    evidence = getattr(agent, "_turn_evidence", None)
+    if evidence is None or getattr(agent, "_delegate_depth", 0) or not enabled():
+        return
+    here = _here()
+    if here is None:
+        return
+    ran = {c: code for c, code in evidence.exit_codes().items() if _is_plain(c) and _runs_the_project(c, here)}
+    if not ran:
+        return
+    from agent.store_lock import atomic_write_text, locked_store
+
+    path = store_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with locked_store(path):
+        data = _load()
+        known = data.pop(str(here), {})  # put back last: the newest directories are kept
+        for command, code in ran.items():
+            if code == 0:
+                known[command] = known.get(command, 0) + 1
+            else:
+                known.pop(command, None)
+        if len(known) > _MAX_COMMANDS:
+            # This turn's first, so that a full card can still learn.
+            best = sorted(known, key=lambda c: (c not in ran, -known[c], c))[:_MAX_COMMANDS]
+            known = {c: known[c] for c in best}
+        if known:
+            data[str(here)] = known
+        data = dict(list(data.items())[-_MAX_PLACES:])
+        atomic_write_text(path, json.dumps(data, indent=1))
+
+
+def render() -> str:
+    """The card of the current directory, for the system prompt; empty when there is none."""
+    if not enabled() or (here := _here()) is None:
+        return ""
+    known = {c: n for c, n in _load().get(str(here), {}).items() if _is_plain(c)}
+    best = sorted(known, key=lambda c: (-known[c], c))[:_MAX_SHOWN]
+    if not best:
+        return ""
+    return "Commands that worked in this directory in earlier sessions:\n" + "\n".join(f"  `{c}`" for c in best)

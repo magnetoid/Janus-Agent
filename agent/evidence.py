@@ -317,6 +317,10 @@ class TurnEvidence:
             changed <= seq for by, changed in self._changes.items() if by not in checks
         )
 
+    def exit_codes(self) -> Dict[str, int]:
+        """The commands run where the turn started, with how each last ended."""
+        return {command: code for command, (_, code) in self._runs.items() if code is not None}
+
     def did_work(self) -> bool:
         """Whether any call may have changed something, or tried to."""
         return bool(self._work)

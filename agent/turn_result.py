@@ -61,6 +61,12 @@ def finalize_turn(agent: Any, result: Any) -> Any:
         logger.warning("turn result: could not be completed: %s", exc)
         return result
     try:
+        from agent.environment_card import note_turn
+
+        note_turn(agent)
+    except Exception as exc:
+        logger.debug("turn result: the environment card was not updated: %s", exc)
+    try:
         _record(result, checked)
     except Exception as exc:
         logger.debug("turn result: the outcome was not recorded: %s", exc)
