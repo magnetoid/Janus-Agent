@@ -62,6 +62,7 @@ class CompletionGate:
         self._rounds = 0
         self._verdict: Any = None
         self._sent_back: Any = None
+        self._sent_back_gaps: List[str] = []
 
     @classmethod
     def from_config(cls) -> "CompletionGate":
@@ -111,6 +112,7 @@ class CompletionGate:
             return None
         self._rounds_left -= 1
         self._rounds += 1
+        self._sent_back_gaps += verdict.gaps
         agent._emit_status("🔎 Checking the work before finishing")
         gaps = "\n".join(f"- {gap}" for gap in verdict.gaps)
         return (
@@ -138,7 +140,10 @@ class CompletionGate:
         if self._verdict is None:
             return None
         v = self._verdict
-        return {
+        found = {
             "status": v.status, "gaps": list(v.gaps), "source": v.source,
             "criteria_source": v.criteria_source, "rounds": self._rounds,
         }
+        if self._sent_back_gaps:
+            found["sent_back_gaps"] = list(self._sent_back_gaps)  # what failed before this verdict
+        return found
