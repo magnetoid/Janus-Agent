@@ -10,8 +10,10 @@ other thread there.
 ``prepare_home`` makes the throwaway home: the base home's ``config.yaml``
 with any overrides, and nothing else. Secrets (``.env``, ``auth.json``) are
 not copied. The child inherits the parent's environment, which holds the API
-keys the parent loaded; providers that sign in through ``auth.json`` (OAuth)
-are not available to an isolated run.
+keys the parent loaded. A run that uses Codex is also lent the user's Codex
+access token, on the child's stdin: it is in no file, environment or command
+line, and the refresh token stays behind. Other providers that sign in through
+``auth.json`` (OAuth) are not available to an isolated run.
 
 ``run_spec_isolated`` copies the spec's fixture into the workspace, starts the
 child, and stops waiting once the child has written its result or the timeout
@@ -243,6 +245,43 @@ def _creationflags() -> int:
     return 0
 
 
+def _is_codex(provider: Any) -> bool:
+    return str(provider or "").strip().lower() in ("openai-codex", "codex")
+
+
+def _uses_codex(config: Any) -> bool:
+    """Whether any ``provider`` setting in ``config`` is Codex."""
+    if isinstance(config, dict):
+        return _is_codex(config.get("provider")) or any(_uses_codex(v) for v in config.values())
+    return isinstance(config, list) and any(_uses_codex(v) for v in config)
+
+
+def _codex_token_for(spec: EvalSpec, home: Path) -> str:
+    """The user's Codex access token when this run uses Codex anywhere, else ""."""
+    if not _is_codex(spec.provider):
+        import yaml
+
+        try:
+            config = yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError):
+            return ""
+        if not _uses_codex(config):
+            return ""
+    from janus_cli import auth, runtime_provider
+
+    try:
+        # As a normal session gets it, refreshed only when a session would:
+        # refreshing early spends the refresh token other sessions hold.
+        token = str(runtime_provider.resolve_runtime_provider(requested="openai-codex").get("api_key") or "")
+    except Exception as exc:
+        logger.warning("eval %r runs without your Codex sign-in: %s", spec.name, exc)
+        return ""
+    if auth._codex_access_token_is_expiring(token, 0):
+        logger.warning("eval %r runs without your Codex sign-in: it has expired", spec.name)
+        return ""
+    return token
+
+
 def run_spec_isolated(
     spec: EvalSpec,
     *,
@@ -282,7 +321,11 @@ def run_spec_isolated(
         else:
             env[key] = value
     argv = list(child_argv) if child_argv is not None else _child_argv()
-    payload = json.dumps({"spec": dataclasses.asdict(spec)}, default=str).encode("utf-8")
+    message: Dict[str, Any] = {"spec": dataclasses.asdict(spec)}
+    codex_token = _codex_token_for(spec, home)
+    if codex_token:
+        message["codex_token"] = codex_token
+    payload = json.dumps(message, default=str).encode("utf-8")
     tmp = Path(tempfile.mkdtemp(prefix="janus-eval-run-"))
     result_path = tmp / "result.json"
     output_path = tmp / "output.log"
@@ -414,6 +457,10 @@ def child_main(argv: Optional[List[str]] = None) -> int:
 
     try:
         payload = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+        if payload.get("codex_token"):
+            from janus_cli.auth import lend_codex_token
+
+            lend_codex_token(payload.pop("codex_token"))
         # A fresh process: without this the agent gets only a few of its tools.
         from tools.registry import discover_builtin_tools
 
