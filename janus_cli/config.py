@@ -1470,6 +1470,15 @@ DEFAULT_CONFIG = {
             "timeout": 30,
             "extra_body": {},
         },
+        # Judges whether finished work meets its criteria (agent/verifier.py).
+        "verifier": {
+            "provider": "auto",
+            "model": "",
+            "base_url": "",
+            "api_key": "",
+            "timeout": 60,
+            "extra_body": {},
+        },
         "title_generation": {
             "provider": "auto",
             "model": "",
