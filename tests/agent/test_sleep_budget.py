@@ -130,3 +130,83 @@ def test_cost_and_stop_are_in_the_log():
     report = _cycle(_model([]))
     row = json.loads(sleep.sleep_log_path().read_text(encoding="utf-8").splitlines()[-1])
     assert (row["cycle"], row["cost_usd"]) == (report["cycle"], report["cost_usd"])
+
+
+def test_self_challenge_attempts_count_against_the_cap(monkeypatch):
+    from agent import self_challenge
+    _configure("sleep: {max_cost_usd: 1.0}\n")
+    model = sleep._SleepModel(lambda **k: None, "c", unattended=False)
+    monkeypatch.setattr(self_challenge, "generate_challenge", lambda *a, **k: {"instruction": "x", "checks": []})
+    monkeypatch.setattr(self_challenge, "verify_result", lambda *a: False)
+    monkeypatch.setattr(self_challenge, "_record_fail_lesson", lambda *a: None)
+    with pytest.raises(sleep.CycleStopped):
+        self_challenge.run_self_challenge(
+            gaps=[{"topic": "a"}, {"topic": "b"}], llm_caller=model, config={"self_challenge": {"enabled": True}},
+            attempt_runner=lambda *a, **k: {"final_response": "", "messages": [], "estimated_cost_usd": 1.5})
+    assert model.cost_usd == 1.5
+
+
+def test_proposal_evaluations_count_against_the_cap(monkeypatch):
+    from agent import eval_orchestrator, self_improve
+    _configure("sleep: {max_cost_usd: 1.0}\n")
+    monkeypatch.setattr(self_improve, "enabled", lambda *a: True)
+    monkeypatch.setattr(self_improve, "get", lambda pid: {
+        "kind": "skill", "status": "proposed", "target": "skills/x/SKILL.md", "content": "c"})
+    monkeypatch.setattr(eval_orchestrator, "_skill_name_from_target", lambda t: "x")
+    arms = []
+
+    def arm(*a, **k):
+        arms.append(1)
+        return {"score": 1, "rows": [{"cost_usd": 2.0}], "per_eval_reward": {}, "per_eval_pass": {}, "kinds": {}}
+
+    monkeypatch.setattr(eval_orchestrator, "_run_isolated", arm)
+    model = sleep._SleepModel(None, "c", unattended=False)
+    with pytest.raises(sleep.CycleStopped):
+        eval_orchestrator.evaluate_proposal("p", meter=model)
+    assert len(arms) == 1 and model.cost_usd == 2.0
+
+
+def _since(monkeypatch):
+    """From when the next unattended cycle would read sessions."""
+    seen = []
+    monkeypatch.setattr(sleep, "_fetch_recent_sessions", lambda **kw: seen.append(kw["since_ts"]) or ([], [], []))
+    monkeypatch.setattr(sleep, "run_sleep_cycle", lambda *a, **k: {})
+    sleep.maybe_run_sleep(now_ts=9e9, store=_store())
+    return seen[0]
+
+
+def test_sessions_a_stopped_cycle_did_not_reach_are_read_next_time(monkeypatch):
+    _configure("sleep: {max_cost_usd: 0.005}\n")
+    before = "2026-01-01T00:00:00+00:00"
+    sleep.save_sleep_state({"last_run": before})
+    assert _cycle(_model([]))["stopped"]
+    assert sleep.load_sleep_state()["last_run"] > before
+    assert _since(monkeypatch) == sleep._parse_iso(before)
+
+
+def test_sessions_are_not_read_again_when_the_cycle_stopped_later_on(monkeypatch):
+    _configure("sleep: {max_cost_usd: 1}\n")
+    sleep.save_sleep_state({"last_run": "2026-01-01T00:00:00+00:00"})
+
+    def stop(*a, **k):
+        raise sleep.CycleStopped("x")
+
+    monkeypatch.setattr("agent.memory_gardener.reconcile", stop)
+    assert _cycle(_model([]))["stopped"]
+    assert _since(monkeypatch) == sleep._parse_iso(sleep.load_sleep_state()["last_run"])
+
+
+@pytest.mark.parametrize("active, read", [(100.0, 0), (300.0, 1)])
+def test_a_session_already_read_is_left_out(monkeypatch, active, read):
+    class DB:
+        def search_sessions(self, **kw):
+            return [{"id": "s", "last_active": active}]
+
+        def get_messages_as_conversation(self, sid):
+            return SESSION
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr("janus_state.SessionDB", DB)
+    assert len(sleep._fetch_recent_sessions(since_ts=200.0)[0]) == read
