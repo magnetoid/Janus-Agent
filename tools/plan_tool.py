@@ -27,6 +27,14 @@ def propose_plan(steps, task_id: str = None, done_when=None) -> str:
         return json.dumps({"success": False, "error": str(exc)})
 
 
+def _plan_mode_on() -> bool:
+    """The description below says to stop and wait for "go", so the tool itself
+    has to go away with Plan mode. ``/plan`` still works: it asks in the message.
+    """
+    from agent import plan_mode
+    return plan_mode.enabled()
+
+
 registry.register(
     name="propose_plan",
     toolset="memory",
@@ -62,4 +70,5 @@ registry.register(
     handler=lambda args, **kw: propose_plan(
         steps=args.get("steps", []), task_id=kw.get("task_id"), done_when=args.get("done_when"),
     ),
+    check_fn=_plan_mode_on,
 )
