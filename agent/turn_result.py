@@ -10,11 +10,13 @@ from __future__ import annotations
 import json
 import logging
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
 
 logger = logging.getLogger(__name__)
 
 _MAX_BYTES = 2_000_000
+_MAX_LATEST = 256
+_latest: Dict[Any, Dict[str, Any]] = {}  # session id -> the verification of its last turn
 # Who may set criteria that count for learning.
 _CREDITED = ("user", "parent", "grader")
 # Result key -> the agent's attribute.
@@ -47,6 +49,10 @@ def finalize_turn(agent: Any, result: Any) -> Any:
         _keep_reply(agent, result)
         checked = "verification" in result
         _fill(agent, result)
+        _latest.pop(result.get("session_id"), None)
+        _latest[result.get("session_id")] = result["verification"]
+        while len(_latest) > _MAX_LATEST:
+            _latest.pop(next(iter(_latest)), None)
     except Exception as exc:
         logger.warning("turn result: could not be completed: %s", exc)
         return result
@@ -118,6 +124,11 @@ def _record(result: Dict[str, Any], checked: bool) -> None:
         if path.stat().st_size > _MAX_BYTES:
             lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
             atomic_write_text(path, "".join(lines[len(lines) // 2:]))
+
+
+def take_verification(session_id: str) -> Optional[Dict[str, Any]]:
+    """What checking the last turn of a session in this process showed; handed over once."""
+    return _latest.pop(session_id, None)
 
 
 def session_turns(session_id: str) -> List[Dict[str, Any]]:

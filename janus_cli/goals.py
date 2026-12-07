@@ -107,6 +107,22 @@ JUDGE_SYSTEM_PROMPT = (
     '{\"done\": <true|false>, \"reason\": \"<one-sentence rationale>\"}'
 )
 
+# With goals.verified_judge on, being blocked is not being done.
+JUDGE_SYSTEM_PROMPT_BLOCKED = (
+    "You are a strict judge evaluating whether an autonomous agent has "
+    "achieved a user's stated goal. You receive the goal text and the "
+    "agent's most recent response. Your only job is to decide whether "
+    "the goal is fully satisfied based on that response.\n\n"
+    "A goal is DONE only when:\n"
+    "- The response explicitly confirms the goal was completed, OR\n"
+    "- The response clearly shows the final deliverable was produced.\n\n"
+    "It is BLOCKED when the response explains that the goal is unachievable "
+    "or can't go on without the user. A blocked goal is not done.\n\n"
+    "Otherwise the goal is NOT done — CONTINUE.\n\n"
+    "Reply ONLY with a single JSON object on one line:\n"
+    '{"done": <true|false>, "blocked": <true|false>, "reason": "<one-sentence rationale>"}'
+)
+
 
 JUDGE_USER_PROMPT_TEMPLATE = (
     "Goal:\n{goal}\n\n"
@@ -341,6 +357,33 @@ def _goal_judge_max_tokens() -> int:
     return DEFAULT_JUDGE_MAX_TOKENS
 
 
+def _verified_judge_enabled() -> bool:
+    """goals.verified_judge: let what checking the work showed decide before the judge does."""
+    try:
+        from janus_cli.config import load_config
+
+        return (load_config().get("goals") or {}).get("verified_judge") is True
+    except Exception:
+        return False
+
+
+def _verified_verdict(verification: Any) -> Optional[Tuple[str, str]]:
+    """(verdict, reason) when checking the work settles it: "continue" or "blocked"."""
+    if not isinstance(verification, dict):
+        return None
+    reason = "; ".join(str(gap) for gap in verification.get("gaps") or [] if str(gap).strip())
+    if verification.get("status") == "fail":
+        return "continue", reason or "the work did not pass its check"
+    if verification.get("status") == "blocked":
+        return "blocked", reason or "the agent can't go on without you"
+    return None
+
+
+def _says_blocked(raw: str) -> bool:
+    match = re.search(r'"blocked"\s*:\s*"?(true|yes|1)\b', raw or "", re.I)
+    return match is not None
+
+
 def _parse_judge_response(raw: str) -> Tuple[bool, str, bool]:
     """Parse the judge's reply. Fail-open to ``(False, "<reason>", parse_failed)``.
 
@@ -396,11 +439,13 @@ def judge_goal(
     *,
     timeout: float = DEFAULT_JUDGE_TIMEOUT,
     subgoals: Optional[List[str]] = None,
+    blocked_is_done: bool = True,
 ) -> Tuple[str, str, bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
     Returns ``(verdict, reason, parse_failed)`` where verdict is ``"done"``,
     ``"continue"``, or ``"skipped"`` (when the judge couldn't be reached).
+    With ``blocked_is_done=False`` it can also be ``"blocked"``.
 
     ``parse_failed`` is True only when the judge call succeeded but its output
     was unusable (empty or non-JSON). API/transport errors return False — they
@@ -462,7 +507,7 @@ def judge_goal(
         resp = client.chat.completions.create(
             model=model,
             messages=[
-                {"role": "system", "content": JUDGE_SYSTEM_PROMPT},
+                {"role": "system", "content": JUDGE_SYSTEM_PROMPT if blocked_is_done else JUDGE_SYSTEM_PROMPT_BLOCKED},
                 {"role": "user", "content": prompt},
             ],
             temperature=0,
@@ -481,6 +526,8 @@ def judge_goal(
 
     done, reason, parse_failed = _parse_judge_response(raw)
     verdict = "done" if done else "continue"
+    if not blocked_is_done and not parse_failed and _says_blocked(raw):
+        verdict = "blocked"
     logger.info("goal judge: verdict=%s reason=%s", verdict, _truncate(reason, 120))
     return verdict, reason, parse_failed
 
@@ -644,8 +691,13 @@ class GoalManager:
         last_response: str,
         *,
         user_initiated: bool = True,
+        verification: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Run the judge and update state. Return a decision dict.
+
+        ``verification`` is the turn result's. With ``goals.verified_judge``
+        on, work that failed its check continues and a blocked turn pauses
+        the goal, both without asking the judge.
 
         ``user_initiated`` distinguishes a real user prompt (True) from a
         continuation prompt we fed ourselves (False). Both increment
@@ -674,9 +726,16 @@ class GoalManager:
         state.turns_used += 1
         state.last_turn_at = time.time()
 
-        verdict, reason, parse_failed = judge_goal(
-            state.goal, last_response, subgoals=state.subgoals or None
-        )
+        verified = _verified_judge_enabled()
+        settled = _verified_verdict(verification) if verified else None
+        if settled is not None:
+            verdict, reason = settled
+            parse_failed = False
+        else:
+            verdict, reason, parse_failed = judge_goal(
+                state.goal, last_response, subgoals=state.subgoals or None,
+                **({"blocked_is_done": False} if verified else {}),
+            )
         state.last_verdict = verdict
         state.last_reason = reason
 
@@ -698,6 +757,19 @@ class GoalManager:
                 "verdict": "done",
                 "reason": reason,
                 "message": f"✓ Goal achieved: {reason}",
+            }
+
+        if verdict == "blocked":
+            state.status = "paused"
+            state.paused_reason = f"blocked: {reason}"
+            save_goal(self.session_id, state)
+            return {
+                "status": "paused",
+                "should_continue": False,
+                "continuation_prompt": None,
+                "verdict": "blocked",
+                "reason": reason,
+                "message": f"⏸ Goal paused — blocked: {reason}. Use /goal resume once that's settled.",
             }
 
         # Auto-pause when the judge model can't produce the expected JSON
@@ -750,7 +822,7 @@ class GoalManager:
         return {
             "status": "active",
             "should_continue": True,
-            "continuation_prompt": self.next_continuation_prompt(),
+            "continuation_prompt": self.next_continuation_prompt(gaps=reason if settled else ""),
             "verdict": "continue",
             "reason": reason,
             "message": (
@@ -758,9 +830,13 @@ class GoalManager:
             ),
         }
 
-    def next_continuation_prompt(self) -> Optional[str]:
+    def next_continuation_prompt(self, *, gaps: str = "") -> Optional[str]:
         if not self._state or self._state.status != "active":
             return None
+        prompt = self._continuation_prompt()
+        return f"{prompt}\n\nChecking the last turn's work found: {gaps}" if gaps else prompt
+
+    def _continuation_prompt(self) -> str:
         if self._state.subgoals:
             return CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE.format(
                 goal=self._state.goal,
@@ -808,6 +884,7 @@ def run_kanban_goal_loop(
     max_turns: int = DEFAULT_MAX_TURNS,
     first_response: str = "",
     log=None,
+    verification_fn=None,
 ) -> Dict[str, Any]:
     """Drive a kanban worker through a Ralph-style goal loop.
 
@@ -825,6 +902,9 @@ def run_kanban_goal_loop(
     3. When the turn budget is exhausted and the worker still hasn't
        terminated the task, ``block_fn`` is invoked so the card lands in a
        sticky ``blocked`` state for human review (NOT a silent exit).
+
+    ``verification_fn`` (() -> dict|None) gives the last turn's verification,
+    which ``goals.verified_judge`` lets decide before the judge is asked.
 
     This function performs NO SessionDB persistence — a worker process is
     ephemeral, so the turn budget lives in a local counter. It is fully
@@ -873,8 +953,22 @@ def run_kanban_goal_loop(
             return {"outcome": "stopped", "turns_used": turns_used, "reason": f"status={status}"}
 
         # Still open — judge whether the latest response satisfies the card.
-        verdict, reason, _parse_failed = judge_goal(goal_text, last_response)
+        verified = _verified_judge_enabled()
+        settled = _verified_verdict(verification_fn()) if verified and verification_fn else None
+        if settled is not None:
+            verdict, reason = settled
+        else:
+            verdict, reason, _parse_failed = judge_goal(
+                goal_text, last_response, **({"blocked_is_done": False} if verified else {})
+            )
         _log(f"kanban goal loop: turn {turns_used}/{max_turns} verdict={verdict} reason={_truncate(reason, 120)}")
+
+        if verdict == "blocked":
+            try:
+                block_fn(f"Blocked: {reason}")
+            except Exception as exc:
+                _log(f"kanban goal loop: block_fn failed ({exc})")
+            return {"outcome": "blocked_by_worker", "turns_used": turns_used, "reason": reason}
 
         if verdict == "done":
             if nudged_to_finalize:

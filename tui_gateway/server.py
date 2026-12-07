@@ -4866,6 +4866,7 @@ def _run_prompt_submit(rid, sid: str, session: dict, text: Any) -> None:
             # outcome. Mirrors gateway/run._post_turn_goal_continuation.
             if status == "complete" and isinstance(raw, str) and raw.strip():
                 try:
+                    from agent.turn_result import take_verification
                     from janus_cli.goals import GoalManager
 
                     sid_key = session.get("session_key") or ""
@@ -4883,6 +4884,7 @@ def _run_prompt_submit(rid, sid: str, session: dict, text: Any) -> None:
                             decision = goal_mgr.evaluate_after_turn(
                                 raw,
                                 user_initiated=True,
+                                verification=take_verification(sid_key),
                             )
                             verdict_msg = decision.get("message") or ""
                             if verdict_msg:

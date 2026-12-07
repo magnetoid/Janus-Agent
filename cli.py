@@ -10243,7 +10243,11 @@ class JanusCLI:
         if not last_response.strip():
             return
 
-        decision = mgr.evaluate_after_turn(last_response, user_initiated=True)
+        from agent.turn_result import take_verification
+
+        decision = mgr.evaluate_after_turn(
+            last_response, user_initiated=True, verification=take_verification(self.session_id),
+        )
         msg = decision.get("message") or ""
         if msg:
             _cprint(f"  {msg}")
@@ -15866,6 +15870,7 @@ def _run_kanban_goal_loop_q(cli: "JanusCLI", first_response: str) -> None:
         return
 
     from janus_cli import kanban_db as _kb
+    from agent.turn_result import take_verification
     from janus_cli.goals import run_kanban_goal_loop as _run_loop, DEFAULT_MAX_TURNS as _DEF_TURNS
 
     # Resolve goal text from the card (title + body = the acceptance
@@ -15936,6 +15941,7 @@ def _run_kanban_goal_loop_q(cli: "JanusCLI", first_response: str) -> None:
         max_turns=max_turns,
         first_response=first_response or "",
         log=lambda m: logger.info("%s", m),
+        verification_fn=lambda: take_verification(cli.session_id),
     )
 
 

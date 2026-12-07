@@ -2304,6 +2304,10 @@ DEFAULT_CONFIG = {
         # negatives (goal actually done but judge says continue) and
         # unbounded model spend on fuzzy / unachievable goals.
         "max_turns": 20,
+        # Let what checking the work showed (completion.mode) decide before
+        # the judge is asked: failed work continues, a blocked turn pauses
+        # the goal instead of counting as done.
+        "verified_judge": False,
     },
 
     # Skills — external skill directories for sharing skills across tools/agents.
