@@ -333,7 +333,9 @@ def _find_skill(name: str) -> Optional[Dict[str, Any]]:
                 continue
             if skill_md.parent.name == name:
                 return {"path": skill_md.parent}
-    return None
+    from agent.learning_drafts import own_review_draft
+    draft = own_review_draft(name)
+    return {"path": draft} if draft else None
 
 
 def _find_skill_in_other_profiles(name: str) -> List[Tuple[str, Path]]:
@@ -552,7 +554,17 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
         }
 
     # Create the skill directory
-    skill_dir = _resolve_skill_dir(name, category)
+    from agent.learning_drafts import add_review_draft, review_drafts
+    from tools.skill_provenance import is_background_review
+
+    as_draft = is_background_review() and review_drafts()
+    if as_draft:
+        # Learned from work that wasn't shown to be right, so not live yet.
+        skill_dir = SKILLS_DIR / ".drafts" / name
+        if skill_dir.exists():
+            return {"success": False, "error": f"A draft skill named '{name}' already exists."}
+    else:
+        skill_dir = _resolve_skill_dir(name, category)
     skill_dir.mkdir(parents=True, exist_ok=True)
 
     # Write SKILL.md atomically
@@ -565,6 +577,8 @@ def _create_skill(name: str, content: str, category: str = None) -> Dict[str, An
         shutil.rmtree(skill_dir, ignore_errors=True)
         return {"success": False, "error": scan_error}
 
+    if as_draft:
+        add_review_draft(skill_dir)
     result = {
         "success": True,
         "message": f"Skill '{name}' created.",

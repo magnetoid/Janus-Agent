@@ -208,7 +208,8 @@ def mine_session_memory(
         # Provenance (memory.provenance): mined facts are tagged as such, and as
         # untrusted when the transcript carried fenced external content.
         from agent.memory_provenance import provenance_context, transcript_has_untrusted
-        with provenance_context("miner", untrusted=transcript_has_untrusted(messages)):
+        from agent.learning_drafts import current_cycle
+        with provenance_context("miner", session_id=current_cycle(), untrusted=transcript_has_untrusted(messages)):
             _mine_write_facts(facts, memory_store, existing, result, llm_caller=llm_caller,
                               provider=provider, model=model,
                               max_facts_per_target=max_facts_per_target)
