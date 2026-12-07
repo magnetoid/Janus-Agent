@@ -440,6 +440,22 @@ def test_fingerprint_same_for_the_same_work_and_changes_with_it():
     assert len({turn(), turn(content="y"), turn(exit_code=0)}) == 3
 
 
+def _fingerprint_of(output, command="python next_batch.py"):
+    ev = TurnEvidence()
+    ev.record("terminal", {"command": command}, json.dumps({"output": output, "exit_code": 0}), is_error=False)
+    return ev.fingerprint()
+
+
+def test_fingerprint_changes_when_the_same_command_gets_further():
+    assert _fingerprint_of("batch 1: 50 rows") != _fingerprint_of("batch 2: 50 rows")
+
+
+def test_fingerprint_ignores_when_a_command_ran_and_how_long_it_took():
+    assert (_fingerprint_of("[2026-12-07 10:00:01] at 0x7f01: 2 failed, 3 passed in 0.31s")
+            == _fingerprint_of("[2026-12-07 10:05:42] at 0x8a3c: 2 failed, 3 passed in 1.2s")
+            != _fingerprint_of("[2026-12-07 10:05:42] at 0x8a3c: 1 failed, 4 passed in 1.2s"))
+
+
 def test_no_fingerprint_without_work(ev):
     _sh(ev, "ls")
     assert ev.fingerprint() == ""
