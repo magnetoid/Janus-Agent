@@ -124,9 +124,12 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
 
     # Plan mode: static, cache-safe directive — propose a plan and wait for approval
     # before hard, state-changing work (agent/plan_mode.py; config plan_mode.enabled).
+    # Only with the tool and a user to approve: a cron job has neither, and told to
+    # wait for approval it gave up instead of doing its work.
     try:
         from agent.plan_mode import directive as _plan_directive
-        _plan_text = _plan_directive()
+        _can_plan = "propose_plan" in agent.valid_tool_names and (agent.platform or "").lower().strip() != "cron"
+        _plan_text = _plan_directive() if _can_plan else ""
         if _plan_text:
             stable_parts.append(_plan_text)
     except Exception:
