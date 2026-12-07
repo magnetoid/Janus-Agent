@@ -570,6 +570,7 @@ def run_sleep_cycle(
         "self_challenge": None, "proposed": [], "evaluated": [], "vetoed": [],
         "error": None,
     }
+    read_all = False
     drafts: Any = contextlib.nullcontext()
     undo: Any = contextlib.nullcontext()
     if not dry_run:
@@ -607,6 +608,8 @@ def run_sleep_cycle(
                             report["graduated_skills"] += len(ms.get("written", []))
                         except Exception as exc:
                             logger.debug("sleep graduate-skills failed: %s", exc)
+
+                read_all = True
 
                 # 2b. PROMOTE — graduated-trust verifiable promotion of draft skills.
                 # Opt-in (learning.governor.auto_promote) and gated by the governor's
@@ -716,7 +719,10 @@ def run_sleep_cycle(
         report["cost_usd"] = round(metered.cost_usd, 6)
 
         if not dry_run:
-            update_sleep_state(last_run=_now_iso(), last_report={
+            # Stopped while still reading sessions: the next cycle starts from the same place.
+            now = _now_iso()
+            done_until = now if read_all else _mined_until(load_sleep_state())
+            update_sleep_state(last_run=now, mined_until=done_until, last_report={
                 k: (len(v) if isinstance(v, list) else v) for k, v in report.items() if k != "error"})
             _append_sleep_log(report)
             _append_dream_digest(report)
@@ -769,6 +775,11 @@ def should_run_sleep(now_ts: float, state: Dict[str, Any], interval_hours: float
     return (now_ts - last_ts) >= interval_hours * 3600
 
 
+def _mined_until(state: Dict[str, Any]) -> str:
+    """Up to when sessions have been learned from; before this was kept, that was the last cycle."""
+    return str(state.get("mined_until", state.get("last_run")) or "")
+
+
 def _fetch_recent_sessions(
     limit: int = 10, *, since_ts: Optional[float] = None,
     sources: tuple = ("cli",),
@@ -784,7 +795,7 @@ def _fetch_recent_sessions(
       - child sessions (compression continuations, subagent scratch — rows
         with a ``parent_session_id``) are skipped: near-duplicates of their
         parents that would double aux-LLM mining spend and pollute memory.
-      - ``since_ts`` (the previous cycle's ``last_run``) is the consolidation
+      - ``since_ts`` (how far the previous cycles got) is the consolidation
         watermark: already-mined sessions are not re-fed every cycle, so a
         quiet instance costs nothing and skill drafts don't duplicate.
     Returns (transcripts, summaries, session ids). Best-effort: ``([], [], [])`` when the session DB is unavailable.
@@ -860,7 +871,7 @@ def maybe_run_sleep(
         _srcs = tuple(_srcs) if isinstance(_srcs, (list, tuple)) and _srcs else ("cli",)
         sessions, summaries, ids = _fetch_recent_sessions(
             limit=int(_config("sleep", "recent_sessions", 10)),
-            since_ts=_parse_iso(str(state.get("last_run") or "")),
+            since_ts=_parse_iso(_mined_until(state)),
             sources=_srcs,
         )
         return run_sleep_cycle(
