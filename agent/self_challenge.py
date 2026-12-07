@@ -278,7 +278,8 @@ def _default_attempt_runner(instruction: str, *, config: Optional[Dict[str, Any]
             save_trajectories=False,
         )
         out = agent.run_conversation(str(instruction))
-        return {"final_response": out.get("final_response", ""),
+        return {**{k: v for k, v in out.items() if k.endswith("_tokens") or "cost" in k},
+                "model": out.get("model"), "final_response": out.get("final_response", ""),
                 "messages": out.get("messages", [])}
     except Exception as exc:
         logger.debug("_default_attempt_runner unavailable (%s) — self-challenge no-op", exc)
@@ -332,9 +333,14 @@ def run_self_challenge(
                                            provider=provider, model=model)
             if not challenge:
                 continue
+            check, charge = getattr(llm_caller, "check", None), getattr(llm_caller, "charge", None)
+            if check:
+                check()
             report["attempted"] += 1
             result = runner(challenge["instruction"], config=config,
                             provider=provider, model=model)
+            if charge and (result or {}).get("estimated_cost_usd") is not None:
+                charge(result, in_ledger=True)
             if verify_result(result, challenge["checks"]):
                 report["passed"] += 1
                 path = _draft_skill_from_success(challenge, result)

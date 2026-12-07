@@ -109,6 +109,7 @@ def _run_isolated(live_home: Path, *, apply_variant: Optional[tuple],
                 str(content), encoding="utf-8")
         token = set_janus_home_override(str(tmp))
         scores: list = []
+        rows: list = []
         rewards: Dict[str, list] = {}
         passes: Dict[str, list] = {}
         for _ in range(max(1, int(trials))):
@@ -118,12 +119,14 @@ def _run_isolated(live_home: Path, *, apply_variant: Optional[tuple],
             if s is None:
                 return None
             scores.append(s)
+            rows += summary.get("results", [])
             for r in summary.get("results", []):
                 rname = str(r.get("name", ""))
                 rewards.setdefault(rname, []).append(
                     float(r.get("reward", 1.0 if r.get("passed") else 0.0)))
                 passes.setdefault(rname, []).append(bool(r.get("passed")))
         return {
+            "rows": rows,
             "score": round(sum(scores) / len(scores), 4),
             "per_eval_reward": {k: round(sum(v) / len(v), 4)
                                 for k, v in rewards.items()},
@@ -176,17 +179,29 @@ def _compute_gate(before: Dict[str, Any], after: Dict[str, Any],
     }
 
 
+def _charge(meter: Any, arm: Dict[str, Any], *, stop: bool = True) -> None:
+    if meter is None:
+        return
+    for row in arm.get("rows") or []:
+        meter.charge({**row, "estimated_cost_usd": row.get("cost_usd")})
+    if stop:
+        meter.check()
+
+
 def evaluate_proposal(
     proposal_id: str, *,
     agent_runner: Optional[Callable[..., Any]] = None,
     config: Optional[Dict[str, Any]] = None,
+    meter: Any = None,
 ) -> Dict[str, Any]:
     """Evaluate a skill-variant proposal against the eval suite and record the
     result. Returns a summary dict. Never raises.
 
     Gated: self_improve enabled + governor not frozen + autonomy floor clear.
     No-op (evaluated=False) when the proposal isn't an evaluable skill variant,
-    or no eval specs exist to measure against."""
+    or no eval specs exist to measure against.
+
+    ``meter``: a sleep cycle's model, whose budget the runs count against."""
     out: Dict[str, Any] = {"evaluated": False, "reason": "",
                            "score_before": None, "score_after": None}
     try:
@@ -236,11 +251,13 @@ def evaluate_proposal(
         if before is None:
             out["reason"] = "no eval specs to measure against"
             return out
+        _charge(meter, before)
         after = _run_isolated(live, apply_variant=(name, rec.get("content", "")),
                               agent_runner=agent_runner, trials=trials)
         if after is None:
             out["reason"] = "no eval specs to measure against"
             return out
+        _charge(meter, after, stop=False)  # paid for, so let it be recorded
 
         gate_ok, detail = _compute_gate(before, after, epsilon)
         detail["trials"] = trials
