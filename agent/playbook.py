@@ -57,10 +57,9 @@ def load() -> List[Dict[str, Any]]:
 
 def _save(entries: List[Dict[str, Any]]) -> None:
     from agent.sleep_undo import note_records
+    from agent.store_lock import atomic_write_text
     note_records("playbook", load, entries)
-    p = get_playbook_path()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(entries, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    atomic_write_text(get_playbook_path(), json.dumps(entries, indent=2, ensure_ascii=False) + "\n")
 
 
 def _norm(s: Any) -> str:
@@ -84,17 +83,19 @@ def add_entry(scope: str, guidance: str, *, source: str = "", score: float = 0.7
     guidance = str(guidance).strip()
     if not guidance or scope not in SCOPES:
         return None
-    entries = load()
-    norm = _norm(guidance)
-    if any(_norm(e.get("guidance", "")) == norm for e in entries):
-        return None
-    entry = {
-        "id": f"pb-{len(entries) + 1}-{abs(hash(norm)) % 100000}",
-        "scope": scope, "guidance": guidance, "source": source,
-        "score": float(score), "uses": 0, "created_at": _now_iso(),
-    }
-    entries.append(entry)
-    _save(entries)
+    from agent.store_lock import locked_store
+    with locked_store(get_playbook_path()):
+        entries = load()
+        norm = _norm(guidance)
+        if any(_norm(e.get("guidance", "")) == norm for e in entries):
+            return None
+        entry = {
+            "id": f"pb-{len(entries) + 1}-{abs(hash(norm)) % 100000}",
+            "scope": scope, "guidance": guidance, "source": source,
+            "score": float(score), "uses": 0, "created_at": _now_iso(),
+        }
+        entries.append(entry)
+        _save(entries)
     return entry
 
 
@@ -108,9 +109,11 @@ def _count_use(scope: str) -> None:
     from agent.store_lock import locked_store
     with locked_store(get_playbook_path()):
         entries = load()
-        for entry in _shown(entries, scope):
+        shown = _shown(entries, scope)
+        for entry in shown:
             entry["uses"] = int(entry.get("uses", 0) or 0) + 1
-        _save(entries)
+        if shown:  # nothing to show also means the file couldn't be read
+            _save(entries)
 
 
 def for_scope(scope: str, *, max_bullets: int = 8) -> str:
@@ -163,12 +166,14 @@ def run_curation(context_text: str, *, llm_caller: Optional[Callable[..., Any]] 
 
 def prune(max_entries: int = _DEFAULT_MAX) -> List[Dict[str, Any]]:
     """Cap the playbook: keep the highest-scored ``max_entries``, evict the rest."""
-    entries = load()
-    if len(entries) <= max_entries:
-        return []
-    entries.sort(key=lambda e: (e.get("score", 0), e.get("uses", 0)), reverse=True)
-    kept, evicted = entries[:max_entries], entries[max_entries:]
-    _save(kept)
+    from agent.store_lock import locked_store
+    with locked_store(get_playbook_path()):
+        entries = load()
+        if len(entries) <= max_entries:
+            return []
+        entries.sort(key=lambda e: (e.get("score", 0), e.get("uses", 0)), reverse=True)
+        kept, evicted = entries[:max_entries], entries[max_entries:]
+        _save(kept)
     return evicted
 
 

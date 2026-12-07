@@ -218,6 +218,13 @@ def _load_mined() -> Dict[str, int]:
         return {}
 
 
+def _mark_mined(sessions: List[Dict[str, Any]]) -> None:
+    from agent.store_lock import atomic_write_text, locked_store
+    with locked_store(_mined_path()):
+        mined = {**_load_mined(), **{s["session_id"]: len(s["messages"]) for s in sessions}}
+        atomic_write_text(_mined_path(), json.dumps(dict(list(mined.items())[-_MAX_REMEMBERED:])))
+
+
 def wants_exit_mining() -> bool:
     return _flag("learning", "at_exit") and any(
         _flag(*key) for key in (("memory", "session_mining"), ("skills", "session_mining"),
@@ -240,15 +247,12 @@ def mine_at_exit(sessions: List[Dict[str, Any]], *, seconds: float = _EXIT_SECON
                 and mined.get(s["session_id"]) != len(s["messages"])]
         if not todo:
             return
-        from agent.store_lock import atomic_write_text, locked_store
         from janus_constants import get_janus_home
         subprocess.run(
             _exit_argv(), input=json.dumps(todo, default=str).encode("utf-8"), timeout=seconds, check=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, cwd=str(Path(__file__).resolve().parents[1]),
             env={**os.environ, "JANUS_HOME": str(get_janus_home())})
-        with locked_store(_mined_path()):
-            mined = {**_load_mined(), **{s["session_id"]: len(s["messages"]) for s in todo}}
-            atomic_write_text(_mined_path(), json.dumps(dict(list(mined.items())[-_MAX_REMEMBERED:])))
+        _mark_mined(todo)
     except (Exception, KeyboardInterrupt) as exc:
         logger.debug("learning at exit ended early: %s", exc)
 
@@ -258,6 +262,7 @@ def exit_main() -> None:
     for session in json.loads(sys.stdin.buffer.read().decode("utf-8")):
         maybe_automine(session["messages"], run_in_thread=False, session_id=session["session_id"],
                        model=session.get("model"), active_persona=session.get("active_persona"))
+        _mark_mined([session])
 
 
 def exit_session(agent: Any) -> Dict[str, Any]:
