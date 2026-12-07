@@ -1308,10 +1308,15 @@ def _read_codex_access_token() -> Optional[str]:
             return token
 
     try:
-        from janus_cli.auth import _read_codex_tokens
-        data = _read_codex_tokens()
-        tokens = data.get("tokens", {})
-        access_token = tokens.get("access_token")
+        from janus_cli.auth import AuthError, _read_codex_tokens, lent_codex_token
+        try:
+            data = _read_codex_tokens()
+            tokens = data.get("tokens", {})
+            access_token = tokens.get("access_token")
+        except AuthError:
+            access_token = lent_codex_token()
+            if not access_token:
+                raise
         if not isinstance(access_token, str) or not access_token.strip():
             return None
 

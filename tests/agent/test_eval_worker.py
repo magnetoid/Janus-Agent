@@ -520,6 +520,9 @@ def test_isolated_run_evals_grades_the_workspace(tmp_path, monkeypatch):
     assert not Path(cwd_file.read_text(encoding="utf-8")).exists()
 
 
+# The worker stops first, which leaves the process it started outside this
+# test's process tree; the kill by run id may still find it there, dying.
+@pytest.mark.live_system_guard_bypass
 def test_timeout_kills_child_and_yields_error_row(tmp_path, monkeypatch):
     pid_file = tmp_path / "grandchild.pid"
     cwd_file = tmp_path / "child.cwd"
