@@ -2330,6 +2330,14 @@ DEFAULT_CONFIG = {
         # the judge is asked: failed work continues, a blocked turn pauses
         # the goal instead of counting as done.
         "verified_judge": False,
+        # Keep the goal's progress (criteria met, what the last check found)
+        # in the prompt that continues it, and pause with a question when
+        # three turns in a row did the same work with the same results.
+        "track_progress": False,
+        # Pause a goal once it has cost this much, or run this long, since it
+        # was set or resumed. 0 = no limit.
+        "max_cost_usd": 0,
+        "max_hours": 0,
     },
 
     # Skills — external skill directories for sharing skills across tools/agents.

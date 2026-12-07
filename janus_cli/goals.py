@@ -92,6 +92,16 @@ CONTINUATION_PROMPT_WITH_SUBGOALS_TEMPLATE = (
 )
 
 
+_NEXT_STEP = (
+    "Take the next concrete step. If the last approach did not work, try a different one. "
+    "If you believe the goal and all its criteria are complete, state so explicitly and stop. "
+    "If you are blocked and need input from the user, say so clearly and stop."
+)
+
+# This many turns in a row with the same work and the same results is being stuck.
+_STUCK_TURNS = 3
+
+
 JUDGE_SYSTEM_PROMPT = (
     "You are a strict judge evaluating whether an autonomous agent has "
     "achieved a user's stated goal. You receive the goal text and the "
@@ -155,6 +165,17 @@ JUDGE_USER_PROMPT_WITH_SUBGOALS_TEMPLATE = (
 # ──────────────────────────────────────────────────────────────────────
 
 
+def _strings(value: Any) -> List[str]:
+    return [item for item in value if isinstance(item, str)] if isinstance(value, list) else []
+
+
+def _number(value: Any) -> float:
+    try:
+        return float(value or 0.0)
+    except (TypeError, ValueError):
+        return 0.0
+
+
 @dataclass
 class GoalState:
     """Serializable goal state stored per session."""
@@ -175,6 +196,11 @@ class GoalState:
     # them into the verdict. Backwards-compatible: defaults to empty so
     # old state_meta rows load unchanged.
     subgoals: List[str] = field(default_factory=list)
+    criteria_met: List[str] = field(default_factory=list)  # the subgoals the judge found met
+    last_gaps: List[str] = field(default_factory=list)     # what checking the last turn's work found
+    fingerprints: List[str] = field(default_factory=list)  # of the last turns' work, newest last
+    cost_usd: float = 0.0    # spent since the goal was set or resumed
+    run_started_at: float = 0.0
 
     def to_json(self) -> str:
         return json.dumps(asdict(self), ensure_ascii=False)
@@ -198,6 +224,11 @@ class GoalState:
             paused_reason=data.get("paused_reason"),
             consecutive_parse_failures=int(data.get("consecutive_parse_failures", 0) or 0),
             subgoals=subgoals,
+            criteria_met=_strings(data.get("criteria_met")),
+            last_gaps=_strings(data.get("last_gaps")),
+            fingerprints=_strings(data.get("fingerprints")),
+            cost_usd=_number(data.get("cost_usd")),
+            run_started_at=_number(data.get("run_started_at")),
         )
 
     # --- subgoals helpers -------------------------------------------------
@@ -357,14 +388,25 @@ def _goal_judge_max_tokens() -> int:
     return DEFAULT_JUDGE_MAX_TOKENS
 
 
-def _verified_judge_enabled() -> bool:
-    """goals.verified_judge: let what checking the work showed decide before the judge does."""
+def _goals_config() -> Dict[str, Any]:
     try:
         from janus_cli.config import load_config
 
-        return (load_config().get("goals") or {}).get("verified_judge") is True
+        return load_config().get("goals") or {}
     except Exception:
-        return False
+        return {}
+
+
+def _verified_judge_enabled() -> bool:
+    """goals.verified_judge: let what checking the work showed decide before the judge does."""
+    return _goals_config().get("verified_judge") is True
+
+
+def _criteria_met(raw: str, subgoals: List[str]) -> List[str]:
+    """The subgoals a judge's reply lists (1-based) as met."""
+    match = re.search(r'"met"\s*:\s*\[([^\]]*)\]', raw or "")
+    numbers = {int(n) for n in re.findall(r"\d+", match.group(1))} if match else set()
+    return [text for i, text in enumerate(subgoals, start=1) if i in numbers]
 
 
 def _verified_verdict(verification: Any) -> Optional[Tuple[str, str]]:
@@ -440,6 +482,7 @@ def judge_goal(
     timeout: float = DEFAULT_JUDGE_TIMEOUT,
     subgoals: Optional[List[str]] = None,
     blocked_is_done: bool = True,
+    report: Optional[Dict[str, Any]] = None,
 ) -> Tuple[str, str, bool]:
     """Ask the auxiliary model whether the goal is satisfied.
 
@@ -457,6 +500,8 @@ def judge_goal(
     ``/subgoal``) that the judge must also factor into its DONE/CONTINUE
     decision. When non-empty the prompt switches to the with-subgoals
     template; otherwise behavior is identical to the original judge.
+
+    ``report`` is a dict whose ``met`` is set to the subgoals the judge finds met.
 
     This is deliberately fail-open: any error returns ``("continue", "...", False)``
     so a broken judge doesn't wedge progress — the turn budget and the
@@ -496,6 +541,8 @@ def judge_goal(
             response=_truncate(last_response, _JUDGE_RESPONSE_SNIPPET_CHARS),
             current_time=current_time,
         )
+        if report is not None:
+            prompt += '\n\nAlso include "met": [the numbers of the criteria that are satisfied] in the JSON.'
     else:
         prompt = JUDGE_USER_PROMPT_TEMPLATE.format(
             goal=_truncate(goal, 2000),
@@ -526,6 +573,8 @@ def judge_goal(
 
     done, reason, parse_failed = _parse_judge_response(raw)
     verdict = "done" if done else "continue"
+    if report is not None and not parse_failed:
+        report["met"] = _criteria_met(raw, clean_subgoals)
     if not blocked_is_done and not parse_failed and _says_blocked(raw):
         verdict = "blocked"
     logger.info("goal judge: verdict=%s reason=%s", verdict, _truncate(reason, 120))
@@ -599,6 +648,7 @@ class GoalManager:
             max_turns=int(max_turns) if max_turns else self.default_max_turns,
             created_at=time.time(),
             last_turn_at=0.0,
+            run_started_at=time.time(),
         )
         self._state = state
         save_goal(self.session_id, state)
@@ -617,8 +667,11 @@ class GoalManager:
             return None
         self._state.status = "active"
         self._state.paused_reason = None
+        self._state.fingerprints = []
         if reset_budget:
             self._state.turns_used = 0
+            self._state.cost_usd = 0.0
+            self._state.run_started_at = time.time()
         save_goal(self.session_id, self._state)
         return self._state
 
@@ -726,8 +779,13 @@ class GoalManager:
         state.turns_used += 1
         state.last_turn_at = time.time()
 
+        config = _goals_config()
+        self._note_turn(state, verification)
+
         verified = _verified_judge_enabled()
+        tracked = config.get("track_progress") is True
         settled = _verified_verdict(verification) if verified else None
+        report: Dict[str, Any] = {}
         if settled is not None:
             verdict, reason = settled
             parse_failed = False
@@ -735,7 +793,9 @@ class GoalManager:
             verdict, reason, parse_failed = judge_goal(
                 state.goal, last_response, subgoals=state.subgoals or None,
                 **({"blocked_is_done": False} if verified else {}),
+                **({"report": report} if tracked and state.subgoals else {}),
             )
+            state.criteria_met = report.get("met", state.criteria_met)
         state.last_verdict = verdict
         state.last_reason = reason
 
@@ -818,6 +878,17 @@ class GoalManager:
                 ),
             }
 
+        if stop := self._run_budget_spent(state, config):
+            return self._pause_now(state, reason, stop, f"⏸ Goal paused — {stop}. Use /goal resume to keep going.")
+
+        if tracked and _is_stuck(state.fingerprints):
+            return self._pause_now(
+                state, reason, f"no progress in {_STUCK_TURNS} turns",
+                f"⏸ Goal paused — the last {_STUCK_TURNS} turns did the same work with the same result, and this is "
+                f"still open: {'; '.join(state.last_gaps) or reason}. What should change: the approach, the access "
+                "Janus has, or the goal? Answer, then /goal resume.",
+            )
+
         save_goal(self.session_id, state)
         return {
             "status": "active",
@@ -830,9 +901,39 @@ class GoalManager:
             ),
         }
 
+    @staticmethod
+    def _note_turn(state: GoalState, verification: Optional[Dict[str, Any]]) -> None:
+        found = verification if isinstance(verification, dict) else {}
+        state.last_gaps = [str(gap) for gap in found.get("gaps") or [] if str(gap).strip()]
+        fingerprint = found.get("fingerprint")
+        state.fingerprints.append(fingerprint if isinstance(fingerprint, str) else "")
+        del state.fingerprints[:-_STUCK_TURNS]
+        state.cost_usd += max(0.0, _number(found.get("cost_usd")))
+        state.run_started_at = state.run_started_at or time.time()
+
+    @staticmethod
+    def _run_budget_spent(state: GoalState, config: Dict[str, Any]) -> str:
+        """Which of the goal's own limits is reached, in words; empty when none is."""
+        max_cost, max_hours = _number(config.get("max_cost_usd")), _number(config.get("max_hours"))
+        hours = (time.time() - state.run_started_at) / 3600
+        if 0 < max_cost <= state.cost_usd:
+            return f"it has cost ${state.cost_usd:.2f}, and the limit is ${max_cost:.2f}"
+        if 0 < max_hours <= hours:
+            return f"it has run {hours:.1f} hours, and the limit is {max_hours:g}"
+        return ""
+
+    def _pause_now(self, state: GoalState, reason: str, why: str, message: str) -> Dict[str, Any]:
+        state.status = "paused"
+        state.paused_reason = why
+        save_goal(self.session_id, state)
+        return {"status": "paused", "should_continue": False, "continuation_prompt": None,
+                "verdict": "continue", "reason": reason, "message": message}
+
     def next_continuation_prompt(self, *, gaps: str = "") -> Optional[str]:
         if not self._state or self._state.status != "active":
             return None
+        if _goals_config().get("track_progress") is True:
+            return f"[Continuing toward your standing goal]\n{render_state(self._state)}\n\n{_NEXT_STEP}"
         prompt = self._continuation_prompt()
         return f"{prompt}\n\nChecking the last turn's work found: {gaps}" if gaps else prompt
 
@@ -843,6 +944,33 @@ class GoalManager:
                 subgoals_block=self._state.render_subgoals_block(),
             )
         return CONTINUATION_PROMPT_TEMPLATE.format(goal=self._state.goal)
+
+
+def _is_stuck(fingerprints: List[str]) -> bool:
+    """The last turns did the same work with the same results. No work at all says nothing."""
+    last = fingerprints[-_STUCK_TURNS:]
+    return len(last) == _STUCK_TURNS and bool(last[0]) and len(set(last)) == 1
+
+
+def render_state(state: GoalState) -> str:
+    """Where a goal stands, for the model."""
+    config = _goals_config()
+    lines = [f"Goal: {state.goal}"]
+    if state.subgoals:
+        lines += ["Criteria, all of which must be met:"]
+        lines += [f"- [{'x' if text in state.criteria_met else ' '}] {i}. {text}"
+                  for i, text in enumerate(state.subgoals, start=1)]
+    if state.last_gaps:
+        lines += ["Checking the last turn's work found:"] + [f"- {_truncate(gap, 400)}" for gap in state.last_gaps[:5]]
+    elif state.last_verdict == "continue" and state.last_reason:
+        lines.append(f"Still open: {_truncate(state.last_reason, 600)}")
+    used = [f"turn {state.turns_used} of {state.max_turns}"]
+    if (limit := _number(config.get("max_cost_usd"))) > 0:
+        used.append(f"${state.cost_usd:.2f} of ${limit:.2f}")
+    if (limit := _number(config.get("max_hours"))) > 0:
+        used.append(f"{max(0.0, time.time() - state.run_started_at) / 3600:.1f} of {limit:g} hours")
+    lines.append(f"Used so far: {', '.join(used)}")
+    return "\n".join(lines)
 
 
 # ──────────────────────────────────────────────────────────────────────

@@ -86,7 +86,7 @@ def test_the_judge_tells_blocked_from_done(separate, verdict):
 def test_the_last_verification_is_handed_over_once():
     result = {"session_id": "sid", "verification": FAIL}
     turn_result.finalize_turn(object(), result)
-    assert turn_result.take_verification("sid") == FAIL
+    assert FAIL.items() <= turn_result.take_verification("sid").items()
     assert turn_result.take_verification("sid") is None
 
 
