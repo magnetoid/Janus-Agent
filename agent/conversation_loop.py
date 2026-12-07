@@ -412,6 +412,24 @@ def run_conversation(
     Returns:
         Dict: Complete conversation result with final response and message history
     """
+    from agent.turn_result import finalize_turn
+
+    agent._completion_gate = None
+    return finalize_turn(agent, _run_conversation_inner(
+        agent, user_message, system_message, conversation_history, task_id, stream_callback, persist_user_message,
+    ))
+
+
+def _run_conversation_inner(
+    agent,
+    user_message: str,
+    system_message: str = None,
+    conversation_history: List[Dict[str, Any]] = None,
+    task_id: str = None,
+    stream_callback: Optional[callable] = None,
+    persist_user_message: Optional[str] = None,
+) -> Dict[str, Any]:
+    """The turn itself; see ``run_conversation``."""
     # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
     # Installed once, transparent when streams are healthy, prevents crash on write.
     _install_safe_stdio()
@@ -831,7 +849,7 @@ def run_conversation(
     from agent.evidence import TurnEvidence
 
     agent._turn_evidence = TurnEvidence()
-    completion_gate = CompletionGate.from_config()
+    completion_gate = agent._completion_gate = CompletionGate.from_config()
     unsent_check = None  # the gate's message, until the model has been sent it
     
     # Record the execution thread so interrupt()/clear_interrupt() can

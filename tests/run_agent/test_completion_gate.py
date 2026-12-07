@@ -103,7 +103,7 @@ def test_off_is_identical_and_calls_no_verifier(run, monkeypatch):
     monkeypatch.setattr(verifier, "verify", MagicMock(side_effect=AssertionError))
     turn = run(EDIT(), TEST(), _say("Done."), codes=[1], mode="off")
     assert turn.result["final_response"] == "Done."
-    assert "verification" not in turn.result
+    assert turn.result["verification"]["status"] == "unverified"
     assert not turn.checks and not turn.statuses
 
 
@@ -256,7 +256,7 @@ def test_advise_leaves_messages_and_response_untouched(run):
 
 def test_read_only_turn_not_gated(run):
     turn = run(TEST(), _say("The tests fail."), codes=[1])
-    assert not turn.checks and "verification" not in turn.result
+    assert not turn.checks and turn.result["verification"]["status"] == "unverified"
 
 
 def test_a_turn_that_ends_with_a_plan_to_approve_is_not_gated(run):
