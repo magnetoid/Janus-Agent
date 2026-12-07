@@ -132,6 +132,40 @@ def test_practice_runs_in_isolated_home(gap, monkeypatch):
     assert seen["spec"].toolsets == ["terminal", "file"] and not seen["spec"].use_memory
 
 
+def _attempted(monkeypatch, config_yaml, **kw):
+    """The child's config and environment for one attempt."""
+    import yaml
+    from janus_constants import get_janus_home
+    (get_janus_home() / "config.yaml").write_text(config_yaml, encoding="utf-8")
+    seen = {}
+
+    def isolated(spec, *, home, workspace, timeout_s, env):
+        seen.update(env=env, config=yaml.safe_load((home / "config.yaml").read_text(encoding="utf-8")))
+        return _run()
+
+    monkeypatch.setattr("agent.eval_worker.run_spec_isolated", isolated)
+    practice._attempt_isolated(EvalSpec(name="x", prompt="x", checks=[]), backend="docker", **kw)
+    return seen
+
+
+def test_each_attempt_has_a_sandbox_of_its_own(monkeypatch):
+    seen = _attempted(monkeypatch, "terminal: {docker_volumes: ['/home/me:/me'], docker_forward_env: [A_TOKEN]}\n")
+    for key, value in seen["env"].items():
+        if value is not None:
+            monkeypatch.setenv(key, value)
+    from tools.terminal_tool import _get_env_config
+    used = _get_env_config()
+    for key in ("docker_persist_across_processes", "container_persistent", "docker_volumes", "docker_forward_env",
+                "docker_env", "docker_mount_cwd_to_workspace"):
+        assert not used[key] and not seen["config"]["terminal"][key], key
+
+
+@pytest.mark.parametrize("limit, left, cap", [(0.1, 5, 0.1), (5, 0.1, 0.1), (0, 5, 5), (0.1, None, 0.1)])
+def test_an_attempt_keeps_to_the_tighter_limit(monkeypatch, limit, left, cap):
+    seen = _attempted(monkeypatch, f"budget: {{session_cost_usd: {limit}}}\n", max_cost_usd=left)
+    assert seen["config"]["budget"]["session_cost_usd"] == cap
+
+
 def test_practice_respects_budget(gap, monkeypatch):
     monkeypatch.setattr(sleep, "_config", lambda s, k, d: 0.3 if k == "max_cost_usd" else d)
     for i in range(3):
