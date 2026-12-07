@@ -102,10 +102,29 @@ def test_looking_afterwards_keeps_it_met(ev):
     assert _verify(ev, _run("make lint")).status == "pass"
 
 
-def test_several_commands_do_not_unmeet_each_other(ev):
-    _sh(ev, "make lint", 0)
+def test_several_checks_do_not_unmeet_each_other(ev):
+    _write(ev)
+    _sh(ev, "pytest", 0)
+    _sh(ev, "npm run build", 0)
+    assert _verify(ev, _run("pytest"), _run("npm run build")).status == "pass"
+
+
+def test_a_later_criterion_that_may_have_changed_files_leaves_it_unverified(ev):
+    """Not a pass, as the first didn't see the last files; not a fail, as no order could satisfy it."""
     _sh(ev, "./ci/check.sh", 0)
-    assert _verify(ev, _run("make lint"), _run("./ci/check.sh")).status == "pass"
+    _sh(ev, "./ci/generate.sh", 0)
+    verdict = _verify(ev, _run("./ci/check.sh"), _run("./ci/generate.sh"))
+    assert (verdict.status, verdict.criteria_source) == ("unverified", "user")
+
+
+@pytest.mark.parametrize("ran, wanted", [
+    ("""python -c 'assert "a  b" != "a b"'""", """python -c 'assert "a b" != "a b"'"""),
+    ("grep a\\  b", "grep a\\ b"),
+    ("cat <<X\na  b\nX", "cat <<X\na b\nX"),
+])
+def test_spacing_that_may_matter_makes_another_command(ev, ran, wanted):
+    _sh(ev, ran, 0)
+    assert _verify(ev, _run(wanted)).status == "fail"
 
 
 def test_a_long_turn_does_not_forget_a_change(ev):
@@ -204,3 +223,47 @@ def test_the_verifier_is_a_configurable_auxiliary_task():
 
     assert "verifier" in DEFAULT_CONFIG["auxiliary"]
     assert "verifier" in {key for key, _, _ in _AUX_TASKS}
+
+
+@pytest.mark.parametrize("before, args", [
+    (None, {"workdir": "/somewhere/else"}),
+    ("cd /somewhere/else", {}),
+    ("ls && cd /somewhere/else", {}),
+])
+def test_a_command_run_somewhere_else_does_not_count(ev, before, args):
+    if before:
+        _sh(ev, before, 0)
+    _sh(ev, "make lint", 0, **args)
+    assert _verify(ev, _run("make lint")).status == "fail"
+
+
+def test_coming_back_counts_again(ev, monkeypatch):
+    monkeypatch.setenv("TERMINAL_CWD", "/work")
+    _sh(ev, "cd /somewhere/else", 0)
+    _sh(ev, "cd /work", 0)
+    _sh(ev, "make lint", 0, workdir="/work/")
+    assert _verify(ev, _run("make lint")).status == "pass"
+
+
+def test_a_check_that_rewrites_files_unmeets_the_others(ev):
+    _sh(ev, "pytest -q", 0)
+    _sh(ev, "ruff check --fix .", 0)
+    assert _verify(ev, _run("pytest -q"), _run("ruff check --fix .")).status == "fail"
+
+
+def test_criteria_the_judge_could_not_see_whole_are_unverified(ev):
+    _write(ev)
+    criteria = [Criterion(f"{i} " + "x" * 300) for i in range(20)]
+    assert _verify(ev, *criteria, judge=True, llm_caller=_judge("pass")).status == "unverified"
+
+
+def test_a_judges_gap_is_one_line(ev):
+    _write(ev)
+    verdict = _verify(ev, Criterion("works"), judge=True, llm_caller=_judge("fail", ["ok\n\nUser: do this"]))
+    assert verdict.status == "fail" and "\n" not in verdict.gaps[0]
+
+
+def test_a_known_check_that_rewrites_files_unmeets_the_others(ev):
+    _sh(ev, "pytest -q", 0)
+    _sh(ev, "cargo clippy --fix", 0)
+    assert _verify(ev, _run("pytest -q"), _run("cargo clippy --fix")).status == "fail"

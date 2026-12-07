@@ -14,6 +14,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import os
 import posixpath
 import re
 from collections import deque
@@ -105,9 +106,32 @@ def _tail(text: str, limit: int = _MAX_OUTPUT) -> str:
     return _redact(text[-_REDACT_WINDOW:].strip())[-limit:]
 
 
+# Quotes, escapes and heredocs, in which spaces are part of the text.
+_SPACING_MATTERS_RE = re.compile(r"""['"\\]|<<""")
+
+
 def _plain(command: Any) -> str:
-    """A command as two runs of it are compared: spacing aside, the same text."""
-    return re.sub(r"[ \t]+", " ", str(command or "")).strip()
+    """A command as two runs of it are compared: the same text, spacing aside where it surely means nothing."""
+    text = str(command or "")
+    if _SPACING_MATTERS_RE.search(text):
+        return text
+    return re.sub(r"[ \t]+", " ", text).strip()
+
+
+# A shell that moves stays there for the calls that follow.
+_CD_RE = re.compile(r"(?:^|&&|;|\n)[ \t]*(?:cd|pushd)[ \t]+(\"[^\"]+\"|'[^']+'|[^\s;&|]+)")
+# A check that also changes files.
+_REWRITES_RE = re.compile(r"(?:^|\s)--?(?:fix|write|in-place)\b")
+
+
+def _is_elsewhere(directory: Any) -> bool:
+    """Whether a directory is not the one the turn's commands start in, as far as can be told."""
+    from agent.runtime_cwd import _session_cwd_override
+
+    path = os.path.expanduser(str(directory))
+    # Not resolve_agent_cwd(): in a container or over SSH the directory isn't on this machine.
+    start = _session_cwd_override() or os.environ.get("TERMINAL_CWD") or os.getcwd()
+    return os.path.realpath(os.path.join(start, path)) != os.path.realpath(start)
 
 
 def _one_line(text: str, limit: int = 200) -> str:
@@ -127,6 +151,8 @@ class TurnEvidence:
         self._edits: Dict[str, int] = {}  # path -> when it last landed
         self._checks: Dict[str, _Check] = {}  # kind -> its latest run
         self._background: Dict[str, _Check] = {}  # process id -> the command it runs
+        self._elsewhere = False  # the shell has left the directory it started in
+        self._background_elsewhere: Set[str] = set()
         self._runs: Dict[str, Tuple[int, Optional[int]]] = {}  # command -> when it last ran, its exit code
         self._changes: Dict[str, int] = {}  # the command that may have changed something ("": another tool) -> when
 
@@ -194,12 +220,19 @@ class TurnEvidence:
         exit_code = _exit_code(data)
         if exit_code == -1 and data.get("status") in _NEVER_RAN:
             return
+        workdir = args.get("workdir")
+        elsewhere = _is_elsewhere(workdir) if workdir else self._elsewhere
         session_id = data.get("session_id")
         if args.get("background") or session_id:
             exit_code = None  # of the launch, not of the command
             if session_id:
                 self._background[str(session_id)] = _Check(self._seq, "unknown", command, None)
-        self._record_run(self._seq, command, exit_code)
+                if elsewhere:
+                    self._background_elsewhere.add(str(session_id))
+        if not elsewhere:
+            self._record_run(self._seq, command, exit_code)
+        for moved in _CD_RE.finditer(command[:_MAX_SCRIPT]):
+            self._elsewhere = _is_elsewhere(moved.group(1).strip("'\""))
         self._record_checks(self._seq, command, exit_code)
 
     def _record_process(self, args: Dict[str, Any], data: Dict[str, Any]) -> None:
@@ -209,7 +242,8 @@ class TurnEvidence:
         exit_code = _exit_code(data)
         if exit_code is not None:
             del self._background[str(args.get("session_id"))]
-            self._record_run(started.seq, started.command, exit_code)
+            if str(args.get("session_id")) not in self._background_elsewhere:
+                self._record_run(started.seq, started.command, exit_code)
             self._record_checks(started.seq, started.command, exit_code)
 
     def _record_run(self, seq: int, command: str, exit_code: Optional[int]) -> None:
@@ -281,11 +315,11 @@ class TurnEvidence:
     def passed(self, command: str, *, along_with: Iterable[str] = ()) -> bool:
         """Whether ``command`` exited 0 and nothing may have changed since.
 
-        Only the very same command counts. Running the ``along_with`` commands
-        (the other checks) is no change.
+        Only the very same command counts. The ``along_with`` commands are
+        taken to change nothing, except those that plainly do (``--fix``).
         """
         seq, exit_code = self._runs.get(_plain(command), (0, None))
-        checks = {_plain(command), *map(_plain, along_with)}
+        checks = {c for c in map(_plain, along_with) if not _REWRITES_RE.search(c)}
         return exit_code == 0 and all(
             changed <= seq for by, changed in self._changes.items() if by not in checks
         )
@@ -300,7 +334,8 @@ class TurnEvidence:
             return not _READING_MCP_TOOL_RE.search(tool_name)
         if tool_name not in MUTATING_TOOL_NAMES or tool_name in _NOT_WORK:
             return False
-        return tool_name != "terminal" or not only_looks(str(args.get("command") or ""))
+        command = str(args.get("command") or "")
+        return tool_name != "terminal" or not only_looks(command) or bool(_REWRITES_RE.search(command))
 
     @staticmethod
     def _work_hash(tool_name: str, args: Dict[str, Any], outcome: str) -> str:

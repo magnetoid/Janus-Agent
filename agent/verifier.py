@@ -19,6 +19,7 @@ PASS, FAIL, BLOCKED, UNVERIFIED = "pass", "fail", "blocked", "unverified"
 
 _MAX_TASK = 4000
 _MAX_REPLY = 6000
+_MAX_CRITERIA = 4000
 _MAX_GAPS = 10
 _MAX_GAP = 300
 _JUDGE_MAX_TOKENS = 1000
@@ -86,6 +87,10 @@ def verify(
         return Verdict(FAIL, gaps[:_MAX_GAPS], "evidence", source)
     if not criteria:
         return Verdict(UNVERIFIED)
+    if not all(evidence.passed(command) for command in commands):
+        # One of the commands may have changed what another had checked. No
+        # gap: with two such commands, no order of running them would do.
+        return Verdict(UNVERIFIED, [], "", source)
     if len(commands) == len(criteria):
         return Verdict(PASS, [], "evidence", source)
     if not judge:
@@ -101,8 +106,10 @@ def _ask_judge(
 
     listed = "\n".join(f"{i}. {c.text}" + (" (met)" if c.command else "") for i, c in enumerate(criteria, start=1))
     # The end of a long reply is where it says what was and wasn't done.
+    if len(listed) > _MAX_CRITERIA:
+        return Verdict(UNVERIFIED, [], "", source)  # the judge would only see some of them
     prompt = (
-        f"Task:\n{task[:_MAX_TASK]}\n\nCriteria:\n{listed[:_MAX_TASK]}\n\n"
+        f"Task:\n{task[:_MAX_TASK]}\n\nCriteria:\n{listed}\n\n"
         f"What the tools did:\n{evidence.digest()}\n\n"
         f"The agent's reply:\n{fence_untrusted((reply or '(empty)')[-_MAX_REPLY:], 'the reply being checked')}"
     )
@@ -133,7 +140,11 @@ def _parse(raw: str) -> tuple:
     listed = data.get("gaps") or []
     if not isinstance(listed, list):
         raise ValueError("gaps is not a list")
-    gaps = [str(gap).strip()[:_MAX_GAP] for gap in listed if str(gap).strip()][:_MAX_GAPS]
+    from agent.untrusted_content import sanitize_untrusted
+
+    # Text a tool returned may be in there, and it goes back to the model.
+    lines = [sanitize_untrusted(" ".join(str(gap).split()))[:_MAX_GAP] for gap in listed]
+    gaps = [line for line in lines if line][:_MAX_GAPS]
     if (data["status"] == PASS and gaps) or (data["status"] == FAIL and not gaps):
         raise ValueError("the status and the gaps disagree")
     return data["status"], gaps
