@@ -2217,10 +2217,11 @@ def _resolve_attempts(attempts, cfg, max_children, goal, tasks, done_when, backg
 
 
 def _chosen_attempt(results) -> Optional[Dict[str, Any]]:
-    """The first attempt whose own check passed. Never a vote: no pass, no choice."""
+    """The first attempt whose own check passed and whose work was saved. Never a vote: no pass, no choice."""
     for entry in results:
-        branch = (entry.get("worktree") or {}).get("branch")
-        if branch and (entry.get("verification") or {}).get("status") == "pass":
+        saved = entry.get("worktree") or {}
+        branch = saved.get("branch")
+        if branch and not saved.get("error") and (entry.get("verification") or {}).get("status") == "pass":
             return {"task_index": entry["task_index"], "branch": branch}
     return None
 

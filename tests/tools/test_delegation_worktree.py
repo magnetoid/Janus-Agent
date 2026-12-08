@@ -358,6 +358,19 @@ def test_no_attempt_is_chosen_when_none_passes(tried):
     assert _delegate(goal="fix it", done_when=["make test"], attempts=2)["chosen"] is None
 
 
+def test_an_attempt_whose_work_was_not_saved_is_not_chosen(repo, monkeypatch):
+    """Its branch lacks the changes that passed; they are in the checkout that was kept."""
+    lost, saved = (dw.create(repo, name) for name in ("lost", "saved"))
+    for wt in (lost, saved):
+        (wt.path / "new.txt").write_text("x", encoding="utf-8")
+    commit = dw._commit_all
+    monkeypatch.setattr(dw, "_commit_all", lambda path, message: path != lost.path and commit(path, message))
+    results = [{"task_index": i, "verification": {"status": "pass"}, "worktree": dw.finalize(wt, message="m")}
+               for i, wt in enumerate((lost, saved))]
+    assert delegate_tool._chosen_attempt(results) == {"task_index": 1, "branch": saved.branch}
+    assert delegate_tool._chosen_attempt(results[:1]) is None
+
+
 @pytest.mark.parametrize("args, needs", [
     ({"goal": "x"}, "done_when"),
     ({"tasks": [{"goal": "x"}], "done_when": ["t"]}, "goal"),
