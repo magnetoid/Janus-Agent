@@ -1,5 +1,6 @@
 """The commands that worked in a directory, shown at the next session's start."""
 import json
+import os
 from types import SimpleNamespace
 
 import pytest
@@ -100,6 +101,40 @@ def test_a_chats_commands_are_not_saved(workspace):
     assert card.render() == ""
     _turn(("./brick build", 0), platform="cli")
     assert card.render()
+
+
+def _through_the_shell(task_id, *commands):
+    """One turn in which the terminal really runs each command."""
+    from agent.tool_executor import _record_turn_evidence
+    from tools.terminal_tool import terminal_tool
+
+    agent = SimpleNamespace(_turn_evidence=TurnEvidence(), session_id="s", _current_task_id=task_id)
+    for command in commands:
+        _record_turn_evidence(agent, "terminal", {"command": command},
+                              terminal_tool(command=command, task_id=task_id), False)
+    finalize_turn(agent, {"completed": True})
+
+
+@pytest.mark.skipif(os.name == "nt", reason="runs a shell script")
+def test_a_shell_left_elsewhere_by_an_earlier_turn(workspace):
+    from tools.terminal_tool import cleanup_vm, clear_task_env_overrides, register_task_env_overrides
+
+    (workspace / "brick").chmod(0o755)
+    (workspace / "tools" / "brick").write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
+    (workspace / "tools" / "brick").chmod(0o755)
+    register_task_env_overrides("card", {"cwd": str(workspace)})
+    try:
+        _through_the_shell("card", "./brick build")
+        assert "./brick build" in card.render()
+        _through_the_shell("card", "cd tools")
+        _through_the_shell("card", "./brick build")  # fails, but it is another brick
+        assert "./brick build" in card.render()
+        (workspace / "tools" / "brick").write_text("#!/bin/sh\n", encoding="utf-8")
+        _through_the_shell("card", "./brick test")
+        assert "./brick test" not in card.render()
+    finally:
+        cleanup_vm("card")
+        clear_task_env_overrides("card")
 
 
 def test_a_broken_store_is_no_card(workspace):
