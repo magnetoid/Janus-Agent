@@ -29,6 +29,16 @@ from tools.publish_guard import publish_reason
     "git push \\\n  origin main",
     "sudo -E git push origin main",
     "timeout 60 git push origin main",
+    "env -u FOO git push origin main",
+    "sudo -u root git push origin main",
+    "sudo --user=root -g wheel git push origin main",
+    "timeout -s KILL 1.5m git push origin main",
+    "nice -n 5 git push origin main",
+    "echo main | xargs -I {} git push origin main",
+    "env -S 'git push origin main'",
+    'echo "a (b) $(echo $(git push origin main))"',
+    'echo "it\'s $(git push origin main)"',
+    "echo 'x' $(git push origin main)",
     "if true; then git push origin main; fi",
     "bash -lc 'git push origin main'",
     "eval 'git push origin main'",
@@ -63,6 +73,11 @@ def test_publishing_commands_are_found(command):
     "git commit -m 'git push origin main'",
     "git commit -m 'one\ntwo'",
     "echo git push origin main",
+    "echo '$(git push origin main)'",
+    "echo '`git push origin main`'",
+    'echo "\\$(git push origin main)"',
+    "grep -rn '$(git push origin main)' docs",
+    "time echo git push origin main",
     "grep -rn 'npm publish' docs",
     "npm run publish",
     "npm publish --dry-run",
@@ -116,6 +131,39 @@ def test_other_branches_still_go_through(config, monkeypatch, guard):
 def test_a_watched_session_is_left_alone(config, monkeypatch, var):
     monkeypatch.setenv(var, "1")
     assert A._unattended_publish_block("git push origin main") is None
+
+
+def test_a_scripted_query_is_unwatched_despite_the_interactive_flag(config, monkeypatch):
+    monkeypatch.setenv("JANUS_INTERACTIVE", "1")
+    monkeypatch.setattr(A, "_unattended_query", False)
+    assert A._unattended_publish_block("git push origin main") is None
+    A.mark_unattended_query()
+    assert A._unattended_publish_block("git push origin main")["approved"] is False
+
+
+@pytest.mark.parametrize("quiet,tty,unwatched", [
+    (True, True, True), (True, False, True), (False, False, True), (False, True, False),
+])
+def test_cli_main_marks_scripted_queries(monkeypatch, quiet, tty, unwatched):
+    from unittest.mock import MagicMock
+
+    import cli
+
+    class Reached(Exception):
+        pass
+
+    def _stop(*a):
+        raise Reached
+
+    monkeypatch.setattr(A, "_unattended_query", False)
+    monkeypatch.setenv("JANUS_INTERACTIVE", "")
+    monkeypatch.setattr(cli, "JanusCLI", MagicMock())
+    monkeypatch.setattr(cli, "_collect_query_images", _stop)
+    monkeypatch.setattr("signal.signal", lambda *a: None)
+    monkeypatch.setattr("sys.stdin", MagicMock(isatty=lambda: tty))
+    with pytest.raises(Reached):
+        cli.main(query="hi", quiet=quiet)
+    assert A._unattended_query is unwatched
 
 
 def test_allow_is_the_default(config, monkeypatch):

@@ -1062,6 +1062,17 @@ def _get_headless_approval_mode() -> str:
         return "deny"
 
 
+# A one-off CLI query nobody can answer, e.g. `janus chat -q ... -Q` in a script.
+# cli.main sets JANUS_INTERACTIVE for those too, so that flag cannot tell.
+_unattended_query: bool = False
+
+
+def mark_unattended_query() -> None:
+    """Note that this process runs one scripted query with nobody at a terminal."""
+    global _unattended_query
+    _unattended_query = True
+
+
 def _unattended_publish_block(command: str) -> Optional[dict]:
     """Refuse pushing to main or publishing when nobody is watching the run.
 
@@ -1081,6 +1092,8 @@ def _unattended_publish_block(command: str) -> Optional[dict]:
         or env_var_enabled("JANUS_EXEC_ASK")
         or _is_gateway_approval_context()
     )
+    if _unattended_query:
+        attended = False
     if attended and not _is_cron_session() and not os.getenv("JANUS_KANBAN_TASK"):
         return None
     from tools.publish_guard import publish_reason

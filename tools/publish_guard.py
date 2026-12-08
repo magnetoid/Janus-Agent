@@ -18,6 +18,19 @@ _OPERATORS = set(";&|()<>\n")
 # Words that run the command that follows them.
 _WRAPPERS = {"sudo", "env", "command", "exec", "nohup", "time", "timeout", "nice",
              "xargs", "then", "do", "else", "if", "while", "until", "!", "{"}
+# Their options that take the next word as a value.
+_WRAPPER_VALUE_OPTS = {
+    "sudo": {"-u", "-g", "-h", "-p", "-C", "-D", "-R", "-T", "-U", "-r", "-t", "--user", "--group",
+             "--host", "--prompt", "--chdir", "--close-from", "--chroot", "--command-timeout",
+             "--other-user", "--role", "--type"},
+    "env": {"-u", "-C", "-P", "--unset", "--chdir"},
+    "exec": {"-a"},
+    "time": {"-f", "-o", "--format", "--output"},
+    "timeout": {"-s", "-k", "--signal", "--kill-after"},
+    "nice": {"-n", "--adjustment"},
+    "xargs": {"-I", "-J", "-L", "-n", "-P", "-s", "-d", "-a", "-E", "-R", "-S", "--replace",
+              "--max-args", "--max-procs", "--max-lines", "--max-chars", "--delimiter", "--arg-file"},
+}
 _SHELLS = {"sh", "bash", "zsh", "ksh", "dash"}
 # git options that take a value, before the subcommand and after `push`.
 _GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--exec-path"}
@@ -54,20 +67,57 @@ def _segments(command: str) -> List[List[str]]:
     return [seg for seg in out if seg]
 
 
+def _substitutions(command: str) -> List[str]:
+    """What the shell would run inside ``$(...)`` and backticks.
+
+    Inside single quotes, or after a backslash, both are plain text.
+    """
+    out, i, double = [], 0, False
+    while i < len(command):
+        ch = command[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            double = not double
+        elif ch == "'" and not double:
+            end = command.find("'", i + 1)
+            if end != -1:  # an unclosed quote is read as text
+                i = end
+        elif ch == "`":
+            end = command.find("`", i + 1)
+            end = len(command) if end == -1 else end
+            out.append(command[i + 1:end])
+            i = end
+        elif command.startswith("$(", i):
+            depth, end = 1, i + 2
+            while end < len(command) and depth:
+                depth += {"(": 1, ")": -1}.get(command[end], 0)
+                end += 1
+            out.append(command[i + 2:end - 1] if not depth else command[i + 2:])
+            i = end - 1
+        i += 1
+    return out
+
+
 def _name(token: str) -> str:
     return token.rsplit("/", 1)[-1]
 
 
 def _drop_prefix(words: List[str]) -> List[str]:
     """Skip ``VAR=x`` and wrappers such as ``sudo -u me`` / ``timeout 60``."""
-    i, wrapped = 0, False
+    i, wrapper = 0, ""
     while i < len(words):
         word = words[i]
         if re.match(r"^[A-Za-z_]\w*=", word):
             i += 1
         elif _name(word) in _WRAPPERS:
-            wrapped, i = True, i + 1
-        elif wrapped and (word.startswith("-") or re.match(r"^\d+[smhd]?$", word)):
+            wrapper, i = _name(word), i + 1
+        elif wrapper == "env" and word in {"-S", "--split-string"} and i + 1 < len(words):
+            return _drop_prefix(words[i + 1].split() + words[i + 2:])
+        elif wrapper and word.startswith("-"):
+            i += 2 if word in _WRAPPER_VALUE_OPTS.get(wrapper, ()) else 1
+        elif wrapper and re.match(r"^[\d.]+[smhd]?$", word):
             i += 1
         else:
             break
@@ -156,11 +206,9 @@ def publish_reason(command: str, _depth: int = 0) -> Optional[str]:
                 reason = f"{prog} {' '.join(plain[:1])}"
         if reason:
             return reason
-        # "$(...)" and backticks inside quotes stay inside one token.
-        for word in segment:
-            if "$(" in word or "`" in word:
-                for inner in re.findall(r"\$\(([^()]*)\)|`([^`]*)`", word):
-                    reason = publish_reason(inner[0] or inner[1], _depth + 1)
-                    if reason:
-                        return reason
+    # Inside double quotes these stay part of one word, so look separately.
+    for inner in _substitutions(command):
+        reason = publish_reason(inner, _depth + 1)
+        if reason:
+            return reason
     return None
