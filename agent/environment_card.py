@@ -109,7 +109,7 @@ def note_turn(agent: Any) -> None:
     here = _here()
     if here is None:
         return
-    ran = {c: code for c, code in evidence.exit_codes().items() if _is_plain(c) and _runs_the_project(c, here)}
+    ran = {c: code for c, code in evidence.exit_codes(str(here)).items() if _is_plain(c) and _runs_the_project(c, here)}
     if not ran:
         return
     from agent.store_lock import atomic_write_text, locked_store
