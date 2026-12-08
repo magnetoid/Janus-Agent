@@ -58,3 +58,50 @@ def test_wait_is_read_from_config(monkeypatch, raw, expected):
         gateway_cli, "read_raw_config", lambda: {"agent": {"restart_wait_for_work": raw}}
     )
     assert gateway_cli._get_restart_wait_for_work() == expected
+
+
+# -- janus update restarts every profile's gateway ----------------------
+
+
+def _profile(tmp_path, name, pid, wait):
+    home = tmp_path / name
+    home.mkdir()
+    (home / "config.yaml").write_text(
+        f"agent:\n  restart_wait_for_work: {wait}\n", encoding="utf-8"
+    )
+    return gateway_cli.ProfileGatewayProcess(profile=name, path=home, pid=pid)
+
+
+def test_wait_comes_from_the_profile_that_runs_the_gateway(monkeypatch, tmp_path):
+    """Not from the profile janus update happens to run in."""
+    procs = [_profile(tmp_path, "coder", 11, 900), _profile(tmp_path, "writer", 12, 0)]
+    monkeypatch.setattr(gateway_cli, "find_profile_gateway_processes", lambda: procs)
+    monkeypatch.setattr(gateway_cli, "_get_restart_wait_for_work", lambda: 60.0)
+    assert gateway_cli._restart_wait_for_pid(11) == 900.0
+    assert gateway_cli._restart_wait_for_pid(12) == 0.0
+    # A gateway no profile claims: the current profile's setting.
+    assert gateway_cli._restart_wait_for_pid(99) == 60.0
+
+
+def test_unreadable_profile_config_means_no_wait(monkeypatch, tmp_path):
+    proc = _profile(tmp_path, "coder", 11, 900)
+    (proc.path / "config.yaml").write_text("agent: [", encoding="utf-8")
+    monkeypatch.setattr(gateway_cli, "find_profile_gateway_processes", lambda: [proc])
+    assert gateway_cli._restart_wait_for_pid(11) == 0.0
+
+
+@pytest.mark.parametrize("exit_timeout,expected", [(1000.0, 1000.0), (45.0, 120.0)])
+def test_relauncher_kills_the_old_gateway_only_after_its_time(
+    monkeypatch, exit_timeout, expected
+):
+    spawned = []
+    monkeypatch.setattr(
+        gateway_cli.subprocess, "Popen", lambda cmd, **kw: spawned.append(cmd)
+    )
+    assert gateway_cli.launch_detached_profile_gateway_restart(
+        "coder", 4321, exit_timeout=exit_timeout
+    )
+    [cmd] = spawned
+    i = cmd.index("4321")
+    assert float(cmd[i + 1]) == expected
+    assert cmd[i + 2 :] == gateway_cli._gateway_run_args_for_profile("coder")

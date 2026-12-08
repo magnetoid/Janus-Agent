@@ -620,8 +620,14 @@ def _gateway_run_args_for_profile(profile: str) -> list[str]:
     return args
 
 
-def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
-    """Relaunch a manually-run profile gateway after its current PID exits."""
+def launch_detached_profile_gateway_restart(
+    profile: str, old_pid: int, *, exit_timeout: float = 120.0
+) -> bool:
+    """Relaunch a manually-run profile gateway after its current PID exits.
+
+    A gateway still there after ``exit_timeout`` seconds (at least 120) is
+    killed, so pass the time it may take to finish its work.
+    """
     if old_pid <= 0:
         return False
 
@@ -655,8 +661,8 @@ def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
         import time
 
         pid = int(sys.argv[1])
-        cmd = sys.argv[2:]
-        deadline = time.monotonic() + 120
+        cmd = sys.argv[3:]
+        deadline = time.monotonic() + float(sys.argv[2])
         while time.monotonic() < deadline:
             # ``os.kill(pid, 0)`` is not a no-op on Windows — use the
             # cross-platform existence check.
@@ -729,6 +735,7 @@ def launch_detached_profile_gateway_restart(profile: str, old_pid: int) -> bool:
         "-c",
         watcher,
         str(old_pid),
+        str(max(120.0, exit_timeout)),
         *_gateway_run_args_for_profile(profile),
     ]
 
@@ -2803,10 +2810,31 @@ def _get_restart_drain_timeout() -> float:
 
 def _get_restart_wait_for_work() -> float:
     """Seconds a requested restart may wait for running work (0 = off)."""
-    cfg = read_raw_config()
+    return _restart_wait_in(read_raw_config())
+
+
+def _restart_wait_in(cfg: object) -> float:
     agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
     raw = agent_cfg.get("restart_wait_for_work") if isinstance(agent_cfg, dict) else None
     return parse_restart_wait_for_work(raw)
+
+
+def _restart_wait_for_pid(pid: int) -> float:
+    """The wait set in the profile that runs gateway ``pid``.
+
+    ``janus update`` restarts every profile's gateway from one of them.
+    """
+    for proc in find_profile_gateway_processes():
+        if proc.pid != pid:
+            continue
+        import yaml
+
+        try:
+            text = (proc.path / "config.yaml").read_text(encoding="utf-8")
+            return _restart_wait_in(yaml.safe_load(text))
+        except (OSError, UnicodeDecodeError, yaml.YAMLError):
+            return 0.0
+    return _get_restart_wait_for_work()
 
 
 def _print_restart_wait(seconds: float) -> None:
