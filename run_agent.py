@@ -620,7 +620,6 @@ class AIAgent:
         instead of a bare reset. Default callers pass nothing and keep the
         existing reset-only behavior.
         """
-        self._session_messages = []  # the old session's
         # Token usage counters
         self.session_total_tokens = 0
         self.session_input_tokens = 0
