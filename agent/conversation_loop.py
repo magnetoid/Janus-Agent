@@ -872,9 +872,10 @@ def _run_conversation_inner(
 
     agent._turn_evidence = TurnEvidence()
     if not getattr(agent, "_delegate_depth", 0):
+        from agent.completion_gate import user_criteria
         from agent.plan_mode import take_criteria
 
-        agent._completion_criteria = take_criteria(
+        agent._completion_criteria = user_criteria() + take_criteria(
             agent.session_id or effective_task_id, original_user_message)
     completion_gate = agent._completion_gate = CompletionGate.from_config()
     unsent_check = None  # the gate's message, until the model has been sent it

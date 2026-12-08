@@ -96,6 +96,10 @@ def expire(*, now: Optional[datetime] = None) -> int:
             if stale:
                 lessons._save(records)
             count += len(stale)
+        from agent import outcome_tracker
+        helped = {s.removeprefix("draft:") for r in outcome_tracker.load()
+                  if r.get("success") and r.get("source") == "verified"
+                  for s in r.get("skills") or [] if s.startswith("draft:")}
         from janus_constants import get_janus_home
         skills = get_janus_home() / "skills"
         for marker in sorted((skills / ".drafts").glob(f"*/{PROVENANCE_FILE}")):
@@ -103,7 +107,7 @@ def expire(*, now: Optional[datetime] = None) -> int:
                 made = json.loads(marker.read_text(encoding="utf-8")).get("ts")
             except (OSError, ValueError, AttributeError):
                 continue
-            if not _is_stale(made, now):
+            if not _is_stale(made, now) or marker.parent.name in helped:
                 continue
             archive = skills / ".archive"
             archive.mkdir(parents=True, exist_ok=True)

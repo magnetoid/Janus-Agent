@@ -212,9 +212,14 @@ def load_sleep_state() -> Dict[str, Any]:
 
 
 def save_sleep_state(data: Dict[str, Any]) -> None:
-    path = get_sleep_state_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    from agent.store_lock import atomic_write_text
+    atomic_write_text(get_sleep_state_path(), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
+
+
+def update_sleep_state(**changes: Any) -> None:
+    from agent.store_lock import locked_store
+    with locked_store(get_sleep_state_path()):
+        save_sleep_state({**load_sleep_state(), **changes})
 
 
 # --- importance scoring -----------------------------------------------------
@@ -576,6 +581,8 @@ def run_sleep_cycle(
         learning_drafts.expire()
         drafts = learning_drafts.cycle(cycle, list(session_ids or []))
     try:
+        if not dry_run:
+            update_sleep_state(started=_now_iso())
         try:
             with undo, drafts:
                 # 2. GRADUATE — distill recent sessions into facts + skill drafts.
@@ -663,7 +670,8 @@ def run_sleep_cycle(
                         from agent.self_challenge import enabled as _sc_enabled, run_self_challenge
                         if _sc_enabled() and _learn_from_results():
                             from agent.practice import run_practice
-                            report["self_challenge"] = run_practice(llm_caller=llm_caller)
+                            report["self_challenge"] = {}
+                            run_practice(llm_caller=llm_caller, report=report["self_challenge"])
                         elif _sc_enabled():
                             report["self_challenge"] = run_self_challenge(
                                 llm_caller=llm_caller, provider=provider, model=model)
@@ -712,14 +720,11 @@ def run_sleep_cycle(
         report["cost_usd"] = round(metered.cost_usd, 6)
 
         if not dry_run:
-            state = load_sleep_state()
             # Stopped while still reading sessions: the next cycle starts from the same place.
             now = _now_iso()
-            state["mined_until"] = now if read_all else _mined_until(state)
-            state["last_run"] = now
-            state["last_report"] = {k: (len(v) if isinstance(v, list) else v)
-                                    for k, v in report.items() if k != "error"}
-            save_sleep_state(state)
+            done_until = now if read_all else _mined_until(load_sleep_state())
+            update_sleep_state(last_run=now, mined_until=done_until, last_report={
+                k: (len(v) if isinstance(v, list) else v) for k, v in report.items() if k != "error"})
             _append_sleep_log(report)
             _append_dream_digest(report)
     except Exception as exc:  # a consolidation failure must never break anything
@@ -751,6 +756,9 @@ def _parse_iso(s: str) -> Optional[float]:
         return datetime.fromisoformat(s).timestamp()
     except Exception:
         return None
+
+
+_RETRY_HOURS = 12.0
 
 
 def _timestamp(value: Any) -> Optional[float]:
@@ -843,6 +851,9 @@ def maybe_run_sleep(
             now_ts = time.time()
         interval_hours = float(_config("sleep", "interval_hours", 168))
         if not should_run_sleep(now_ts, state, interval_hours):
+            return None
+        # One is running, or was cut short: not again, at full price, at every start.
+        if not should_run_sleep(now_ts, {"last_run": state.get("started")}, min(_RETRY_HOURS, interval_hours)):
             return None
         from agent.autonomy_guard import blocked_reason
         reason = blocked_reason()

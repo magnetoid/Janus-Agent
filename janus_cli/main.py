@@ -16251,11 +16251,11 @@ Examples:
 
         sub = getattr(args, "sleep_command", None)
         if sub == "pause":
-            st = sl.load_sleep_state(); st["paused"] = True; sl.save_sleep_state(st)
+            sl.update_sleep_state(paused=True)
             print("\n  ✓ Automatic sleep paused.\n")
             return
         if sub == "unpause":
-            st = sl.load_sleep_state(); st["paused"] = False; sl.save_sleep_state(st)
+            sl.update_sleep_state(paused=False)
             print("\n  ✓ Automatic sleep resumed.\n")
             return
         if sub == "undo":

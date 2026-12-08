@@ -19,8 +19,6 @@ async def get_sleep_status():
 @router.put("/api/sleep/paused")
 async def set_sleep_paused(body: web_server_mod.SleepPause):
     from agent import sleep as sl
-    state = sl.load_sleep_state()
-    state["paused"] = bool(body.paused)
-    sl.save_sleep_state(state)
+    sl.update_sleep_state(paused=bool(body.paused))
     return {"ok": True, "paused": bool(body.paused)}
 

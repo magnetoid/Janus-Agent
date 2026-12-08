@@ -235,7 +235,7 @@ def take_notice() -> str:
     For the screen only: it must not reach the model, whose prompt stays as it is.
     """
     try:
-        from agent.sleep import _config, load_sleep_state, save_sleep_state
+        from agent.sleep import _config, load_sleep_state, update_sleep_state
         if _config("sleep", "notice", False) is not True:
             return ""
         state = load_sleep_state()
@@ -243,8 +243,7 @@ def take_notice() -> str:
         cycle = report.get("cycle") or ""
         if not cycle or state.get("noticed") == cycle or cycle not in undoable():
             return ""
-        state["noticed"] = cycle
-        save_sleep_state(state)
+        update_sleep_state(noticed=cycle)
         lessons = int(report.get("lessons") or 0) + int(report.get("contrast_lessons") or 0)
         counts = [(int(report.get("graduated_facts") or 0), "fact"), (lessons, "lesson"),
                   (int(report.get("graduated_skills") or 0), "skill draft")]
