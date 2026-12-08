@@ -49,6 +49,12 @@ def _tier_model(cfg: Dict[str, Any], tier_name: str,
     return {"tier": tier_name, "provider": provider, "model": model}
 
 
+def strongest(config: Optional[Dict[str, Any]] = None) -> Dict[str, str]:
+    """The model ``consensus.model_tiers.smart`` names, ``{provider, model}``; empty when it names none."""
+    tier = _tier_model(_consensus_config(config), "smart", "", "")
+    return {"provider": tier["provider"], "model": tier["model"]}
+
+
 def consensus_members(task: Optional[str] = None, n: int = 3,
                       available: Optional[List[str]] = None) -> List[str]:
     """Strong models to ensemble for a hard task, from the model-strengths KB.

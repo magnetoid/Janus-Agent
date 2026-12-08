@@ -313,9 +313,87 @@ def test_the_agent_passes_every_schema_field_on(monkeypatch):
     """The agent dispatches delegate_task itself, past the registry's handler."""
     from run_agent import AIAgent
 
-    fields = {*delegate_tool.DELEGATE_TASK_SCHEMA["parameters"]["properties"], "isolation"}
+    fields = {*delegate_tool.DELEGATE_TASK_SCHEMA["parameters"]["properties"], "isolation", "attempts"}
     seen = {}
     monkeypatch.setattr(delegate_tool, "delegate_task", lambda **kw: seen.update(kw) or "{}")
     AIAgent.__new__(AIAgent)._dispatch_delegate_task({name: name for name in fields})
 
     assert {name: seen.get(name) for name in fields - {"background"}} == {name: name for name in fields - {"background"}}
+
+
+# ---------------------------------------------------------------------------
+# Parallel attempts
+# ---------------------------------------------------------------------------
+
+@pytest.fixture()
+def tried(monkeypatch, wired):
+    """Attempts whose checks come out as listed; the prompts they were given."""
+    real, given, statuses = delegate_tool._run_child, [], []
+
+    def run(task_index, goal, *args):
+        given.append(goal)
+        out = real(task_index, goal, *args)
+        status = statuses[task_index]
+        return {**out, "status": "completed" if status == "pass" else "failed", "verification": {"status": status}}
+
+    monkeypatch.setattr(delegate_tool, "_run_child", run)
+    monkeypatch.setattr(delegate_tool, "_get_max_concurrent_children", lambda: 3)
+    monkeypatch.setattr(delegate_tool, "_load_config", lambda: {
+        "worktree": {"enabled": True, "max_checkouts": 8, "max_attempts": 3}})
+    return given, statuses
+
+
+def test_the_attempt_that_passes_its_check_is_chosen(tried, repo):
+    given, statuses = tried
+    statuses += ["fail", "pass", "pass"]
+    out = _delegate(goal="fix it", done_when=["make test"], attempts=3)
+    assert given == ["fix it"] * 3, out
+    assert out["chosen"]["task_index"] == 1
+    assert out["chosen"]["branch"] == out["results"][1]["worktree"]["branch"]
+    assert out["chosen"]["branch"] in _branches(repo)
+
+
+def test_no_attempt_is_chosen_when_none_passes(tried):
+    tried[1].extend(["fail", "unverified"])
+    assert _delegate(goal="fix it", done_when=["make test"], attempts=2)["chosen"] is None
+
+
+def test_an_attempt_whose_work_was_not_saved_is_not_chosen(repo, monkeypatch):
+    """Its branch lacks the changes that passed; they are in the checkout that was kept."""
+    lost, saved = (dw.create(repo, name) for name in ("lost", "saved"))
+    for wt in (lost, saved):
+        (wt.path / "new.txt").write_text("x", encoding="utf-8")
+    commit = dw._commit_all
+    monkeypatch.setattr(dw, "_commit_all", lambda path, message: path != lost.path and commit(path, message))
+    results = [{"task_index": i, "verification": {"status": "pass"}, "worktree": dw.finalize(wt, message="m")}
+               for i, wt in enumerate((lost, saved))]
+    assert delegate_tool._chosen_attempt(results) == {"task_index": 1, "branch": saved.branch}
+    assert delegate_tool._chosen_attempt(results[:1]) is None
+
+
+@pytest.mark.parametrize("args, needs", [
+    ({"goal": "x"}, "done_when"),
+    ({"tasks": [{"goal": "x"}], "done_when": ["t"]}, "goal"),
+    ({"goal": "x", "done_when": ["t"], "background": True}, "background"),
+    ({"goal": "x", "done_when": ["t"], "attempts": 9}, "3"),
+    ({"goal": "x", "done_when": ["t"], "attempts": "lots"}, "number"),
+])
+def test_attempts_need_one_checkable_task(tried, args, needs):
+    out = _delegate(**{"attempts": 2, **args})
+    assert needs in out["error"] and tried[0] == []
+
+
+def test_attempts_are_off_by_default(monkeypatch, wired):
+    _config(monkeypatch)
+    assert "max_attempts" in _delegate(goal="x", done_when=["t"], attempts=2)["error"]
+    assert "attempts" not in delegate_tool._build_dynamic_schema_overrides()["parameters"]["properties"]
+
+
+def test_the_limit_is_never_above_three(monkeypatch, tried):
+    monkeypatch.setattr(delegate_tool, "_load_config", lambda: {"worktree": {"enabled": True, "max_attempts": 50}})
+    assert delegate_tool._build_dynamic_schema_overrides()["parameters"]["properties"]["attempts"]["maximum"] == 3
+
+
+def test_one_attempt_is_an_ordinary_call(monkeypatch, wired):
+    _config(monkeypatch)
+    assert "chosen" not in _delegate(goal="x", isolation="worktree", attempts=1)

@@ -2265,6 +2265,10 @@ DEFAULT_CONFIG = {
         "worktree": {
             "enabled": False,
             "max_checkouts": 8,
+            # Let delegate_task(attempts=N) try one task N times at once (at
+            # most 3), each in its own worktree; the first whose done_when
+            # commands pass is chosen. Costs N times as much. 1 = off.
+            "max_attempts": 1,
         },
         # Named subagent profiles, selected with delegate_task(profile="<name>").
         # Each may set provider/model/base_url/api_key/api_mode, toolsets,
@@ -2341,6 +2345,12 @@ DEFAULT_CONFIG = {
         # Between two turns of a goal, compress a long context before it is
         # full, with the goal's state as what to keep.
         "handoff": False,
+        # When two turns in a row fail their check the same way: ask the
+        # auxiliary model once what is wrong and what to try instead (replan);
+        # from the next compression on, work with consensus.model_tiers.smart
+        # until the goal is over (escalate). Both need completion.mode.
+        "replan": False,
+        "escalate": False,
         # Pause a goal once it has cost this much, or run this long, since it
         # was set or resumed. 0 = no limit.
         "max_cost_usd": 0,

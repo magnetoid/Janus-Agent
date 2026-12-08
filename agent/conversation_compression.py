@@ -312,6 +312,50 @@ def _carry_goal_to_new_session(session_db: Any, old_session_id: str, new_session
         logger.warning("Could not carry the session goal across compression: %s", exc)
 
 
+def _goal_model(agent: Any) -> None:
+    """Give a goal that keeps failing the same way a stronger model (``goals.escalate``), and take it back after.
+
+    Only at a compression: the prompt is rebuilt there anyway, so no prompt cache is lost.
+    """
+    if not getattr(agent, "_session_db", None):
+        return
+    try:
+        from janus_cli import goals
+
+        before = getattr(agent, "_goal_model_before", None)
+        if not isinstance(before, dict) and goals._goals_config().get("escalate") is not True:
+            return
+        state = goals.load_goal(agent.session_id or "")
+        active = state is not None and state.status == "active"
+        if isinstance(before, dict):
+            if agent.model != before["escalated_to"]:
+                agent._goal_model_before = None  # the user has picked another since
+            elif not active:
+                agent.switch_model(before["model"], before["provider"], api_key=before["api_key"],
+                                   base_url=before["base_url"], api_mode=before["api_mode"])
+                agent._goal_model_before = None
+            return
+        if not active or state.gap_repeats < goals._SAME_GAPS:
+            return
+        from agent.model_routing import strongest
+        from janus_cli.runtime_provider import resolve_runtime_provider
+
+        wanted = strongest()
+        provider = wanted["provider"] or agent.provider
+        if not wanted["model"] or (wanted["model"], provider) == (agent.model, agent.provider):
+            return
+        runtime = resolve_runtime_provider(requested=provider, target_model=wanted["model"])
+        if not runtime.get("api_key"):
+            return
+        before = {key: getattr(agent, key) for key in ("model", "provider", "api_key", "base_url", "api_mode")}
+        agent.switch_model(wanted["model"], runtime.get("provider") or provider, api_key=runtime["api_key"],
+                           base_url=runtime.get("base_url") or "", api_mode=runtime.get("api_mode") or "")
+        agent._goal_model_before = {**before, "escalated_to": agent.model}
+        agent._emit_status(f"⬆️ The goal keeps failing the same way; going on with {wanted['model']}")
+    except Exception as exc:
+        logger.warning("the goal's model was not changed: %s", exc)
+
+
 def _goal_state_block(agent: Any) -> str:
     """The standing goal's state, for an agent that owns its session."""
     if not getattr(agent, "_session_db", None):
@@ -582,6 +626,7 @@ def compress_context(
     if todo_snapshot:
         compressed.append({"role": "user", "content": todo_snapshot})
 
+    _goal_model(agent)
     agent._invalidate_system_prompt()
     new_system_prompt = agent._build_system_prompt(system_message)
     agent._cached_system_prompt = new_system_prompt
