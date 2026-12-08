@@ -40,9 +40,9 @@ from __future__ import annotations
 import argparse
 import json
 import os
-import re
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, Future
@@ -253,6 +253,34 @@ def _run_one_file(
     repo_root: Path,
     file_timeout: float,
 ) -> Tuple[Path, int, str, dict[str, int], float]:
+    """Run one test file; see ``_run_pytest``. A run that ended early is a failure.
+
+    A test that reaches ``os._exit(0)`` ends pytest as a "success", and the rest
+    of the file never runs. pytest writes its junit report when it is done, so
+    without one it wasn't. (Its output doesn't tell: ``-qq`` leaves out the totals.)
+    """
+    if any(arg.startswith("--junit") for arg in pytest_args):
+        return _run_pytest(file, pytest_args, repo_root, file_timeout)
+    with tempfile.TemporaryDirectory(prefix="janus-tests-", ignore_cleanup_errors=True) as where:
+        report = Path(where) / "report.xml"
+        fpath, rc, output, summary, wall = _run_pytest(
+            file, [*pytest_args, f"--junitxml={report}"], repo_root, file_timeout
+        )
+        if rc == 0 and not report.exists():
+            rc = 1
+            output += (
+                "\n(the process ended before pytest was done, with exit code 0: "
+                "does a test reach os._exit?)\n"
+            )
+    return fpath, rc, output, summary, wall
+
+
+def _run_pytest(
+    file: Path,
+    pytest_args: List[str],
+    repo_root: Path,
+    file_timeout: float,
+) -> Tuple[Path, int, str, dict[str, int], float]:
     """Run ``python -m pytest <file> <pytest_args>`` in a fresh subprocess.
 
     Returns (file, returncode, captured_combined_output, summary_counts, subprocess_wall_seconds).
@@ -341,26 +369,9 @@ def _run_one_file(
         # Treat as a pass; surface info in a slightly distinct status
         # so the operator can spot it.
         rc = 0
-    elif rc == 0 and "-qq" not in pytest_args and not _ran_to_its_end(output):
-        # A test that reaches os._exit(0) ends pytest as a "success", and the
-        # rest of the file never runs.
-        rc = 1
-        output += (
-            "\n(the process ended before pytest reported its results, with exit "
-            "code 0: does a test reach os._exit?)\n"
-        )
     summary = _parse_pytest_summary(output)
     subproc_wall = time.monotonic() - subproc_start
     return file, rc, output, summary, subproc_wall
-
-
-def _ran_to_its_end(output: str) -> bool:
-    """Whether pytest got to print its closing ``12 passed, 3 skipped in 2.1s``."""
-    plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
-    return bool(re.search(
-        r"^(=+ )?(no tests |\d+(/\d+)? (tests? )?(passed|skipped|deselected|xfailed|xpassed|warnings?|collected)\b).* in \d",
-        plain, re.M,
-    ))
 
 
 def _parse_pytest_summary(output: str) -> dict[str, int]:
@@ -374,6 +385,8 @@ def _parse_pytest_summary(output: str) -> dict[str, int]:
     Returns a dict with keys ``passed``, ``failed``, ``skipped``, ``errors``,
     ``xfailed``, ``xpassed`` (only keys found in the output are present).
     """
+    import re
+
     result: dict[str, int] = {}
     # Walk backwards from the end — the summary line is always near the tail.
     for line in reversed(output.splitlines()):

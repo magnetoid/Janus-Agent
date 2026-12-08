@@ -201,7 +201,8 @@ def _run_file(tmp_path: Path, source: str, *args: str) -> tuple[int, str]:
 
 
 @pytest.mark.live_system_guard_bypass
-def test_a_file_whose_tests_end_the_process_fails(tmp_path: Path) -> None:
+@pytest.mark.parametrize("args", [[], ["-qq"]])
+def test_a_file_whose_tests_end_the_process_fails(tmp_path: Path, args: list) -> None:
     """os._exit(0) in a test looks like success, with the rest of the file never run."""
     rc, output = _run_file(tmp_path, """
         import os
@@ -214,9 +215,9 @@ def test_a_file_whose_tests_end_the_process_fails(tmp_path: Path) -> None:
 
         def test_never_runs():
             assert False
-    """)
+    """, *args)
     assert rc == 1
-    assert "ended before pytest" in output
+    assert "ended before pytest was done" in output
 
 
 @pytest.mark.live_system_guard_bypass
@@ -224,6 +225,10 @@ def test_a_file_whose_tests_end_the_process_fails(tmp_path: Path) -> None:
     ("def test_x(): pass", []),
     ("def test_x(): pass", ["-q"]),
     ("def test_x(): pass", ["-qq"]),
+    ("def test_x(): pass", ["-q", "-q"]),
+    ("def test_x(): pass", ["--quiet", "--quiet"]),
+    ("def test_x(): pass", ["--verbosity=-2"]),
+    ("def test_x(): pass", ["--junitxml=mine.xml"]),
     ("def test_x(): pass", ["-v", "--color=yes"]),
     ("def test_x(): pass", ["--collect-only", "-q"]),
     ("def test_x(): pass", ["-k", "nothing_like_it"]),
