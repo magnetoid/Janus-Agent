@@ -250,7 +250,10 @@ def _record_turn_evidence(agent, function_name: str, function_args: dict, result
     if ledger is None:
         return
     try:
-        ledger.record(function_name, function_args, result, is_error=is_error)
+        env = get_active_env(getattr(agent, "_current_task_id", None) or "") if function_name == "terminal" else None
+        shell_cwd = getattr(env, "cwd", None)
+        ledger.record(function_name, function_args, result, is_error=is_error,
+                      shell_cwd=shell_cwd if isinstance(shell_cwd, str) else "")
     except Exception as exc:
         logger.debug("evidence ledger: could not record %s: %s", function_name, exc)
 
