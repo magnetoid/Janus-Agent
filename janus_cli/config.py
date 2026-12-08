@@ -978,6 +978,10 @@ DEFAULT_CONFIG = {
         # identity slot (SOUL.md). Empty by default. The JANUS_ENVIRONMENT_HINT
         # env var overrides this (build-time/container mechanism).
         "environment_hint": "",
+        # Remember, per working directory, the test, build and project
+        # commands that exited 0, and list them in the system prompt of the
+        # next session there. Local terminal backend only.
+        "environment_card": False,
         # Staged inactivity warning: send a warning to the user at this
         # threshold before escalating to a full timeout.  The warning fires
         # once per run and does not interrupt the agent.  0 = disable warning.

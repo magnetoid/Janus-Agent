@@ -169,21 +169,25 @@ class TurnEvidence:
         self._elsewhere = False  # the shell has left the directory it started in
         self._background_elsewhere: Set[str] = set()
         self._runs: Dict[str, Tuple[int, Optional[int]]] = {}  # command -> when it last ran, its exit code
+        self._ran_in: Dict[str, str] = {}  # command -> the directory the shell was in, when known
         self._changes: Dict[str, int] = {}  # the command that may have changed something ("": another tool) -> when
 
     @property
     def entries(self) -> List[Entry]:
         return list(self._entries)
 
-    def record(self, tool_name: str, args: Any, raw_result: Any, *, is_error: bool) -> None:
-        """Record a call that ran, with the tool's own unmodified result."""
+    def record(self, tool_name: str, args: Any, raw_result: Any, *, is_error: bool, shell_cwd: str = "") -> None:
+        """Record a call that ran, with the tool's own unmodified result.
+
+        ``shell_cwd`` is where the call left the terminal's shell, when known.
+        """
         args = args if isinstance(args, dict) else {}
         data = _as_dict(raw_result)
         self._seq += 1
         if tool_name in FILE_MUTATING_TOOL_NAMES:
             self._record_edit(tool_name, args, data)
         elif tool_name == "terminal":
-            self._record_terminal(args, data)
+            self._record_terminal(args, data, shell_cwd)
         elif tool_name == "process":
             self._record_process(args, data)
         elif tool_name == "delegate_task" or (
@@ -228,7 +232,7 @@ class TurnEvidence:
         if self._failed_edits and _SHELL_WRITE_RE.search(script):
             self._failed_edits = {p for p in self._failed_edits if posixpath.basename(p) not in script}
 
-    def _record_terminal(self, args: Dict[str, Any], data: Dict[str, Any]) -> None:
+    def _record_terminal(self, args: Dict[str, Any], data: Dict[str, Any], shell_cwd: str = "") -> None:
         command = args.get("command")
         if not isinstance(command, str):
             return
@@ -246,6 +250,7 @@ class TurnEvidence:
                     self._background_elsewhere.add(str(session_id))
         if not elsewhere:
             self._record_run(self._seq, command, exit_code)
+            self._ran_in[_plain(command)] = "" if workdir else shell_cwd
         for moved in _CD_RE.finditer(command[:_MAX_SCRIPT]):
             self._elsewhere = _is_elsewhere(moved.group(1).strip("'\""))
         self._record_checks(self._seq, command, exit_code)
@@ -268,7 +273,9 @@ class TurnEvidence:
         self._runs.pop(command, None)
         self._runs[command] = (seq, exit_code)
         if len(self._runs) > MAX_ENTRIES:
-            del self._runs[next(iter(self._runs))]
+            oldest = next(iter(self._runs))
+            del self._runs[oldest]
+            self._ran_in.pop(oldest, None)
 
     def _record_change(self, command: str) -> None:
         self._changes.pop(command, None)
@@ -338,6 +345,17 @@ class TurnEvidence:
         return exit_code == 0 and all(
             changed <= seq for by, changed in self._changes.items() if by not in checks
         )
+
+    def exit_codes(self, directory: str) -> Dict[str, int]:
+        """The commands run in the session's ``directory``, with how each last ended.
+
+        Not those of a shell that an earlier turn left somewhere else.
+        """
+        return {
+            command: code for command, (_, code) in self._runs.items()
+            if code is not None
+            and os.path.realpath(self._ran_in.get(command) or directory) == os.path.realpath(directory)
+        }
 
     def did_work(self) -> bool:
         """Whether any call may have changed something, or tried to."""
