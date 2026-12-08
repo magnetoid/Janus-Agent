@@ -3178,12 +3178,67 @@ def get_launchd_label() -> str:
     return f"ai.janus.gateway-{suffix}" if suffix else "ai.janus.gateway"
 
 
+def _launchd_domains() -> list[str]:
+    # The `user/<uid>` domain is reachable from non-Aqua/background sessions
+    # (SSH, headless, login items) and is the only one that supports service
+    # management on macOS 26+, where `gui/<uid>` returns error 125 ("Domain does
+    # not support specified action"). See #23387. Elsewhere it can be the other
+    # way round, and logging in loads ~/Library/LaunchAgents into `gui/<uid>`.
+    uid = os.getuid()  # windows-footgun: ok — POSIX launchd (macOS) helper, never invoked on Windows
+    return [f"user/{uid}", f"gui/{uid}"]
+
+
+def _launchd_job_loaded(domain: str) -> bool:
+    try:
+        return (
+            subprocess.run(
+                ["launchctl", "print", f"{domain}/{get_launchd_label()}"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+            ).returncode
+            == 0
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _launchd_domain() -> str:
-    # The `user/<uid>` domain (vs the older `gui/<uid>`) is reachable from
-    # non-Aqua/background sessions (SSH, headless, login items) and is the only
-    # one that supports service management on macOS 26+. `gui/<uid>` returns
-    # error 125 ("Domain does not support specified action") there. See #23387.
-    return f"user/{os.getuid()}"  # windows-footgun: ok — POSIX launchd (macOS) helper, never invoked on Windows
+    """The domain the gateway's job is loaded in, or the preferred one if it isn't.
+
+    Acting on the job in another domain fails as if it weren't loaded, and
+    "recovering" from that starts a second gateway next to the one launchd runs.
+    """
+    domains = _launchd_domains()
+    return next((d for d in domains if _launchd_job_loaded(d)), domains[0])
+
+
+def _launchd_bootstrap(plist_path: Path) -> str:
+    """Load the gateway's job afresh; returns the domain that took it."""
+    domains = _launchd_domains()
+    for domain in domains:
+        # launchd refuses a job it already has, and one in each domain would fight.
+        if _launchd_job_loaded(domain):
+            subprocess.run(
+                ["launchctl", "bootout", f"{domain}/{get_launchd_label()}"],
+                check=False,
+                timeout=90,
+            )
+    failed: subprocess.CalledProcessError | None = None
+    for domain in domains:
+        try:
+            subprocess.run(
+                ["launchctl", "bootstrap", domain, str(plist_path)],
+                check=True,
+                timeout=30,
+            )
+            return domain
+        except subprocess.CalledProcessError as e:
+            if not _launchctl_domain_unsupported(e.returncode):
+                raise
+            failed = failed or e
+    assert failed is not None
+    raise failed
 
 
 # On macOS, exit code 125 ("Domain does not support specified action") and
@@ -3410,14 +3465,15 @@ def refresh_launchd_plist_if_needed() -> bool:
 
     plist_path.write_text(generate_launchd_plist(), encoding="utf-8")
     label = get_launchd_label()
+    domain = _launchd_domain()
     # Bootout/bootstrap so launchd picks up the new definition
     subprocess.run(
-        ["launchctl", "bootout", f"{_launchd_domain()}/{label}"],
+        ["launchctl", "bootout", f"{domain}/{label}"],
         check=False,
         timeout=90,
     )
     subprocess.run(
-        ["launchctl", "bootstrap", _launchd_domain(), str(plist_path)],
+        ["launchctl", "bootstrap", domain, str(plist_path)],
         check=False,
         timeout=30,
     )
@@ -3445,11 +3501,7 @@ def launchd_install(force: bool = False):
     plist_path.write_text(generate_launchd_plist())
 
     try:
-        subprocess.run(
-            ["launchctl", "bootstrap", _launchd_domain(), str(plist_path)],
-            check=True,
-            timeout=30,
-        )
+        _launchd_bootstrap(plist_path)
     except subprocess.CalledProcessError as e:
         if not _launchctl_domain_unsupported(e.returncode):
             raise
@@ -3492,13 +3544,9 @@ def launchd_start():
         plist_path.parent.mkdir(parents=True, exist_ok=True)
         plist_path.write_text(generate_launchd_plist(), encoding="utf-8")
         try:
+            domain = _launchd_bootstrap(plist_path)
             subprocess.run(
-                ["launchctl", "bootstrap", _launchd_domain(), str(plist_path)],
-                check=True,
-                timeout=30,
-            )
-            subprocess.run(
-                ["launchctl", "kickstart", f"{_launchd_domain()}/{label}"],
+                ["launchctl", "kickstart", f"{domain}/{label}"],
                 check=True,
                 timeout=30,
             )
@@ -3523,13 +3571,9 @@ def launchd_start():
         # Job not loaded in this domain — re-bootstrap the plist and retry.
         print("↻ launchd job was unloaded; reloading service definition")
         try:
+            domain = _launchd_bootstrap(plist_path)
             subprocess.run(
-                ["launchctl", "bootstrap", _launchd_domain(), str(plist_path)],
-                check=True,
-                timeout=30,
-            )
-            subprocess.run(
-                ["launchctl", "kickstart", f"{_launchd_domain()}/{label}"],
+                ["launchctl", "kickstart", f"{domain}/{label}"],
                 check=True,
                 timeout=30,
             )
@@ -3676,12 +3720,10 @@ def launchd_restart():
         print("↻ launchd job was unloaded; reloading")
         plist_path = get_launchd_plist_path()
         try:
+            domain = _launchd_bootstrap(plist_path)
             subprocess.run(
-                ["launchctl", "bootstrap", _launchd_domain(), str(plist_path)],
-                check=True,
-                timeout=30,
+                ["launchctl", "kickstart", f"{domain}/{label}"], check=True, timeout=30
             )
-            subprocess.run(["launchctl", "kickstart", target], check=True, timeout=30)
         except subprocess.CalledProcessError as e2:
             if not _launchctl_domain_unsupported(e2.returncode):
                 raise
