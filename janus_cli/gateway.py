@@ -22,6 +22,7 @@ from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
     GATEWAY_SERVICE_RESTART_EXIT_CODE,
     parse_restart_drain_timeout,
+    parse_restart_wait_for_work,
 )
 from janus_cli.config import (
     get_env_value,
@@ -2800,6 +2801,22 @@ def _get_restart_drain_timeout() -> float:
     return parse_restart_drain_timeout(raw)
 
 
+def _get_restart_wait_for_work() -> float:
+    """Seconds a requested restart may wait for running work (0 = off)."""
+    cfg = read_raw_config()
+    agent_cfg = cfg.get("agent") if isinstance(cfg, dict) else None
+    raw = agent_cfg.get("restart_wait_for_work") if isinstance(agent_cfg, dict) else None
+    return parse_restart_wait_for_work(raw)
+
+
+def _print_restart_wait(seconds: float) -> None:
+    if seconds > 0:
+        print(
+            f"⏳ Waiting for running work to finish (up to {int(seconds)}s). "
+            "Send /restart now in a chat to skip the wait."
+        )
+
+
 def systemd_install(
     force: bool = False,
     system: bool = False,
@@ -2962,9 +2979,11 @@ def systemd_restart(system: bool = False):
     if pid is not None:
         scope_label = _service_scope_label(system).capitalize()
         svc = get_service_name()
-        drain_timeout = _get_restart_drain_timeout()
+        wait_for_work = _get_restart_wait_for_work()
+        drain_timeout = _get_restart_drain_timeout() + wait_for_work
 
         print(f"⏳ {scope_label} service restarting gracefully (PID {pid})...")
+        _print_restart_wait(wait_for_work)
         if _graceful_restart_via_sigusr1(pid, drain_timeout + 5):
             # The gateway exits with code 75 for a planned service restart.
             # RestartSec can otherwise delay the relaunch even though the
@@ -3694,7 +3713,17 @@ def launchd_restart():
         if pid is not None and _request_gateway_self_restart(pid):
             print("✓ Service restart requested")
             return
-        if pid is not None:
+        wait_for_work = _get_restart_wait_for_work()
+        if pid is not None and wait_for_work > 0:
+            # SIGUSR1 lets the gateway finish its work first; SIGTERM does not.
+            _print_restart_wait(wait_for_work)
+            if _graceful_restart_via_sigusr1(pid, wait_for_work + drain_timeout + 15):
+                # No -k: KeepAlive may already have started the new copy.
+                subprocess.run(["launchctl", "kickstart", target], check=True, timeout=90)
+                print("✓ Service restarted")
+                return
+            print("⚠ Gateway did not restart by itself in time — forcing launchd restart")
+        elif pid is not None:
             try:
                 terminate_pid(pid, force=False)
             except (ProcessLookupError, PermissionError, OSError):

@@ -11275,6 +11275,13 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
             # Add a 15s margin so the drain loop + final exit finish before
             # we escalate to ``systemctl restart`` / SIGTERM.
             _drain_budget = max(_drain_budget, 30.0) + 15.0
+            # Plus the time the gateway may first wait for running work.
+            try:
+                from janus_cli.gateway import _get_restart_wait_for_work
+
+                _drain_budget += _get_restart_wait_for_work()
+            except Exception:
+                pass
 
             restarted_services = []
             killed_pids = set()

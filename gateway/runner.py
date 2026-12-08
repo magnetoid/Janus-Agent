@@ -50,6 +50,13 @@ class GatewayRunner:
     _exit_code: Optional[int] = None
     _draining: bool = False
     _restart_requested: bool = False
+    # A restart that waits for running work (agent.restart_wait_for_work).
+    _restart_wait_for_work: float = 0.0
+    _restart_waiting: bool = False
+    _restart_skip_wait: bool = False
+    # How long the gateway must stay idle: one run often starts the next
+    # (a queued message, a goal's next turn).
+    _RESTART_IDLE_SECONDS = 2.0
     _restart_task_started: bool = False
     _restart_detached: bool = False
     _restart_via_service: bool = False
@@ -75,6 +82,9 @@ class GatewayRunner:
         self._busy_input_mode = self._load_busy_input_mode()
         self._busy_text_mode = self._load_busy_text_mode()
         self._restart_drain_timeout = self._load_restart_drain_timeout()
+        self._restart_wait_for_work = parse_restart_wait_for_work(
+            cfg_get(_load_gateway_runtime_config(), "agent", "restart_wait_for_work", default=0)
+        )
         self._provider_routing = self._load_provider_routing()
         self._fallback_model = self._load_fallback_model()
 
@@ -1030,6 +1040,36 @@ class GatewayRunner:
 
     def _running_agent_count(self) -> int:
         return len(self._running_agents)
+
+    def _work_in_progress(self) -> int:
+        """How many runs a restart would cut off, whoever started them.
+
+        Chats are only part of it: cron jobs, /background prompts, background
+        delegations and API runs are not in ``_running_agents``.
+        """
+        count = self._running_agent_count()
+        count += sum(
+            1
+            for task in list(self._background_tasks)
+            if isinstance(task, asyncio.Task)
+            and not task.done()
+            and task.get_name().startswith(_BACKGROUND_PROMPT_TASK)
+        )
+        for adapter in list(self.adapters.values()):
+            active = getattr(adapter, "active_run_count", None)
+            runs = active() if callable(active) else 0
+            count += runs if isinstance(runs, int) else 0
+        try:
+            from cron.scheduler import running_job_count
+            count += running_job_count()
+        except Exception as exc:
+            logger.debug("could not count running cron jobs: %s", exc)
+        try:
+            from agent.background_delegation import running_count
+            count += running_count()
+        except Exception as exc:
+            logger.debug("could not count background delegations: %s", exc)
+        return count
 
     def _status_action_label(self) -> str:
         return "restart" if self._restart_requested else "shutdown"
@@ -2007,19 +2047,28 @@ class GatewayRunner:
                 last_active_count = active_count
                 last_status_at = now
 
-        if not self._running_agents:
+        if not self._work_in_progress():
             _maybe_update_status(force=True)
             return snapshot, False
 
         _maybe_update_status(force=True)
         if timeout <= 0:
-            return snapshot, True
+            return snapshot, bool(self._running_agents)
 
         deadline = asyncio.get_running_loop().time() + timeout
-        while self._running_agents and asyncio.get_running_loop().time() < deadline:
+        while self._work_in_progress() and asyncio.get_running_loop().time() < deadline:
             _maybe_update_status()
             await asyncio.sleep(0.1)
+        # Only chats count as timed out: it marks them for resuming.
         timed_out = bool(self._running_agents)
+        other_work = self._work_in_progress() - self._running_agent_count()
+        if other_work > 0:
+            logger.warning(
+                "Gateway drain timed out after %.1fs with %d cron job(s) or background run(s) "
+                "unfinished; they will be cut off.",
+                timeout,
+                other_work,
+            )
         _maybe_update_status(force=True)
         return snapshot, timed_out
 
@@ -2570,19 +2619,72 @@ class GatewayRunner:
     def request_restart(self, *, detached: bool = False, via_service: bool = False) -> bool:
         if self._restart_task_started:
             return False
-        self._restart_requested = True
-        self._restart_detached = detached
-        self._restart_via_service = via_service
         self._restart_task_started = True
+        self._restart_waiting = (
+            self._restart_wait_for_work > 0
+            and not self._restart_skip_wait
+            and self._work_in_progress() > 0
+        )
+
+        def _mark_requested() -> None:
+            self._restart_requested = True
+            self._restart_detached = detached
+            self._restart_via_service = via_service
+
+        # While waiting, a plain stop must stay a stop, so nothing is marked yet.
+        if not self._restart_waiting:
+            _mark_requested()
 
         async def _run_restart() -> None:
             await asyncio.sleep(0.05)
+            if self._restart_waiting:
+                proceed = await self._wait_for_work_before_restart()
+                self._restart_waiting = False
+                if not proceed:
+                    return
+                _mark_requested()
             await self.stop(restart=True, detached_restart=detached, service_restart=via_service)
 
         task = asyncio.create_task(_run_restart())
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
         return True
+
+    async def _wait_for_work_before_restart(self) -> bool:
+        """Keep serving until the gateway is idle or the wait is over.
+
+        Returns False when the gateway was stopped meanwhile.
+        """
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + self._restart_wait_for_work
+        logger.info(
+            "Restart requested: waiting up to %.0fs for %d running task(s) to finish",
+            self._restart_wait_for_work,
+            self._work_in_progress(),
+        )
+        idle_since: Optional[float] = None
+        while True:
+            if not self._running:
+                return False
+            now = loop.time()
+            if self._restart_skip_wait:
+                logger.info("Restarting now: the wait was skipped")
+                return True
+            if now >= deadline:
+                logger.warning(
+                    "Restarting with %d task(s) still running: waited %.0fs",
+                    self._work_in_progress(),
+                    self._restart_wait_for_work,
+                )
+                return True
+            if self._work_in_progress():
+                idle_since = None
+            else:
+                idle_since = now if idle_since is None else idle_since
+                if now - idle_since >= self._RESTART_IDLE_SECONDS:
+                    logger.info("Gateway is idle: restarting")
+                    return True
+            await asyncio.sleep(0.1)
 
     # Drain-timeout reasons set by _stop_impl() when a still-running turn is
     # force-interrupted; "restart_interrupted" is set by
@@ -9395,11 +9497,16 @@ class GatewayRunner:
             )
             return ""
 
+        now = event.get_command_args().strip().lower() == "now"
+        if self._restart_waiting and not now:
+            return t("gateway.restart.waiting", count=self._work_in_progress())
         if self._restart_requested or self._draining:
             count = self._running_agent_count()
             if count:
                 return t("gateway.draining", count=count)
             return EphemeralReply(t("gateway.restart.in_progress"))
+        if now:
+            self._restart_skip_wait = True
 
         # Save the requester's routing info so the new gateway process can
         # notify them once it comes back online.
@@ -9453,6 +9560,8 @@ class GatewayRunner:
 
         active_agents = self._running_agent_count()
         self._request_gateway_restart()
+        if self._restart_waiting and not now:
+            return t("gateway.restart.waiting", count=self._work_in_progress())
         if active_agents:
             return t("gateway.draining", count=active_agents)
         return EphemeralReply(t("gateway.restart.restarting"))
@@ -11246,7 +11355,8 @@ class GatewayRunner:
                 event_message_id=event_message_id,
                 media_urls=media_urls,
                 media_types=media_types,
-            )
+            ),
+            name=f"{_BACKGROUND_PROMPT_TASK}{task_id}",
         )
         self._background_tasks.add(_task)
         _task.add_done_callback(self._background_tasks.discard)
@@ -18351,7 +18461,7 @@ def _run_planned_stop_watcher(
         stop_event.wait(poll_interval)
 
 
-def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, interval: int = 60):
+def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, interval: int = 60, paused=None):
     """
     Background thread that ticks the cron scheduler at a regular interval.
     
@@ -18360,6 +18470,9 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
 
     When ``adapters`` and ``loop`` are provided, passes them through to the
     cron delivery path so live adapters can be used for E2EE rooms.
+
+    While ``paused()`` is true no job is started: a gateway that is stopping
+    waits for the jobs it has, and must not be given more.
 
     Also refreshes the channel directory every 5 minutes and prunes the
     image/audio/document cache + expired ``janus debug share`` pastes
@@ -18378,7 +18491,8 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
     tick_count = 0
     while not stop_event.is_set():
         try:
-            cron_tick(verbose=False, adapters=adapters, loop=loop, sync=False)
+            if not (paused and paused()):
+                cron_tick(verbose=False, adapters=adapters, loop=loop, sync=False)
         except Exception as e:
             logger.debug("Cron tick error: %s", e)
 
@@ -18832,7 +18946,11 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     cron_thread = threading.Thread(
         target=_start_cron_ticker,
         args=(cron_stop,),
-        kwargs={"adapters": runner.adapters, "loop": asyncio.get_running_loop()},
+        kwargs={
+            "adapters": runner.adapters,
+            "loop": asyncio.get_running_loop(),
+            "paused": lambda: not runner._running,
+        },
         daemon=True,
         name="cron-ticker",
     )

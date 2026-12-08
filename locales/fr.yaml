@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ Redémarrage du gateway déjà en cours..."
     restarting:            "♻ Redémarrage du gateway. Si vous n'êtes pas notifié dans les 60 secondes, redémarrez depuis la console avec `janus gateway restart`."
+    waiting:               "⏳ Le redémarrage attend la fin de {count} tâche(s) en cours. Janus continue de travailler en attendant. Envoyez `/restart now` pour redémarrer tout de suite."
 
   resume:
     db_unavailable:        "Base de données des sessions indisponible."

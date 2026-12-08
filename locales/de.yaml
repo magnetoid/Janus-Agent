@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ Gateway-Neustart läuft bereits..."
     restarting:            "♻ Gateway wird neu gestartet. Falls Sie nicht innerhalb von 60 Sekunden benachrichtigt werden, starten Sie über die Konsole mit `janus gateway restart` neu."
+    waiting:               "⏳ Der Neustart wartet, bis {count} laufende Aufgabe(n) fertig sind. Janus arbeitet so lange weiter. Mit `/restart now` sofort neu starten."
 
   resume:
     db_unavailable:        "Sitzungsdatenbank nicht verfügbar."

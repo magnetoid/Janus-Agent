@@ -228,6 +228,7 @@ gateway:
   restart:
     in_progress:           "⏳ Tá atosú gateway ar siúl cheana féin..."
     restarting:            "♻ Ag atosú gateway. Mura gcuirfear in iúl duit laistigh de 60 soicind, atosaigh ón gconsól le `janus gateway restart`."
+    waiting:               "⏳ Tá an t-atosú ag fanacht le {count} tasc atá ar siúl. Leanann Janus ag obair idir an dá linn. Seol `/restart now` chun atosú láithreach."
 
   resume:
     db_unavailable:        "Níl bunachar sonraí na seisiún ar fáil."

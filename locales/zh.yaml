@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ 网关重启已在进行中……"
     restarting:            "♻ 正在重启网关。如果 60 秒内没有收到通知，请在控制台运行 `janus gateway restart` 重启。"
+    waiting:               "⏳ 将在 {count} 个运行中的任务完成后重启。在此期间 Janus 会继续工作。发送 `/restart now` 可立即重启。"
 
   resume:
     db_unavailable:        "会话数据库不可用。"

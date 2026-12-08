@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ Gateway-herbegin reeds aan die gang..."
     restarting:            "♻ Herbegin van gateway. As jy nie binne 60 sekondes in kennis gestel word nie, herbegin vanaf die konsole met `janus gateway restart`."
+    waiting:               "⏳ Die herbegin wag vir {count} lopende taak/take om klaar te maak. Janus werk intussen voort. Stuur `/restart now` om dadelik te herbegin."
 
   resume:
     db_unavailable:        "Sessie-databasis is nie beskikbaar nie."

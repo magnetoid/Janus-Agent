@@ -173,6 +173,12 @@ _running_job_ids: set = set()
 _running_lock = threading.Lock()
 
 
+def running_job_count() -> int:
+    """How many jobs this process is running or has queued."""
+    with _running_lock:
+        return len(_running_job_ids)
+
+
 def _get_parallel_pool(max_workers: Optional[int]) -> concurrent.futures.ThreadPoolExecutor:
     """Return (or create) the persistent parallel pool."""
     global _parallel_pool, _parallel_pool_max_workers

@@ -435,6 +435,13 @@ def set_completion_sink(sink: Optional[Callable[[Dict[str, Any]], None]], db: An
     return mgr
 
 
+def running_count() -> int:
+    """How many background delegations this process is running."""
+    with _manager_lock:
+        mgr = _manager
+    return mgr.running_count() if mgr is not None else 0
+
+
 def wait_until_settled(poll_interval: float = 0.5) -> None:
     """Block until every background delegation started in this process ends.
 

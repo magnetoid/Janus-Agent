@@ -936,6 +936,12 @@ DEFAULT_CONFIG = {
         # budget routinely interrupted legitimate work on /restart. Raise
         # further in config.yaml if you run very-long-reasoning models.
         "restart_drain_timeout": 180,
+        # Before that drain, how long (seconds) a requested restart (/restart,
+        # `janus gateway restart`, `janus update`) may wait for running work
+        # (chats, cron jobs, background agents) to finish. The gateway keeps
+        # serving meanwhile, and restarts as soon as it is idle.
+        # `/restart now` skips the wait. 0 = go straight to the drain.
+        "restart_wait_for_work": 0,
         # Max app-level retry attempts for API errors (connection drops,
         # provider timeouts, 5xx, etc.) before the agent surfaces the
         # failure.  The OpenAI SDK already does its own low-level retries
