@@ -2620,6 +2620,12 @@ DEFAULT_CONFIG = {
         #   "require_gateway" - pauses and routes the approval request to the operator's
         #                       configured gateway channel (e.g. mobile Telegram)
         "headless_mode": "deny",
+        # May a run nobody is watching (cron, headless, kanban worker) push to
+        # main/master, merge a pull request or publish a package?
+        #   "allow" (default) - yes, as before
+        #   "deny"            - no, even with cron_mode: approve or yolo; it can
+        #                       still push its work to another branch
+        "unattended_publish": "allow",
         # When true, /reload-mcp asks the user to confirm before rebuilding
         # the MCP tool set for the active session.  Reloading invalidates
         # the provider prompt cache (tool schemas are baked into the system

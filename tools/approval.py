@@ -1062,6 +1062,44 @@ def _get_headless_approval_mode() -> str:
         return "deny"
 
 
+def _unattended_publish_block(command: str) -> Optional[dict]:
+    """Refuse pushing to main or publishing when nobody is watching the run.
+
+    Opt-in (``approvals.unattended_publish: deny``), and independent of
+    cron_mode, headless_mode, yolo and the sandbox: those say how far a
+    run is trusted on this machine, this says what may leave it unreviewed.
+    """
+    try:
+        from janus_cli.config import load_config
+        mode = str(cfg_get(load_config(), "approvals", "unattended_publish", default="allow"))
+    except Exception:
+        return None
+    if mode.lower().strip() != "deny":
+        return None
+    attended = (
+        env_var_enabled("JANUS_INTERACTIVE")
+        or env_var_enabled("JANUS_EXEC_ASK")
+        or _is_gateway_approval_context()
+    )
+    if attended and not _is_cron_session() and not os.getenv("JANUS_KANBAN_TASK"):
+        return None
+    from tools.publish_guard import publish_reason
+
+    reason = publish_reason(command)
+    if not reason:
+        return None
+    logger.warning("Unattended publish block: %s (command: %s)", reason, command[:200])
+    return {
+        "approved": False,
+        "message": (
+            f"BLOCKED: {reason} is not allowed while nobody is watching this run "
+            "(approvals.unattended_publish: deny). Push your work to its own branch "
+            "by name (git push origin <branch>) and report that branch, so a person "
+            "can review and publish it. Do not look for another way to publish."
+        ),
+    }
+
+
 def _smart_approve(command: str, description: str) -> str:
     """Use the auxiliary LLM to assess risk and decide approval.
 
@@ -1124,6 +1162,10 @@ def check_dangerous_command(command: str, env_type: str,
     Returns:
         {"approved": True/False, "message": str or None, ...}
     """
+    publish_block = _unattended_publish_block(command)
+    if publish_block:
+        return publish_block
+
     if env_type in {"docker", "singularity", "modal", "daytona"}:
         return {"approved": True, "message": None}
 
@@ -1394,6 +1436,10 @@ def check_all_command_guards(command: str, env_type: str,
     a gateway force=True replay from bypassing one check when only the
     other was shown to the user.
     """
+    publish_block = _unattended_publish_block(command)
+    if publish_block:
+        return publish_block
+
     # Skip containers for both checks
     if env_type in {"docker", "singularity", "modal", "daytona"}:
         return {"approved": True, "message": None}
