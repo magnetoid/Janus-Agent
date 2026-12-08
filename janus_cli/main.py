@@ -12655,7 +12655,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
     {
         "acp", "auth", "backup", "bundles", "checkpoints", "claw", "completion",
         "computer-use",
-        "config", "consensus", "cron", "curator", "dashboard", "debug", "doctor",
+        "config", "consensus", "contribute", "cron", "curator", "dashboard", "debug", "doctor",
         "dump", "evals", "fallback", "gateway", "hooks", "import", "insights", "usage",
         "gui", "desktop", "kanban", "logout", "logs", "lsp", "mcp", "memory", "migrate",
         "model", "pairing", "plugins", "postinstall", "profile", "proxy",
@@ -14973,6 +14973,22 @@ Examples:
         _register_evals_cli(evals_parser)
     except Exception as _exc:
         logging.getLogger(__name__).debug("evals CLI wiring failed: %s", _exc)
+
+    # =========================================================================
+    # contribute command — Janus fixes one bug of its own, on a local branch
+    # =========================================================================
+    contribute_parser = subparsers.add_parser(
+        "contribute",
+        help="Let Janus fix one of its own bugs, on a local branch for you to review",
+        description=(
+            "Takes one finding (a crashing tool, a failing bundled task, or a bug you describe), writes a "
+            "failing test, then the fix, in a git worktree of the Janus checkout. The result is a local branch "
+            "and a drafted pull request text; nothing is pushed. Spends model calls. Needs contribute.enabled."
+        ),
+    )
+    from janus_cli.contribute import register_cli as _register_contribute_cli
+
+    _register_contribute_cli(contribute_parser)
 
     # =========================================================================
     # consensus command (smart model routing)

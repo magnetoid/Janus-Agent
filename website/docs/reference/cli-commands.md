@@ -87,6 +87,7 @@ janus [global-options] <command> [subcommand/options]
 | `janus sleep` | Run, preview, pause, or inspect sleep-time memory consolidation. |
 | `janus evals` | Run, trend, gate, and A/B the YAML eval suite. See [Evals](../user-guide/features/evals.md). |
 | `janus self-improve` | Review, approve, promote, reject, or roll back the agent's eval-gated proposals for its own skills and prompts. |
+| `janus contribute` | Let Janus fix one of its own bugs on a local branch for you to review. See [below](#janus-contribute). |
 | `janus consensus` | Inspect or exercise cost-tiered model routing. See [Consensus](../user-guide/features/consensus.md). |
 | `janus models` | Ranked models per task category, and web research to refresh the ranking. |
 | `janus persona` | Per-persona success rates and a recommendation. |
@@ -1617,6 +1618,16 @@ The agent can propose variants of its own artifacts (skill drafts, prompt fragme
 | `reject <id>` | Reject a proposal. |
 | `rollback <id>` | Undo a promoted proposal (restores the backup). |
 | `doctor` | One-screen health check of the whole self-improvement loop. |
+
+### `janus contribute`
+
+```bash
+janus contribute                       # list what Janus found wrong with itself
+janus contribute <finding>             # fix one of them
+janus contribute --describe "<bug>"    # fix a bug you describe
+```
+
+Works in a git worktree of the Janus checkout: first a test that fails, then the fix. The result is a local branch and a drafted pull request text; nothing is pushed. Off until you set `contribute.enabled: true`. One contribution spends at most about `contribute.max_cost_usd` (default 5). The agent's commands are not sandboxed.
 
 ### `janus consensus`
 
