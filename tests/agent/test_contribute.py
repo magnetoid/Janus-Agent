@@ -102,6 +102,7 @@ def test_a_good_run_leaves_a_branch_and_a_text(repo, on):
     ([GOOD_TEST, lambda tree: (tree / "agent" / "evals.py").rename(tree / "tools" / "e.py")], "agent/evals.py"),
     ([GOOD_TEST, _write(".github/workflows/x.yml", "x: 1\n")], ".github"),
     ([GOOD_TEST, _write("tools/big.py", "x = 1\n" * 500)], "lines"),
+    ([_write(TEST, "x = 1\n" * 300), _write("tools/big.py", "x = 1\n" * 300)], "over 400 lines"),
     ([GOOD_TEST, lambda tree: (tree / "tools" / "bin.py").write_bytes(b"\0\1\2")], "binary"),
     ([GOOD_TEST, _write("tools/other.py", "x = 1\n")], "tests fail after"),
 ])
@@ -260,6 +261,25 @@ def test_the_real_runner_runs_the_tests(repo):
     (repo / "scripts" / "run_tests_parallel.py").write_text(
         "import os, sys\nprint(sys.argv[1:], 'OPENAI_API_KEY' in os.environ)\nsys.exit(7)\n", encoding="utf-8")
     assert c._run_tests(repo, [TEST]) == (7, f"['{TEST}'] False\n")
+
+
+def test_a_failure_before_a_long_traceback_still_counts(repo, on):
+    """The runner prints each file's failures in full, one file after the other."""
+    (repo / "scripts").mkdir()
+    (repo / "scripts" / "run_tests_parallel.py").write_text(
+        "import sys\n"
+        "if 'a + b' in open('tools/calc.py', encoding='utf-8').read():\n"
+        "    sys.exit(0)\n"
+        "for test in sys.argv[1:]:\n"
+        "    print('E  long ' * 2000)\n"
+        "    print(f'FAILED {test}::test_x')\n"
+        "sys.exit(1)\n", encoding="utf-8")
+    _sh(repo, "add", "-A")
+    _sh(repo, "commit", "-qm", "runner")
+    prompts = []
+    more = _write("tests/test_more.py", "def test_more():\n    assert False\n")
+    assert _run(repo, lambda t: (GOOD_TEST(t), more(t)), GOOD_FIX, run_tests=c._run_tests, prompts=prompts)["branch"]
+    assert len(prompts[1][0]) < 8000  # the agent gets only the end of it
 
 
 def test_the_agent_cannot_push(repo, tmp_path):

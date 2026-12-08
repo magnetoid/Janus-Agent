@@ -234,7 +234,7 @@ def _commit(tree: Path, branch: str, since: str, message: str) -> str:
 
 
 def _run_tests(tree: Path, tests: List[str]) -> Tuple[int, str]:
-    """The repository's own runner on some test files: its exit code and the end of its output."""
+    """The repository's own runner on some test files: its exit code and output."""
     # As scripts/run_tests.sh sets it up, with the Python that runs Janus.
     keep = ("PATH", "HOME", "SYSTEMROOT", "TEMP", "TMP", "TMPDIR", "USERPROFILE")
     env = {k: os.environ[k] for k in keep if k in os.environ}
@@ -245,7 +245,7 @@ def _run_tests(tree: Path, tests: List[str]) -> Tuple[int, str]:
                               errors="replace", timeout=_TEST_TIMEOUT_S)
     except subprocess.TimeoutExpired:
         raise ContributionError("the tests did not finish") from None
-    return done.returncode, (done.stdout + done.stderr)[-4000:]
+    return done.returncode, done.stdout + done.stderr
 
 
 def _test_commit(
@@ -428,7 +428,7 @@ def contribute(
             raise ContributionError(f"its test does not run, so it shows nothing:\n{output[-1500:]}")
 
         say("Fixing it...")
-        said = agent_run(_fix_prompt(finding, tests, output))
+        said = agent_run(_fix_prompt(finding, tests, output[-4000:]))
         changes = _changes(tree, tested)
         if not changes:
             raise ContributionError(f"it changed nothing to fix the bug. It said: {said[:500]}")
@@ -436,6 +436,7 @@ def contribute(
         touched = [path for _, path, _ in changes if path.startswith("tests/")]
         if touched:
             raise ContributionError(f"it changed tests to get them to pass: {', '.join(touched)}")
+        _check_paths(_changes(tree, base))  # the limits hold for the test and the fix together
         fixed = _commit(tree, branch, tested, f"fix: {finding.title}\n\n{TRAILER} {finding.id}")
 
         say("Running the tests...")
