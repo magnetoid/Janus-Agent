@@ -42,6 +42,16 @@ def test_pausing_keeps_the_rest_of_the_state():
     assert sleep.load_sleep_state() == {"last_run": "x", "paused": True}
 
 
+def test_a_cycle_that_cannot_be_recorded_is_reported_and_costs_nothing(monkeypatch):
+    def full(**changes):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(sleep, "update_sleep_state", full)
+    report = sleep.run_sleep_cycle(_store(), sessions=[[{"role": "user", "content": "x"}]],
+                                   llm_caller=lambda **k: pytest.fail("asked the model"))
+    assert report["error"] == "disk full"
+
+
 # --- credit ---
 
 def _did_work(evidence):
