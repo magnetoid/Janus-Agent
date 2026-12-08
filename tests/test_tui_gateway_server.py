@@ -13,6 +13,13 @@ import pytest
 from tui_gateway import server
 
 
+@pytest.fixture(autouse=True)
+def _no_price_lookups(monkeypatch):
+    """Session info prices the model; asking OpenRouter made tests time out."""
+    monkeypatch.setattr("agent.usage_pricing.fetch_model_metadata", lambda *a, **k: {})
+    monkeypatch.setattr("janus_cli.models.fetch_models_with_pricing", lambda *a, **k: {})
+
+
 def test_session_context_uses_session_cwd(monkeypatch, tmp_path):
     """Desktop/TUI sessions must pin the agent cwd per session.
 
