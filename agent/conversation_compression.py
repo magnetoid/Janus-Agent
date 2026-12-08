@@ -328,7 +328,9 @@ def _goal_model(agent: Any) -> None:
         state = goals.load_goal(agent.session_id or "")
         active = state is not None and state.status == "active"
         if isinstance(before, dict):
-            if not active:
+            if agent.model != before["escalated_to"]:
+                agent._goal_model_before = None  # the user has picked another since
+            elif not active:
                 agent.switch_model(before["model"], before["provider"], api_key=before["api_key"],
                                    base_url=before["base_url"], api_mode=before["api_mode"])
                 agent._goal_model_before = None
@@ -348,7 +350,7 @@ def _goal_model(agent: Any) -> None:
         before = {key: getattr(agent, key) for key in ("model", "provider", "api_key", "base_url", "api_mode")}
         agent.switch_model(wanted["model"], runtime.get("provider") or provider, api_key=runtime["api_key"],
                            base_url=runtime.get("base_url") or "", api_mode=runtime.get("api_mode") or "")
-        agent._goal_model_before = before
+        agent._goal_model_before = {**before, "escalated_to": agent.model}
         agent._emit_status(f"⬆️ The goal keeps failing the same way; going on with {wanted['model']}")
     except Exception as exc:
         logger.warning("the goal's model was not changed: %s", exc)

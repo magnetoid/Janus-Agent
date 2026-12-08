@@ -2361,7 +2361,7 @@ def delegate_task(
     if attempts_error:
         return tool_error(attempts_error)
     if n_attempts > 1:
-        isolation = isolation or "worktree"
+        isolation = "worktree"
         tasks = [{"goal": goal, "context": context, "toolsets": toolsets, "role": role} for _ in range(n_attempts)]
 
     if tasks and isinstance(tasks, list):
