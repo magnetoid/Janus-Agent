@@ -221,3 +221,12 @@ def test_each_session_is_marked_as_it_finishes(monkeypatch):
     with pytest.raises(KeyboardInterrupt):
         auto_mine.exit_main()
     assert auto_mine._load_mined() == {"a": 5}
+
+
+def test_a_turn_that_compressed_still_hands_over_its_check(monkeypatch):
+    monkeypatch.setattr(turn_result, "_continuations", lambda sid: {"old": ["old", "new"]}.get(sid, [sid]))
+    turn_result.finalize_turn(SimpleNamespace(session_id="new"), {
+        "completed": True, "verification": {"status": "fail", "gaps": ["g"]}})
+    assert turn_result.take_verification("other") is None
+    assert turn_result.take_verification("old")["status"] == "fail"
+    assert turn_result.take_verification("old") is None
