@@ -83,6 +83,14 @@ def test_a_finished_goal_leaves_no_handoff(agent, monkeypatch):
     assert _turn(agent, 700).call_count == 0
 
 
+def test_a_replaced_goal_does_not_hand_over_the_old_one(agent):
+    mgr = _goal()
+    mgr.evaluate_after_turn("x")
+    mgr.clear()
+    mgr.set("write the docs")
+    assert _turn(agent, 700).call_count == 0
+
+
 def test_compressions_that_do_not_help_stop_handoffs(agent):
     _goal().evaluate_after_turn("x")
     agent.context_compressor._ineffective_compression_count = 2
