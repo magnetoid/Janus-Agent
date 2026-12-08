@@ -29,6 +29,21 @@ def _install_fake_gateway_run(monkeypatch, start_gateway):
     )
 
 
+@pytest.fixture(autouse=True)
+def _exit_the_test_not_pytest(monkeypatch):
+    """run_gateway() ends in os._exit, which would end this pytest too, maybe as a success."""
+    def fake_exit(code):
+        raise SystemExit(code)
+
+    monkeypatch.setattr(gateway.os, "_exit", fake_exit)
+
+
+def _run_gateway_to_a_clean_exit(**kwargs):
+    with pytest.raises(SystemExit) as done:
+        gateway.run_gateway(**kwargs)
+    assert done.value.code == 0
+
+
 def test_run_gateway_exits_cleanly_on_keyboard_interrupt(monkeypatch, capsys):
     calls = []
 
@@ -42,7 +57,7 @@ def test_run_gateway_exits_cleanly_on_keyboard_interrupt(monkeypatch, capsys):
     _install_fake_gateway_run(monkeypatch, fake_start_gateway)
     monkeypatch.setattr(gateway.asyncio, "run", fake_asyncio_run)
 
-    gateway.run_gateway()
+    _run_gateway_to_a_clean_exit()
 
     out = capsys.readouterr().out
     assert calls == [(False, 0)]
@@ -99,7 +114,7 @@ def test_run_gateway_root_guard_has_escape_hatch(monkeypatch):
     monkeypatch.setattr(gateway, "_is_official_docker_checkout", lambda: True)
     monkeypatch.setenv("JANUS_ALLOW_ROOT_GATEWAY", "1")
 
-    gateway.run_gateway(verbose=2, replace=True)
+    _run_gateway_to_a_clean_exit(verbose=2, replace=True)
 
     assert calls == [(True, 2)]
 
@@ -128,7 +143,7 @@ def test_run_gateway_windows_foreground_keeps_ctrl_c_enabled(monkeypatch):
     monkeypatch.setattr(gateway.signal, "signal", fake_signal)
     monkeypatch.setattr(gateway.asyncio, "run", lambda coro: True)
 
-    gateway.run_gateway()
+    _run_gateway_to_a_clean_exit()
 
     assert calls == [(False, 0)]
     assert (gateway.signal.SIGINT, gateway.signal.SIG_IGN) not in signal_calls
@@ -158,7 +173,7 @@ def test_run_gateway_windows_detached_absorbs_console_controls(monkeypatch):
     monkeypatch.setattr(gateway.signal, "signal", fake_signal)
     monkeypatch.setattr(gateway.asyncio, "run", lambda coro: True)
 
-    gateway.run_gateway()
+    _run_gateway_to_a_clean_exit()
 
     assert calls == [(False, 0)]
     assert (gateway.signal.SIGINT, gateway.signal.SIG_IGN) in signal_calls

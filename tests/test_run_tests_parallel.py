@@ -20,6 +20,7 @@ POSIX-only: Windows has its own grandchild lifecycle (no shared session,
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import os
 import subprocess
@@ -185,3 +186,58 @@ def test_grandchild_leak_is_killed_by_runner(tmp_path: Path) -> None:
             f"diag={diag!r} test_pid={test_pid} test_pgid={test_pgid}; "
             f"runner output:\n{proc.stdout}"
         )
+
+
+def _run_file(tmp_path: Path, source: str, *args: str) -> tuple[int, str]:
+    """The exit code and output the runner gives a test file."""
+    root = Path(__file__).resolve().parent.parent
+    spec = importlib.util.spec_from_file_location("run_tests_parallel", root / "scripts" / "run_tests_parallel.py")
+    runner = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(runner)
+    probe = tmp_path / "test_probe.py"
+    probe.write_text(textwrap.dedent(source), encoding="utf-8")
+    _, rc, output, *_ = runner._run_one_file(probe, list(args), tmp_path, 60.0)
+    return rc, output
+
+
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize("args", [[], ["-qq"]])
+def test_a_file_whose_tests_end_the_process_fails(tmp_path: Path, args: list) -> None:
+    """os._exit(0) in a test looks like success, with the rest of the file never run."""
+    rc, output = _run_file(tmp_path, """
+        import os
+
+        def test_one():
+            pass
+
+        def test_exits():
+            os._exit(0)
+
+        def test_never_runs():
+            assert False
+    """, *args)
+    assert rc == 1
+    assert "ended before pytest was done" in output
+
+
+@pytest.mark.live_system_guard_bypass
+@pytest.mark.parametrize("source, args", [
+    ("def test_x(): pass", []),
+    ("def test_x(): pass", ["-q"]),
+    ("def test_x(): pass", ["-qq"]),
+    ("def test_x(): pass", ["-q", "-q"]),
+    ("def test_x(): pass", ["--quiet", "--quiet"]),
+    ("def test_x(): pass", ["--verbosity=-2"]),
+    ("def test_x(): pass", ["--junitxml=mine.xml"]),
+    ("def test_x(): pass", ["-v", "--color=yes"]),
+    ("def test_x(): pass", ["--collect-only", "-q"]),
+    ("def test_x(): pass", ["-k", "nothing_like_it"]),
+    ("x = 1", []),
+    ("import pytest\npytest.skip('no', allow_module_level=True)", []),
+    ("import pytest\n@pytest.mark.skip\ndef test_x(): pass", []),
+    ("import pytest\n@pytest.mark.xfail\ndef test_x(): assert False", []),
+    ("import atexit\natexit.register(print, 'bye')\ndef test_x(): pass", []),
+])
+def test_a_file_that_ran_to_its_end_passes(tmp_path: Path, source: str, args: list) -> None:
+    rc, output = _run_file(tmp_path, source, *args)
+    assert rc == 0, output

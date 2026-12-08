@@ -32,7 +32,7 @@ Environment:
     JANUS_TEST_WORKERS  Override worker count (default: os.cpu_count())
     JANUS_TEST_PATHS    Override discovery roots (colon-sep, default: 'tests')
 
-Exit code: 0 if every file's pytest exited 0; 1 otherwise.
+Exit code: 0 if every file's pytest ran to its end and exited 0; 1 otherwise.
 """
 
 from __future__ import annotations
@@ -42,6 +42,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, Future
@@ -247,6 +248,34 @@ def _kill_tree(proc: "subprocess.Popen", pgid: int | None = None) -> None:
 
 
 def _run_one_file(
+    file: Path,
+    pytest_args: List[str],
+    repo_root: Path,
+    file_timeout: float,
+) -> Tuple[Path, int, str, dict[str, int], float]:
+    """Run one test file; see ``_run_pytest``. A run that ended early is a failure.
+
+    A test that reaches ``os._exit(0)`` ends pytest as a "success", and the rest
+    of the file never runs. pytest writes its junit report when it is done, so
+    without one it wasn't. (Its output doesn't tell: ``-qq`` leaves out the totals.)
+    """
+    if any(arg.startswith("--junit") for arg in pytest_args):
+        return _run_pytest(file, pytest_args, repo_root, file_timeout)
+    with tempfile.TemporaryDirectory(prefix="janus-tests-", ignore_cleanup_errors=True) as where:
+        report = Path(where) / "report.xml"
+        fpath, rc, output, summary, wall = _run_pytest(
+            file, [*pytest_args, f"--junitxml={report}"], repo_root, file_timeout
+        )
+        if rc == 0 and not report.exists():
+            rc = 1
+            output += (
+                "\n(the process ended before pytest was done, with exit code 0: "
+                "does a test reach os._exit?)\n"
+            )
+    return fpath, rc, output, summary, wall
+
+
+def _run_pytest(
     file: Path,
     pytest_args: List[str],
     repo_root: Path,
