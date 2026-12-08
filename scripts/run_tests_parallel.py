@@ -32,7 +32,7 @@ Environment:
     JANUS_TEST_WORKERS  Override worker count (default: os.cpu_count())
     JANUS_TEST_PATHS    Override discovery roots (colon-sep, default: 'tests')
 
-Exit code: 0 if every file's pytest exited 0; 1 otherwise.
+Exit code: 0 if every file's pytest ran to its end and exited 0; 1 otherwise.
 """
 
 from __future__ import annotations
@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import subprocess
 import sys
 import threading
@@ -340,9 +341,26 @@ def _run_one_file(
         # Treat as a pass; surface info in a slightly distinct status
         # so the operator can spot it.
         rc = 0
+    elif rc == 0 and "-qq" not in pytest_args and not _ran_to_its_end(output):
+        # A test that reaches os._exit(0) ends pytest as a "success", and the
+        # rest of the file never runs.
+        rc = 1
+        output += (
+            "\n(the process ended before pytest reported its results, with exit "
+            "code 0: does a test reach os._exit?)\n"
+        )
     summary = _parse_pytest_summary(output)
     subproc_wall = time.monotonic() - subproc_start
     return file, rc, output, summary, subproc_wall
+
+
+def _ran_to_its_end(output: str) -> bool:
+    """Whether pytest got to print its closing ``12 passed, 3 skipped in 2.1s``."""
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", output)
+    return bool(re.search(
+        r"^(=+ )?(no tests |\d+(/\d+)? (tests? )?(passed|skipped|deselected|xfailed|xpassed|warnings?|collected)\b).* in \d",
+        plain, re.M,
+    ))
 
 
 def _parse_pytest_summary(output: str) -> dict[str, int]:
@@ -356,8 +374,6 @@ def _parse_pytest_summary(output: str) -> dict[str, int]:
     Returns a dict with keys ``passed``, ``failed``, ``skipped``, ``errors``,
     ``xfailed``, ``xpassed`` (only keys found in the output are present).
     """
-    import re
-
     result: dict[str, int] = {}
     # Walk backwards from the end — the summary line is always near the tail.
     for line in reversed(output.splitlines()):
