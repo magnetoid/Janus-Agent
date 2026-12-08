@@ -6,8 +6,8 @@ class-like tool-call names (``TodoTool_tool``, ``Patch_tool``,
 "Unknown tool" even though the target tool was registered under a
 snake_case name. The repair routine now normalizes CamelCase,
 strips trailing ``_tool`` / ``-tool`` / ``tool`` suffixes (up to
-twice to handle double-tacked suffixes like ``TodoTool_tool``), and
-falls back to fuzzy match.
+twice to handle double-tacked suffixes like ``TodoTool_tool``). A name
+that only resembles a tool is refused, never mapped to the look-alike.
 """
 from __future__ import annotations
 
@@ -56,10 +56,6 @@ class TestExistingBehaviorStillWorks:
 
     def test_space_to_underscore(self, repair):
         assert repair("write file") == "write_file"
-
-    def test_fuzzy_near_miss(self, repair):
-        # One-character typo — fuzzy match at 0.7 cutoff
-        assert repair("terminall") == "terminal"
 
     def test_unknown_returns_none(self, repair):
         assert repair("xyz_no_such_tool") is None
@@ -115,3 +111,30 @@ class TestEdgeCases:
     def test_very_long_name_does_not_match_by_accident(self, repair):
         # Fuzzy match should not claim a tool for something obviously unrelated.
         assert repair("ThisIsNotRemotelyARealToolName_tool") is None
+
+
+class TestLookAlikesAreRefused:
+    """The arguments belong to the tool that was named, not to a similar one."""
+
+    @pytest.mark.parametrize("name", [
+        "terminall",
+        "read_files",
+        "overwrite_file",     # would have run write_file
+        "browser_unclick",    # would have run browser_click
+    ])
+    def test_similar_name_is_not_another_tool(self, repair, name):
+        assert repair(name) is None
+
+    def test_error_names_the_similar_tool(self):
+        from agent.agent_runtime_helpers import unknown_tool_message
+
+        msg = unknown_tool_message("read_files", VALID)
+        assert "Did you mean: read_file" in msg
+        assert "nothing was run" in msg
+
+    def test_error_has_no_suggestion_when_nothing_is_close(self):
+        from agent.agent_runtime_helpers import unknown_tool_message
+
+        msg = unknown_tool_message("xyz_no_such", VALID)
+        assert "Did you mean" not in msg
+        assert "terminal" in msg
