@@ -296,7 +296,7 @@ With `background=true` the call returns a handle immediately instead of waiting:
 
 The child runs on a worker thread with its own session, and its transcript is written to that session after every tool call, so `janus delegations attach --follow` shows it live and a crash keeps what was done so far. When it finishes, the parent session receives an `[IMPORTANT: Background delegation 9f2c1a7b4e01 completed …]` message with the result, in the CLI, the TUI, or the chat that started it in the gateway. Until then the parent can carry on with other work, and `list_children` / `steer_child` / `stop_child` work on it like any other subagent.
 
-Background children deliberately survive what kills foreground ones: interrupting the parent, `/new`, or a gateway session being evicted. What does stop them is `stop_child`, `janus delegations stop`, the child's own timeout (`child_timeout_seconds`), or the process exiting. A restart cannot resume a half-finished child; such rows are marked `orphaned` and reported once, with the child session kept so the partial transcript is not lost.
+Background children deliberately survive what kills foreground ones: interrupting the parent, `/new`, or a gateway session being evicted. What does stop them is `stop_child`, `janus delegations stop`, the child's own timeout (`child_timeout_seconds`), or the process exiting. A child cut off that way is marked `orphaned` and reported once, and the agent can continue it with `delegate_task(resume="<id>")`: a new child picks up the same session, with the same goal and settings, up to three times. Children that ran in their own git worktree or through ACP cannot be resumed.
 
 It is **off by default** because a background child keeps spending after the turn ends:
 

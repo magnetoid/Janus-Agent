@@ -936,6 +936,8 @@ def _build_child_agent(
     # workspace hint in its prompt.
     workspace_path: Optional[str] = None,
     worktree_branch: Optional[str] = None,
+    # delegate_task(resume=...): the lost child's session, to continue in.
+    resume_session_id: Optional[str] = None,
 ):
     """
     Build a child AIAgent on the main thread (thread-safe construction).
@@ -1179,6 +1181,7 @@ def _build_child_agent(
         clarify_callback=None,
         thinking_callback=child_thinking_cb,
         session_db=getattr(parent_agent, "_session_db", None),
+        **({"session_id": resume_session_id} if resume_session_id else {}),
         parent_session_id=getattr(parent_agent, "session_id", None),
         providers_allowed=child_providers_allowed,
         providers_ignored=child_providers_ignored,
@@ -1447,6 +1450,55 @@ def _run_single_child(
     return entry
 
 
+def _resume_note(goal: str) -> str:
+    return (
+        "[System: The process running you stopped before you finished, and you have now been "
+        "restarted. Everything above is your own work so far. Continue from there and do not redo "
+        "what is finished. A tool call that has no result may still have taken effect: check before "
+        f"you repeat it.]\n\nYour task, unchanged:\n{goal}"
+    )
+
+
+def _lost_delegation(resume, parent_agent):
+    """``(row, error)`` for ``delegate_task(resume=...)``."""
+    from agent import background_delegation as _bg
+
+    db = _bg.get_manager(getattr(parent_agent, "_session_db", None)).db
+    did = str(resume).strip()
+    row = db.get_delegation(did)
+    # Only the conversation that started it (or its continuation after a
+    # compression, or the same chat) may pick it up and read its transcript.
+    if row:
+        caller = getattr(parent_agent, "session_id", None)
+        owner = row.get("parent_session_id")
+        chat = row["route"].get("session_key")
+        mine = bool(caller and owner) and (caller == owner or caller in db.get_compression_chain(owner))
+        if not mine and not (chat and chat == _bg.capture_route().get("session_key")):
+            row = None
+    if not row:
+        return None, f"No background delegation '{did}' was started from this conversation."
+    reason = _bg.not_resumable_reason(row)
+    if reason:
+        return None, f"Delegation {did} cannot be resumed: {reason}."
+    return row, None
+
+
+def _load_resume_history(children, row, parent_agent) -> None:
+    """Give the new child the conversation the lost one left behind."""
+    from agent import background_delegation as _bg
+
+    db = _bg.get_manager(getattr(parent_agent, "_session_db", None)).db
+    session_id = _resume_session(db, row)
+    for _i, _t, child in children:
+        child._resume_history = db.get_messages_as_conversation(session_id) if session_id else []
+
+
+def _resume_session(db, row) -> Optional[str]:
+    """The lost child's session; compression may have moved it on from the recorded one."""
+    child = row.get("child_session_id")
+    return db.get_compression_tip(child) if child else None
+
+
 def _done_when_note(criteria: list) -> str:
     if not criteria:
         return ""
@@ -1638,9 +1690,12 @@ def _run_child(
 
         def _run_with_thread_capture():
             _worker_thread_holder["t"] = threading.current_thread()
+            history = getattr(child, "_resume_history", None)
+            resuming = isinstance(history, list) and bool(history)
             return child.run_conversation(
-                user_message=goal + _done_when_note(criteria),
+                user_message=(_resume_note(goal) if resuming else goal) + _done_when_note(criteria),
                 task_id=child_task_id,
+                **({"conversation_history": history} if resuming else {}),
             )
 
         # The executor thread starts with an empty context: copy the caller's
@@ -2072,7 +2127,9 @@ def _recover_tasks_from_json_string(
     return parsed, None
 
 
-def _start_background_children(children, parent_agent, bg_cfg: Dict[str, Any]) -> str:
+def _start_background_children(
+    children, parent_agent, bg_cfg: Dict[str, Any], specs=None, resume_id: Optional[str] = None
+) -> str:
     """Hand already-built children to the background manager; return handles.
 
     Background children are detached from ``parent._active_children`` (a
@@ -2123,8 +2180,10 @@ def _start_background_children(children, parent_agent, bg_cfg: Dict[str, Any]) -
                 role=getattr(child, "_delegate_role", None),
                 model=getattr(child, "model", None),
                 route=route,
+                spec=(specs or {}).get(i),
+                resume_id=resume_id,
             )
-        except _bg.BackgroundLimitError as exc:
+        except (_bg.BackgroundLimitError, _bg.NotResumableError) as exc:
             error = f"Background delegation refused — {exc}."
             try:
                 child.close()
@@ -2241,6 +2300,7 @@ def delegate_task(
     isolation: Optional[str] = None,
     done_when: Optional[List[str]] = None,
     attempts: Any = None,
+    resume: Optional[str] = None,
 ) -> str:
     """
     Spawn one or more child agents to handle delegated tasks.
@@ -2255,6 +2315,10 @@ def delegate_task(
     ``attempts`` (needs ``delegation.worktree.max_attempts``) has that many
     children try the same goal, each in a worktree; ``chosen`` in the result
     names the first whose ``done_when`` commands passed.
+
+    ``resume`` names a background delegation that a crash or restart cut off;
+    it continues in the background from its own transcript, with the settings
+    it was started with.
 
     With ``background=True`` the children are started on worker threads
     and this call returns their handles at once; each result is delivered
@@ -2318,7 +2382,7 @@ def delegate_task(
 
     # Load config
     cfg = _load_config()
-    background = bool(background)
+    background = bool(background or resume)
     bg_cfg = cfg.get("background") if isinstance(cfg.get("background"), dict) else {}
     if background and not bg_cfg.get("enabled", False):
         return tool_error(
@@ -2326,6 +2390,17 @@ def delegate_task(
             "in config.yaml to let delegate_task(background=true) return a handle and "
             "deliver the result later; or call it without background to wait."
         )
+    lost: Optional[Dict[str, Any]] = None
+    if resume:
+        if goal or tasks:
+            return tool_error("Use resume on its own: the goal is the one the delegation was started with.")
+        lost, resume_error = _lost_delegation(resume, parent_agent)
+        if lost is None:
+            return tool_error(resume_error or "Nothing to resume.")
+        spec = lost["spec"]
+        goal, context, toolsets = lost["goal"], spec.get("context"), spec.get("toolsets")
+        role, profile, done_when = spec.get("role"), spec.get("profile"), spec.get("done_when")
+        acp_command = acp_args = isolation = attempts = None
     default_max_iter = cfg.get("max_iterations", DEFAULT_MAX_ITERATIONS)
     # Model-supplied max_iterations is ignored — the config value is authoritative
     # so users get predictable budgets. The kwarg is retained for internal callers
@@ -2456,6 +2531,13 @@ def delegate_task(
     from agent.verifier import Criterion, clean_commands
 
     routing_by_index: Dict[int, Dict[str, Any]] = {}
+    specs: Dict[int, Dict[str, Any]] = {}
+    resume_kwargs = {}
+    if lost is not None:
+        from agent import background_delegation as _bg
+
+        resume_kwargs["resume_session_id"] = _resume_session(
+            _bg.get_manager(getattr(parent_agent, "_session_db", None)).db, lost)
     try:
         for i, t in enumerate(task_list):
             task_acp_args = t.get("acp_args") if "acp_args" in t else None
@@ -2505,11 +2587,23 @@ def delegate_task(
                 ),
                 role=effective_role,
                 **wt_kwargs,
+                **resume_kwargs,
             )
             if wt:
                 child._delegate_worktree = wt
             commands = clean_commands(t.get("done_when") or done_when)
             child._completion_criteria = [Criterion(c, "parent", True) for c in commands]
+            # What was asked for, not what it resolved to: a resumed child is
+            # checked against the parent's tools and the config again.
+            specs[i] = {
+                "context": t.get("context"),
+                "toolsets": t.get("toolsets") or toolsets,
+                "role": t.get("role") or role,
+                "profile": t.get("profile") or profile,
+                "done_when": commands,
+                "worktree": wt is not None,
+                "acp": bool(t.get("acp_command") or acp_command or creds.get("command")),
+            }
             # Override with correct parent tool names (before child construction mutated global)
             child._delegate_saved_tool_names = _parent_tool_names
             budget = _profile_budget_usd(prof)
@@ -2528,7 +2622,10 @@ def delegate_task(
         _model_tools._last_resolved_tool_names = _parent_tool_names
 
     if background:
-        return _start_background_children(children, parent_agent, bg_cfg)
+        if lost is not None:
+            _load_resume_history(children, lost, parent_agent)
+        return _start_background_children(
+            children, parent_agent, bg_cfg, specs, lost["id"] if lost else None)
 
     if n_tasks == 1:
         # Single task -- run directly (no thread pool overhead)
@@ -3268,6 +3365,9 @@ def _build_dynamic_schema_overrides() -> dict:
         worktree_on = settings(_load_config())[0]
     except Exception:
         worktree_on = False
+    background_cfg = _load_config().get("background")
+    if isinstance(background_cfg, dict) and background_cfg.get("enabled"):
+        overrides_params["properties"]["resume"] = dict(_RESUME_PARAM)
     if worktree_on:
         overrides_params["properties"]["isolation"] = dict(_ISOLATION_PARAM)
         most = _max_attempts(_load_config())
@@ -3277,6 +3377,15 @@ def _build_dynamic_schema_overrides() -> dict:
         "description": _build_top_level_description(),
         "parameters": overrides_params,
     }
+
+
+_RESUME_PARAM = {
+    "type": "string",
+    "description": (
+        "Id of a background delegation that was lost in a crash or restart. It continues in the "
+        "background from where it stopped, with its original goal and settings. Pass nothing else."
+    ),
+}
 
 
 _ISOLATION_PARAM = {
@@ -3517,6 +3626,7 @@ registry.register(
         isolation=args.get("isolation"),
         attempts=args.get("attempts"),
         done_when=args.get("done_when"),
+        resume=args.get("resume"),
     ),
     check_fn=check_delegate_requirements,
     emoji="🔀",
