@@ -18,6 +18,12 @@ from gateway.restart import (
 )
 
 
+@pytest.fixture(autouse=True)
+def _no_launchd_job(monkeypatch):
+    """What this machine's own launchd has loaded is no part of these tests."""
+    monkeypatch.setattr(gateway_cli, "_launchd_job_loaded", lambda domain: False)
+
+
 class TestUserSystemdPrivateSocketPreflight:
     def test_preflight_accepts_private_socket_without_dbus_bus(self, monkeypatch):
         monkeypatch.setattr(gateway_cli, "_ensure_user_systemd_env", lambda: None)
@@ -243,8 +249,16 @@ class TestSystemdServiceRefresh:
 
         monkeypatch.setattr("gateway.run.start_gateway", fake_start_gateway)
 
-        gateway_cli.run_gateway()
+        # run_gateway ends in os._exit, which would end this pytest too, as a success.
+        def fake_exit(code):
+            raise SystemExit(code)
 
+        monkeypatch.setattr(gateway_cli.os, "_exit", fake_exit)
+
+        with pytest.raises(SystemExit) as done:
+            gateway_cli.run_gateway()
+
+        assert done.value.code == 0
         assert unit_path.read_text(encoding="utf-8") == "new unit\n"
         assert ["systemctl", "--user", "daemon-reload"] in calls
 
