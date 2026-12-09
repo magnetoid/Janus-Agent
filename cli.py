@@ -16248,6 +16248,9 @@ def main(
     
     # Handle single query mode
     if query or image:
+        if quiet or not (sys.stdin and sys.stdin.isatty()):
+            from tools.approval import mark_unattended_query
+            mark_unattended_query()
         query, single_query_images = _collect_query_images(query, image)
         # Kanban workers spawn with ``janus chat -q "work kanban task <id>"``;
         # the actual task description lives in the task body. Mirror the
