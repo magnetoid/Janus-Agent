@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ 閘道重新啟動已在進行中……"
     restarting:            "♻ 正在重新啟動閘道。如果 60 秒內未收到通知，請在主控台執行 `janus gateway restart` 重新啟動。"
+    waiting:               "⏳ 將在 {count} 個執行中的任務完成後重新啟動。在此期間 Janus 會繼續運作。傳送 `/restart now` 可立即重新啟動。"
 
   resume:
     db_unavailable:        "工作階段資料庫無法使用。"

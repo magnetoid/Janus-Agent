@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ Az átjáró újraindítása már folyamatban van..."
     restarting:            "♻ Átjáró újraindítása. Ha 60 másodpercen belül nem kapsz értesítést, indítsd újra a konzolból a `janus gateway restart` paranccsal."
+    waiting:               "⏳ Az újraindítás {count} futó feladat befejezésére vár. A Janus addig is dolgozik. Azonnali újraindításhoz küldd: `/restart now`."
 
   resume:
     db_unavailable:        "A munkamenet-adatbázis nem érhető el."

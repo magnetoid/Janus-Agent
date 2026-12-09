@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ Gateway yeniden başlatma zaten sürüyor..."
     restarting:            "♻ Gateway yeniden başlatılıyor. 60 saniye içinde bildirim almazsanız konsoldan `janus gateway restart` ile yeniden başlatın."
+    waiting:               "⏳ Yeniden başlatma, çalışan {count} görevin bitmesini bekliyor. Janus bu sırada çalışmaya devam ediyor. Hemen yeniden başlatmak için `/restart now` gönderin."
 
   resume:
     db_unavailable:        "Oturum veritabanı kullanılamıyor."

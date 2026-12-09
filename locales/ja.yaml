@@ -224,6 +224,7 @@ gateway:
   restart:
     in_progress:           "⏳ ゲートウェイの再起動はすでに進行中です..."
     restarting:            "♻ ゲートウェイを再起動しています。60 秒以内に通知が届かない場合は、コンソールで `janus gateway restart` を実行してください。"
+    waiting:               "⏳ 実行中のタスク {count} 件の完了を待って再起動します。その間も Janus は動作を続けます。すぐに再起動するには `/restart now` を送信してください。"
 
   resume:
     db_unavailable:        "セッションデータベースは利用できません。"

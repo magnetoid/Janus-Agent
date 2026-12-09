@@ -11276,6 +11276,15 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
             # we escalate to ``systemctl restart`` / SIGTERM.
             _drain_budget = max(_drain_budget, 30.0) + 15.0
 
+            def _budget_for(gateway_pid: int) -> float:
+                """Plus the time that gateway may first wait for running work."""
+                try:
+                    from janus_cli.gateway import _restart_wait_for_pid
+
+                    return _drain_budget + _restart_wait_for_pid(gateway_pid)
+                except Exception:
+                    return _drain_budget
+
             restarted_services = []
             killed_pids = set()
             relaunched_profiles = []
@@ -11355,12 +11364,13 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
 
                             _graceful_ok = False
                             if _main_pid > 0:
+                                _budget = _budget_for(_main_pid)
                                 print(
-                                    f"  → {svc_name}: draining (up to {int(_drain_budget)}s)..."
+                                    f"  → {svc_name}: draining (up to {int(_budget)}s)..."
                                 )
                                 _graceful_ok = _graceful_restart_via_sigusr1(
                                     _main_pid,
-                                    drain_timeout=_drain_budget,
+                                    drain_timeout=_budget,
                                 )
 
                             if _graceful_ok:
@@ -11562,7 +11572,11 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
                 if proc.pid in manual_pids
             }
             for pid, proc in profile_processes.items():
-                if not launch_detached_profile_gateway_restart(proc.profile, pid):
+                _budget = _budget_for(pid)
+                # The extra minute is for the SIGTERM below, if it comes to that.
+                if not launch_detached_profile_gateway_restart(
+                    proc.profile, pid, exit_timeout=_budget + 60.0
+                ):
                     continue
                 # Prefer a graceful SIGUSR1 drain so in-flight agent runs
                 # finish before the watcher respawns the gateway.  If the
@@ -11571,7 +11585,7 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
                 # still sees the exit and relaunches either way.
                 drained = _graceful_restart_via_sigusr1(
                     pid,
-                    drain_timeout=_drain_budget,
+                    drain_timeout=_budget,
                 )
                 if not drained:
                     try:

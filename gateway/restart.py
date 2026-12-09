@@ -11,6 +11,15 @@ DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT = float(
 )
 
 
+def parse_restart_wait_for_work(raw: object) -> float:
+    """Seconds a restart may wait for running work; anything invalid is 0 (off)."""
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        return 0.0
+    return value if 0.0 < value < float("inf") else 0.0
+
+
 def parse_restart_drain_timeout(raw: object) -> float:
     """Parse a configured drain timeout, falling back to the shared default."""
     try:

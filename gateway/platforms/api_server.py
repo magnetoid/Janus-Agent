@@ -3704,7 +3704,23 @@ class APIServerAdapter(BasePlatformAdapter):
         self._a2a_tasks.put(task)
         return web.json_response(a2a_protocol.rpc_result(rid, task))
 
-    async def _run_agent(
+    # Chat and session runs; /v1/runs are in _active_run_tasks.
+    _runs_in_progress = 0
+
+    def active_run_count(self) -> int:
+        """Agent runs in progress, so a restart can wait for them."""
+        return self._runs_in_progress + sum(
+            not task.done() for task in list(self._active_run_tasks.values())
+        )
+
+    async def _run_agent(self, *args, **kwargs) -> tuple:
+        self._runs_in_progress += 1
+        try:
+            return await self._run_agent_inner(*args, **kwargs)
+        finally:
+            self._runs_in_progress -= 1
+
+    async def _run_agent_inner(
         self,
         user_message: str,
         conversation_history: List[Dict[str, str]],

@@ -1171,6 +1171,7 @@ from gateway.restart import (
     DEFAULT_GATEWAY_RESTART_DRAIN_TIMEOUT,
     GATEWAY_SERVICE_RESTART_EXIT_CODE,
     parse_restart_drain_timeout,
+    parse_restart_wait_for_work,
 )
 
 
@@ -1189,6 +1190,9 @@ logger = logging.getLogger(__name__)
 # session from bypassing the "already running" guard during the async gap
 # between the guard check and actual agent creation.
 _AGENT_PENDING_SENTINEL = object()
+
+# Name prefix of the asyncio tasks that run /background prompts.
+_BACKGROUND_PROMPT_TASK = "background-prompt:"
 
 
 def _resolve_runtime_agent_kwargs() -> dict:
