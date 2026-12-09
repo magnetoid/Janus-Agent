@@ -105,11 +105,27 @@ SUPPORTED_POOL_STRATEGIES = {
 
 # Cooldown before retrying an exhausted credential.
 # Transient 401 auth failures cool down briefly so single-key setups can recover.
-# 429 (rate-limited), 402 (billing/quota), and other failures cool down after 1 hour.
+# 429 (usage limit), 402 (billing/quota), and other failures cool down after 1 hour.
+# A 429 that is only a short throttle starts at 30 seconds and backs off, up to that
+# hour, while the same key keeps being throttled.
 # Provider-supplied reset_at timestamps override these defaults.
 EXHAUSTED_TTL_401_SECONDS = 5 * 60           # 5 minutes
 EXHAUSTED_TTL_429_SECONDS = 60 * 60          # 1 hour
 EXHAUSTED_TTL_DEFAULT_SECONDS = 60 * 60      # 1 hour
+THROTTLE_TTL_SECONDS = 30
+THROTTLE_BACKOFF = 4
+
+# Words in a 429 that mean an allowance is used up, not that calls came too fast.
+_USED_UP_MARKERS = (
+    "usage limit", "usage_limit", "usagelimit", "quota", "credit", "billing",
+    "daily", "weekly", "monthly", "per day", "per week", "per month",
+    "requests_per_day", "tokens_per_day",
+)
+
+# (provider, credential id) -> (throttles in a row, when the last cooldown ended).
+# Process-wide, because every agent loads its own pool.
+_throttle_strikes: Dict[Tuple[str, str], Tuple[int, float]] = {}
+_throttle_lock = threading.Lock()
 
 # Pool key prefix for custom OpenAI-compatible endpoints.
 # Custom endpoints all share provider='custom' but are keyed by their
@@ -228,6 +244,33 @@ def _exhausted_ttl(error_code: Optional[int]) -> int:
     if error_code == 429:
         return EXHAUSTED_TTL_429_SECONDS
     return EXHAUSTED_TTL_DEFAULT_SECONDS
+
+
+def _is_short_throttle(status_code: Optional[int], normalized_error: Dict[str, Any]) -> bool:
+    """A 429 that says neither when it ends nor that an allowance is used up."""
+    if status_code != 429 or normalized_error.get("reset_at") is not None:
+        return False
+    text = f"{normalized_error.get('reason', '')} {normalized_error.get('message', '')}".lower()
+    return not any(marker in text for marker in _USED_UP_MARKERS)
+
+
+def _next_throttle_cooldown(provider: str, credential_id: str) -> float:
+    """Seconds to bench a throttled key: longer each time it happens again.
+
+    Rotation alone does not count as a retry, so without the back-off two
+    throttled keys would take turns for ever.
+    """
+    key = (provider, credential_id)
+    now = time.time()
+    with _throttle_lock:
+        strikes, ended_at = _throttle_strikes.get(key, (0, 0.0))
+        if now - ended_at > EXHAUSTED_TTL_429_SECONDS:
+            strikes = 0
+        cooldown = min(
+            THROTTLE_TTL_SECONDS * THROTTLE_BACKOFF ** strikes, EXHAUSTED_TTL_429_SECONDS
+        )
+        _throttle_strikes[key] = (strikes + 1, now + cooldown)
+    return float(cooldown)
 
 
 def _parse_absolute_timestamp(value: Any) -> Optional[float]:
@@ -500,6 +543,10 @@ class CredentialPool:
             terminal_status = STATUS_DEAD
         else:
             terminal_status = STATUS_EXHAUSTED
+            if _is_short_throttle(status_code, normalized_error):
+                normalized_error["reset_at"] = time.time() + _next_throttle_cooldown(
+                    self.provider, entry.id
+                )
         updated = replace(
             entry,
             last_status=terminal_status,
