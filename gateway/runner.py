@@ -82,9 +82,7 @@ class GatewayRunner:
         self._busy_input_mode = self._load_busy_input_mode()
         self._busy_text_mode = self._load_busy_text_mode()
         self._restart_drain_timeout = self._load_restart_drain_timeout()
-        self._restart_wait_for_work = parse_restart_wait_for_work(
-            cfg_get(_load_gateway_runtime_config(), "agent", "restart_wait_for_work", default=0)
-        )
+        self._restart_wait_for_work = self._read_restart_wait_for_work()
         self._provider_routing = self._load_provider_routing()
         self._fallback_model = self._load_fallback_model()
 
@@ -2616,10 +2614,26 @@ class GatewayRunner:
         except Exception as e:
             logger.debug("Failed to launch systemd planned-restart helper: %s", e)
 
+    def _read_restart_wait_for_work(self) -> float:
+        """agent.restart_wait_for_work as config.yaml says it now.
+
+        Read again on every restart request, so a value changed after the
+        gateway started applies to the next restart (the CLI reads the same
+        file to say whether it is waiting). A failed read keeps the last value.
+        """
+        try:
+            return parse_restart_wait_for_work(
+                cfg_get(_load_gateway_runtime_config(), "agent", "restart_wait_for_work", default=0)
+            )
+        except Exception:
+            logger.debug("Could not read agent.restart_wait_for_work", exc_info=True)
+            return getattr(self, "_restart_wait_for_work", 0.0)
+
     def request_restart(self, *, detached: bool = False, via_service: bool = False) -> bool:
         if self._restart_task_started:
             return False
         self._restart_task_started = True
+        self._restart_wait_for_work = self._read_restart_wait_for_work()
         self._restart_waiting = (
             self._restart_wait_for_work > 0
             and not self._restart_skip_wait

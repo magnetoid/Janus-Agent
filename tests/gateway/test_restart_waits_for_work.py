@@ -22,6 +22,7 @@ def _no_cron_jobs(monkeypatch):
 def _waiting_runner(wait=30.0):
     runner, adapter = make_restart_runner()
     runner._restart_wait_for_work = wait
+    runner._read_restart_wait_for_work = lambda: wait
     runner.stop = AsyncMock()
     return runner
 
@@ -203,4 +204,43 @@ async def test_restart_now_skips_the_wait_the_first_time(monkeypatch, tmp_path):
     runner = _waiting_runner()
     runner._running_agents["chat"] = MagicMock()
     await runner._handle_restart_command(_restart_event("/restart now"))
+    await _until(lambda: runner.stop.await_count)
+
+
+# -- the wait is read when the restart is asked for -----------------------
+
+
+@pytest.mark.asyncio
+async def test_wait_set_after_start_applies_to_next_restart(gateway_home):
+    """Turning the wait on must work for the very next restart.
+
+    The gateway used to read the setting only when it started, so the first
+    restart after `janus config set agent.restart_wait_for_work 600` still
+    interrupted running work while the CLI said it was waiting.
+    """
+    runner, _ = make_restart_runner()
+    runner._restart_wait_for_work = 0.0
+    runner.stop = AsyncMock()
+    (gateway_home / "config.yaml").write_text(
+        "agent:\n  restart_wait_for_work: 30\n", encoding="utf-8"
+    )
+    runner._running_agents["chat"] = MagicMock()
+    runner.request_restart()
+    await asyncio.sleep(0.2)
+    assert runner._restart_waiting is True
+    runner.stop.assert_not_awaited()
+    runner._running = False
+
+
+@pytest.mark.asyncio
+async def test_wait_turned_off_after_start_restarts_at_once(gateway_home):
+    runner, _ = make_restart_runner()
+    runner._restart_wait_for_work = 30.0
+    runner.stop = AsyncMock()
+    (gateway_home / "config.yaml").write_text(
+        "agent:\n  restart_wait_for_work: 0\n", encoding="utf-8"
+    )
+    runner._running_agents["chat"] = MagicMock()
+    runner.request_restart()
+    assert runner._restart_requested is True
     await _until(lambda: runner.stop.await_count)
