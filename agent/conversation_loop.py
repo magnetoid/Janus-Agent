@@ -27,6 +27,7 @@ import time
 import uuid
 from typing import Any, Dict, List, Optional
 
+from agent.agent_runtime_helpers import unknown_tool_message
 from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.context_compressor import SUMMARY_END_MARKER
 from agent.display import KawaiiSpinner, compose_spinner_message
@@ -3945,7 +3946,6 @@ def _run_conversation_inner(
                     agent._invalid_tool_retries += 1
 
                     # Return helpful error to model — model can agent-correct next turn
-                    available = ", ".join(sorted(agent.valid_tool_names))
                     invalid_name = invalid_tool_calls[0]
                     invalid_preview = invalid_name[:80] + "..." if len(invalid_name) > 80 else invalid_name
                     agent._buffer_vprint(f"⚠️  Unknown tool '{invalid_preview}' — sending error to model for agent-correction ({agent._invalid_tool_retries}/3)")
@@ -3968,7 +3968,7 @@ def _run_conversation_inner(
                     messages.append(assistant_msg)
                     for tc in assistant_message.tool_calls:
                         if tc.function.name not in agent.valid_tool_names:
-                            content = f"Tool '{tc.function.name}' does not exist. Available tools: {available}"
+                            content = unknown_tool_message(tc.function.name, agent.valid_tool_names)
                         else:
                             content = "Skipped: another tool call in this turn used an invalid name. Please retry this tool call."
                         messages.append({

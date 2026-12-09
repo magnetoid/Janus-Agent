@@ -1821,7 +1821,7 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
 
     Models sometimes emit variants of a tool name that differ only
     in casing, separators, or class-like suffixes. Normalize
-    aggressively before falling back to fuzzy match:
+    the spelling, but never guess a different tool:
 
     1. Lowercase direct match.
     2. Lowercase + hyphens/spaces -> underscores.
@@ -1830,7 +1830,11 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
        Claude-style models sometimes tack on (TodoTool_tool ->
        TodoTool -> Todo -> todo). Applied twice so double-tacked
        suffixes like ``TodoTool_tool`` reduce all the way.
-    5. Fuzzy match (difflib, cutoff=0.7).
+
+    A name that is merely *similar* to a tool is refused. The arguments were
+    written for the tool the model named, so running a look-alike
+    (``kanban_unlink`` -> ``kanban_link``) does something nobody asked for.
+    ``unknown_tool_message`` puts the look-alikes in the error instead.
 
     See #14784 for the original reports (TodoTool_tool, Patch_tool,
     BrowserClick_tool were all returning "Unknown tool" before).
@@ -1838,7 +1842,6 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
     Returns the repaired name if found in valid_tool_names, else None.
     """
     import re
-    from difflib import get_close_matches
 
     if not tool_name:
         return None
@@ -1881,12 +1884,17 @@ def repair_tool_call(agent, tool_name: str) -> str | None:
         if c and c in agent.valid_tool_names:
             return c
 
-    # Fuzzy match as last resort.
-    matches = get_close_matches(lowered, agent.valid_tool_names, n=1, cutoff=0.7)
-    if matches:
-        return matches[0]
-
     return None
+
+
+def unknown_tool_message(tool_name: str, valid_tool_names) -> str:
+    """The tool result for a name that is not a tool: what to call instead."""
+    from difflib import get_close_matches
+
+    names = sorted(valid_tool_names)
+    close = get_close_matches((tool_name or "").lower(), names, n=3, cutoff=0.7)
+    hint = f" Did you mean: {', '.join(close)}?" if close else ""
+    return f"Tool '{tool_name}' does not exist, so nothing was run.{hint} Available tools: {', '.join(names)}"
 
 
 
@@ -2476,6 +2484,7 @@ __all__ = [
     "switch_model",
     "invoke_tool",
     "repair_tool_call",
+    "unknown_tool_message",
     "sanitize_api_messages",
     "looks_like_codex_intermediate_ack",
     "copy_reasoning_content_for_api",
