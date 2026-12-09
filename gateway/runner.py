@@ -2619,15 +2619,36 @@ class GatewayRunner:
 
         Read again on every restart request, so a value changed after the
         gateway started applies to the next restart (the CLI reads the same
-        file to say whether it is waiting). A failed read keeps the last value.
+        file to say whether it is waiting). A file that cannot be read or
+        parsed keeps the last value; the shared config loaders turn such a
+        file into ``{}``, which would silently switch the wait off.
         """
+        previous = getattr(self, "_restart_wait_for_work", 0.0)
+        cfg_path = _janus_home / "config.yaml"
         try:
+            if not cfg_path.exists():
+                return 0.0
+            import yaml
+
+            with open(cfg_path, encoding="utf-8") as fh:
+                cfg = yaml.safe_load(fh)
+            if cfg is None:
+                return 0.0
+            if not isinstance(cfg, dict):
+                raise ValueError("config.yaml is not a mapping")
+            from janus_cli.config import _expand_env_vars
+
+            cfg = _expand_env_vars(cfg)
             return parse_restart_wait_for_work(
-                cfg_get(_load_gateway_runtime_config(), "agent", "restart_wait_for_work", default=0)
+                cfg_get(cfg, "agent", "restart_wait_for_work", default=0)
             )
         except Exception:
-            logger.debug("Could not read agent.restart_wait_for_work", exc_info=True)
-            return getattr(self, "_restart_wait_for_work", 0.0)
+            logger.warning(
+                "Could not read agent.restart_wait_for_work; keeping %.0fs",
+                previous,
+                exc_info=True,
+            )
+            return previous
 
     def request_restart(self, *, detached: bool = False, via_service: bool = False) -> bool:
         if self._restart_task_started:

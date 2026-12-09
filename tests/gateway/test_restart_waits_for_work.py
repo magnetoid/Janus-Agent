@@ -244,3 +244,22 @@ async def test_wait_turned_off_after_start_restarts_at_once(gateway_home):
     runner.request_restart()
     assert runner._restart_requested is True
     await _until(lambda: runner.stop.await_count)
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["agent: [unclosed\n", "just a string\n"],
+    ids=["malformed-yaml", "not-a-mapping"],
+)
+def test_unreadable_config_keeps_the_last_wait(gateway_home, text):
+    runner, _ = make_restart_runner()
+    runner._restart_wait_for_work = 30.0
+    (gateway_home / "config.yaml").write_text(text, encoding="utf-8")
+    assert runner._read_restart_wait_for_work() == 30.0
+
+
+def test_config_without_the_key_turns_the_wait_off(gateway_home):
+    runner, _ = make_restart_runner()
+    runner._restart_wait_for_work = 30.0
+    (gateway_home / "config.yaml").write_text("agent:\n  max_turns: 90\n", encoding="utf-8")
+    assert runner._read_restart_wait_for_work() == 0.0
