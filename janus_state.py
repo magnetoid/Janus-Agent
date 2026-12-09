@@ -342,7 +342,9 @@ CREATE TABLE IF NOT EXISTS delegations (
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
     finished_at REAL,
-    delivered_at REAL
+    delivered_at REAL,
+    spec TEXT,
+    resumes INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE INDEX IF NOT EXISTS idx_delegations_status ON delegations(status, created_at DESC);
@@ -4714,6 +4716,10 @@ class SessionDB:
                 d["route"] = {}
         else:
             d["route"] = {}
+        try:
+            d["spec"] = json.loads(d["spec"]) if d.get("spec") else None
+        except (ValueError, TypeError):
+            d["spec"] = None
         d["stop_requested"] = bool(d.get("stop_requested"))
         return d
 
@@ -4729,8 +4735,13 @@ class SessionDB:
         route: Optional[Dict[str, Any]] = None,
         pid: Optional[int] = None,
         now: Optional[float] = None,
+        spec: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Record a background child that has just been started. Returns its id."""
+        """Record a background child that has just been started. Returns its id.
+
+        ``spec`` is how the child was asked for (toolsets, context, ...), so
+        that it can be started again the same way after a crash.
+        """
         did = uuid.uuid4().hex[:12]
         ts = time.time() if now is None else now
         route_json = json.dumps(route, ensure_ascii=False) if route else None
@@ -4739,13 +4750,45 @@ class SessionDB:
             conn.execute(
                 "INSERT INTO delegations (id, parent_session_id, child_session_id, "
                 "subagent_id, goal, role, model, route, pid, status, stop_requested, "
-                "created_at, updated_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, ?, ?)",
+                "created_at, updated_at, spec) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'running', 0, ?, ?, ?)",
                 (did, parent_session_id, child_session_id, subagent_id, goal, role,
-                 model, route_json, pid, ts, ts),
+                 model, route_json, pid, ts, ts,
+                 json.dumps(spec, ensure_ascii=False) if spec is not None else None),
             )
         self._execute_write(_do)
         return did
+
+    def restart_delegation(
+        self,
+        delegation_id: str,
+        *,
+        pid: int,
+        max_resumes: int,
+        parent_session_id: Optional[str] = None,
+        child_session_id: Optional[str] = None,
+        subagent_id: Optional[str] = None,
+        model: Optional[str] = None,
+        route: Optional[Dict[str, Any]] = None,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Take over a lost delegation. False if another caller already did."""
+        ts = time.time() if now is None else now
+        route_json = json.dumps(route, ensure_ascii=False) if route else None
+
+        def _do(conn):
+            cur = conn.execute(
+                "UPDATE delegations SET status = 'running', pid = ?, resumes = resumes + 1, "
+                "parent_session_id = COALESCE(?, parent_session_id), "
+                "child_session_id = COALESCE(?, child_session_id), "
+                "subagent_id = ?, model = COALESCE(?, model), route = COALESCE(?, route), "
+                "error = NULL, finished_at = NULL, delivered_at = NULL, updated_at = ? "
+                "WHERE id = ? AND status = 'orphaned' AND stop_requested = 0 AND resumes < ?",
+                (pid, parent_session_id, child_session_id, subagent_id, model, route_json,
+                 ts, delegation_id, max_resumes),
+            )
+            return cur.rowcount > 0
+        return bool(self._execute_write(_do))
 
     def get_delegation(self, delegation_id: str) -> Optional[Dict[str, Any]]:
         # Read under the lock: the stop-poller thread calls this while another

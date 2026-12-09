@@ -20,10 +20,10 @@
   database: it sets ``stop_requested`` and the owning manager's poller
   interrupts the child.
 
-A process restart cannot resume a half-run child (the agent loop is not
-re-entrant), so ``reconcile_orphans`` marks rows whose worker pid is gone
-as ``orphaned`` and announces them once, pointing at the child session
-that holds whatever transcript was produced.
+A process restart kills a half-run child, so ``reconcile_orphans`` marks rows
+whose worker pid is gone as ``orphaned`` and announces them once. The parent
+can then call ``delegate_task(resume="<id>")``: a new child with the same
+settings picks up the lost one's session, and with it the conversation so far.
 
 Background children are deliberately **not** in ``parent._active_children``:
 a parent interrupt, ``/new`` or gateway cache eviction must not kill them.
@@ -43,6 +43,8 @@ logger = logging.getLogger(__name__)
 DEFAULT_MAX_RUNNING = 3
 DEFAULT_POLL_INTERVAL_S = 5.0
 SUMMARY_LIMIT = 4000
+# A task that takes its process down with it must not be restarted for ever.
+MAX_RESUMES = 3
 
 _STATUS_MAP = {
     "completed": "completed",
@@ -55,6 +57,28 @@ _STATUS_MAP = {
 
 class BackgroundLimitError(RuntimeError):
     """Raised by :meth:`BackgroundDelegationManager.start` at the running cap."""
+
+
+class NotResumableError(RuntimeError):
+    """Raised when a lost delegation cannot be picked up again."""
+
+
+def not_resumable_reason(row: Dict[str, Any]) -> Optional[str]:
+    """Why this delegation cannot be resumed, or None when it can."""
+    spec = row.get("spec")
+    if row.get("status") != "orphaned":
+        return f"it is {row.get('status')}; only one lost in a crash or restart can be resumed"
+    if row.get("stop_requested"):
+        return "it was asked to stop"
+    if not isinstance(spec, dict):
+        return "it was started before resuming was supported"
+    if spec.get("worktree"):
+        return "it ran in its own git worktree; its work so far is on a janus/delegate/ branch"
+    if spec.get("acp"):
+        return "it ran in an external ACP program, which keeps its own conversation"
+    if int(row.get("resumes") or 0) >= MAX_RESUMES:
+        return f"it was already resumed {MAX_RESUMES} times"
+    return None
 
 
 def _default_queue() -> "queue.Queue":
@@ -93,7 +117,9 @@ def format_delegation_notification(evt: Dict[str, Any]) -> str:
             f"[IMPORTANT: Background delegation {did} was lost: the process running it "
             f"exited before it finished.\nGoal: {goal}\n"
             f"Whatever it produced is in session {child} "
-            f"(`janus delegations attach {did}`). Re-delegate if the work still matters.]"
+            f"(`janus delegations attach {did}`). "
+            + (f"To continue it where it stopped, call delegate_task(resume=\"{did}\").]"
+               if evt.get("resumable") else "Re-delegate if the work still matters.]")
         )
     body = _clip(evt.get("summary") or "")
     error = evt.get("error")
@@ -160,8 +186,13 @@ class BackgroundDelegationManager:
         role: Optional[str] = None,
         model: Optional[str] = None,
         route: Optional[Dict[str, Any]] = None,
+        spec: Optional[Dict[str, Any]] = None,
+        resume_id: Optional[str] = None,
     ) -> Dict[str, Any]:
-        """Record the handle, start the worker thread, return the handle."""
+        """Record the handle, start the worker thread, return the handle.
+
+        ``resume_id`` reuses that lost delegation's row instead of a new one.
+        """
         with self._lock:
             if len(self._running) >= self._max_running:
                 raise BackgroundLimitError(
@@ -169,17 +200,22 @@ class BackgroundDelegationManager:
                     f"(delegation.background.max_running={self._max_running})"
                 )
             child_session_id = _as_str(getattr(child, "session_id", None))
-            did = self._db.create_delegation(
-                goal=goal,
+            common = dict(
                 parent_session_id=_as_str(getattr(parent_agent, "session_id", None)),
                 child_session_id=child_session_id,
                 subagent_id=_as_str(getattr(child, "_subagent_id", None)),
-                role=_as_str(role),
                 model=_as_str(model),
                 route=dict(route or {}),
                 pid=self._pid,
                 now=self._clock(),
             )
+            if resume_id:
+                did = resume_id
+                if not self._db.restart_delegation(did, max_resumes=MAX_RESUMES, **common):
+                    raise NotResumableError(f"delegation {did} is already being resumed")
+            else:
+                did = self._db.create_delegation(
+                    goal=goal, role=_as_str(role), spec=spec, **common)
             record = {
                 "id": did, "child": child, "parent": parent_agent, "goal": goal,
                 "route": dict(route or {}), "child_session_id": child_session_id,
@@ -358,6 +394,7 @@ class BackgroundDelegationManager:
             "error": row.get("error"),
             "child_session_id": row.get("child_session_id"),
             "parent_session_id": row.get("parent_session_id"),
+            "resumable": not_resumable_reason(row) is None,
         }
         for key in ("session_key", "platform", "chat_id", "chat_type", "thread_id",
                     "user_id", "user_name", "message_id"):

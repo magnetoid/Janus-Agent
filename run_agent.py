@@ -4884,6 +4884,7 @@ class AIAgent:
             done_when=function_args.get("done_when"),
             isolation=function_args.get("isolation"),
             attempts=function_args.get("attempts"),
+            resume=function_args.get("resume"),
         )
 
     def _invoke_tool(self, function_name: str, function_args: dict, effective_task_id: str,
