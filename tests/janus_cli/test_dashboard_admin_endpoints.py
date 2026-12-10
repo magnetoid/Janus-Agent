@@ -335,6 +335,14 @@ class TestSessionManagementEndpoints:
         db.end_session("parent-b", "branched")
         time.sleep(0.01)
         db.create_session(session_id="branch-1", source="cli", parent_session_id="parent-b")
+        # A TUI branch keeps its parent live and is found by its marker.
+        db.create_session(session_id="tui-root", source="tui")
+        db.create_session(
+            session_id="tui-branch",
+            source="tui",
+            parent_session_id="tui-root",
+            model_config={"_branched_from": "tui-root"},
+        )
         listed = Counter(
             str(s.get("source") or "cli")
             for s in db.list_sessions_rich(limit=10000, include_archived=True)
@@ -344,6 +352,7 @@ class TestSessionManagementEndpoints:
         body = self.client.get("/api/sessions/stats").json()
         assert body["by_source"] == dict(listed)
         assert body["by_source"]["telegram"] == 2
+        assert body["by_source"]["tui"] == 2
 
     def test_stats_does_not_load_every_session(self, monkeypatch):
         """Loading every session with previews took 36 s on a 2.7 GB store and
