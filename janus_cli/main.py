@@ -14782,9 +14782,10 @@ Examples:
             print("\n  No agent-created skills in the graph yet.\n")
             return
         print(f"\n  Skill graph ({len(names)} node(s)):")
+        assessments = sg.assess_all(names)
         for name in names:
             node = sg.get_node(name) or {}
-            a = sg.assess_promotability(name)
+            a = assessments[name]
             mark = "▲ promotable" if a["promotable"] else ("⚠ refine" if a["refinement_needed"] else "· stable")
             deps = sg.dependencies_of(name)
             dep_s = f"  ← needs {', '.join(deps)}" if deps else ""

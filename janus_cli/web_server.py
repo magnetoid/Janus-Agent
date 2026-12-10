@@ -1508,7 +1508,8 @@ def _messaging_platform_catalog() -> tuple[dict[str, Any], ...]:
     seen: set[str] = set()
     entries: list[dict[str, Any]] = []
 
-    for member in Platform.__members__.values():
+    # A copy: another thread may look up a plugin platform, which adds a member.
+    for member in list(Platform.__members__.values()):
         if member.value == "local":
             continue
         if member.value in seen:
@@ -1660,18 +1661,24 @@ def _messaging_env_info(key: str) -> dict[str, Any]:
     }
 
 
-def _gateway_platform_config(platform_id: str):
+def _gateway_platform_config(platform_id: str, config=None):
     from gateway.config import Platform, load_gateway_config
 
-    config = load_gateway_config()
+    if config is None:
+        config = load_gateway_config()
     platform = Platform(platform_id)
     platform_config = config.platforms.get(platform)
     return config, platform, platform_config
 
 
 def _messaging_platform_payload(
-    entry: dict[str, Any], env_on_disk: dict[str, str], runtime: dict | None
+    entry: dict[str, Any],
+    env_on_disk: dict[str, str],
+    runtime: dict | None,
+    gateway_config=None,
 ) -> dict[str, Any]:
+    """One platform card. Pass ``gateway_config`` when building many: loading
+    it parses the config files again each time."""
     platform_id = entry["id"]
     gateway_running = get_running_pid() is not None
     runtime_platforms = runtime.get("platforms") if runtime else {}
@@ -1696,7 +1703,7 @@ def _messaging_platform_payload(
 
     try:
         gateway_config, platform, platform_config = _gateway_platform_config(
-            platform_id
+            platform_id, gateway_config
         )
         enabled = bool(platform_config and platform_config.enabled)
         configured = bool(

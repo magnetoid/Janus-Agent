@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/analytics/usage")
-async def get_usage_analytics(days: int = 30):
+def get_usage_analytics(days: int = 30):
     from janus_state import SessionDB
     from agent.insights import InsightsEngine
 
@@ -53,16 +53,7 @@ async def get_usage_analytics(days: int = 30):
             FROM sessions WHERE started_at > ?
         """, (cutoff,))
         totals = dict(cur3.fetchone())
-        insights_report = InsightsEngine(db).generate(days=days)
-        skills = insights_report.get("skills", {
-            "summary": {
-                "total_skill_loads": 0,
-                "total_skill_edits": 0,
-                "total_skill_actions": 0,
-                "distinct_skills_used": 0,
-            },
-            "top_skills": [],
-        })
+        skills = InsightsEngine(db).skill_breakdown(days=days)
 
         return {
             "daily": daily,
@@ -75,7 +66,7 @@ async def get_usage_analytics(days: int = 30):
         db.close()
 
 @router.get("/api/analytics/models")
-async def get_models_analytics(days: int = 30):
+def get_models_analytics(days: int = 30):
     """Rich per-model analytics for the Models dashboard page.
 
     Returns token/cost/session breakdown per model plus capability metadata

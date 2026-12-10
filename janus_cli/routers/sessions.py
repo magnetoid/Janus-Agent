@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/sessions")
-async def get_sessions(
+def get_sessions(
     limit: int = 20,
     offset: int = 0,
     min_messages: int = 0,
@@ -84,7 +84,7 @@ async def get_sessions(
         raise web_server_mod.HTTPException(status_code=500, detail="Internal server error")
 
 @router.get("/api/sessions/search")
-async def search_sessions(q: str = "", limit: int = 20):
+def search_sessions(q: str = "", limit: int = 20):
     """Search sessions by ID plus full-text message content using FTS5.
 
     Direct session-id matches are surfaced first, then FTS message-content
@@ -368,7 +368,7 @@ def get_session_stats():
         db.close()
 
 @router.get("/api/sessions/{session_id}")
-async def get_session_detail(session_id: str, profile: web_server_mod.Optional[str] = None):
+def get_session_detail(session_id: str, profile: web_server_mod.Optional[str] = None):
     db = web_server_mod._open_session_db_for_profile(profile)
     try:
         sid = db.resolve_session_id(session_id)
@@ -382,7 +382,7 @@ async def get_session_detail(session_id: str, profile: web_server_mod.Optional[s
         db.close()
 
 @router.get("/api/sessions/{session_id}/latest-descendant")
-async def get_session_latest_descendant(session_id: str):
+def get_session_latest_descendant(session_id: str):
     latest, path = web_server_mod._session_latest_descendant(session_id)
     if not latest:
         raise web_server_mod.HTTPException(status_code=404, detail="Session not found")
@@ -394,7 +394,7 @@ async def get_session_latest_descendant(session_id: str):
     }
 
 @router.get("/api/sessions/{session_id}/messages")
-async def get_session_messages(session_id: str, profile: web_server_mod.Optional[str] = None):
+def get_session_messages(session_id: str, profile: web_server_mod.Optional[str] = None):
     db = web_server_mod._open_session_db_for_profile(profile)
     try:
         sid = db.resolve_session_id(session_id)
@@ -452,7 +452,7 @@ async def rename_session_endpoint(session_id: str, body: web_server_mod.SessionR
         db.close()
 
 @router.get("/api/sessions/{session_id}/export")
-async def export_session_endpoint(session_id: str):
+def export_session_endpoint(session_id: str):
     """Export a single session (metadata + messages) as JSON."""
     from janus_state import SessionDB
 

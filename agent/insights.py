@@ -175,6 +175,11 @@ class InsightsEngine:
             "ledger": ledger,
         }
 
+    def skill_breakdown(self, days: int = 30, source: str = None) -> Dict[str, Any]:
+        """The ``skills`` part of :meth:`generate`, without building the rest."""
+        cutoff = time.time() - (days * 86400)
+        return self._compute_skill_breakdown(self._get_skill_usage(cutoff, source))
+
     # =========================================================================
     # Data gathering (SQL queries)
     # =========================================================================
@@ -327,13 +332,17 @@ class InsightsEngine:
         """Extract per-skill usage from assistant tool calls."""
         skill_counts: Dict[str, Dict[str, Any]] = {}
 
+        # The LIKE only spares us from parsing the JSON of unrelated calls; the
+        # exact tool names are checked below.
+
         if source:
             cursor = self._conn.execute(
                 """SELECT m.tool_calls, m.timestamp
                    FROM messages m
                    JOIN sessions s ON s.id = m.session_id
                    WHERE s.started_at >= ? AND s.source = ?
-                     AND m.role = 'assistant' AND m.tool_calls IS NOT NULL""",
+                     AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
+                     AND m.tool_calls LIKE '%skill_%'""",
                 (cutoff, source),
             )
         else:
@@ -342,7 +351,8 @@ class InsightsEngine:
                    FROM messages m
                    JOIN sessions s ON s.id = m.session_id
                    WHERE s.started_at >= ?
-                     AND m.role = 'assistant' AND m.tool_calls IS NOT NULL""",
+                     AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
+                     AND m.tool_calls LIKE '%skill_%'""",
                 (cutoff,),
             )
 

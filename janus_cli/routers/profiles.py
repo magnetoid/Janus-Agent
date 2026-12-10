@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/profiles/sessions")
-async def get_profiles_sessions(
+def get_profiles_sessions(
     limit: int = 20,
     offset: int = 0,
     min_messages: int = 0,
@@ -125,7 +125,7 @@ async def get_profiles_sessions(
     }
 
 @router.get("/api/profiles")
-async def list_profiles_endpoint():
+def list_profiles_endpoint():
     from janus_cli import profiles as profiles_mod
     try:
         return {"profiles": [web_server_mod._profile_to_dict(p) for p in profiles_mod.list_profiles()]}

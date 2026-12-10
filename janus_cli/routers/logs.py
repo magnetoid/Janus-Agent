@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/logs")
-async def get_logs(
+def get_logs(
     file: str = "agent",
     lines: int = 100,
     level: web_server_mod.Optional[str] = None,

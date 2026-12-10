@@ -7,15 +7,17 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/skills/graph")
-async def get_skill_graph():
+def get_skill_graph():
     try:
         from agent import skill_graph as sg
 
         sg.build_graph_from_skills()
         nodes = []
-        for name in sg.graph_node_keys():
+        names = sg.graph_node_keys()
+        assessments = sg.assess_all(names)
+        for name in names:
             node = sg.get_node(name) or {}
-            a = sg.assess_promotability(name)
+            a = assessments[name]
             nodes.append({
                 "name": name,
                 "promotion_level": node.get("promotion_level", 0),
@@ -315,7 +317,7 @@ async def scan_skill_hub(identifier: str = ""):
     return result
 
 @router.get("/api/skills")
-async def get_skills():
+def get_skills():
     from tools.skills_tool import _find_all_skills
     from janus_cli.skills_config import get_disabled_skills
     config = web_server_mod.load_config()
