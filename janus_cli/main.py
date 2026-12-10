@@ -1327,6 +1327,56 @@ def _termux_workspace_install_context(
     return ws_root, tuple(workspace_args)
 
 
+def _npm_lock_closure(packages: dict, workspace: str) -> set[str]:
+    """Lockfile keys that ``npm install --workspace <workspace>`` installs.
+
+    Starts at *workspace* and its nested workspaces (``ui-tui/packages/*``)
+    and follows every declared dependency the way Node resolves it: the
+    nearest ``node_modules/<name>`` walking up from the dependent's path.
+    Workspace links are followed to their target.  A dependency the lock
+    does not resolve (an optional or peer one npm skipped) is ignored.
+    """
+    todo = [
+        key
+        for key in packages
+        if (key == workspace or key.startswith(workspace + "/"))
+        and "node_modules" not in key.split("/")
+    ]
+    seen: set[str] = set()
+
+    def resolve(name: str, start: str) -> str | None:
+        parts = start.split("/") if start else []
+        while True:
+            if not parts or parts[-1] != "node_modules":
+                base = "/".join(parts)
+                key = f"{base}/node_modules/{name}" if base else f"node_modules/{name}"
+                if key in packages:
+                    return key
+            if not parts:
+                return None
+            parts.pop()
+
+    while todo:
+        key = todo.pop()
+        if key in seen:
+            continue
+        seen.add(key)
+        pkg = packages.get(key)
+        if not isinstance(pkg, dict):
+            continue
+        if pkg.get("link") and isinstance(pkg.get("resolved"), str):
+            todo.append(pkg["resolved"])
+            continue
+        for field in ("dependencies", "devDependencies", "optionalDependencies", "peerDependencies"):
+            deps = pkg.get(field)
+            if isinstance(deps, dict):
+                for name in deps:
+                    found = resolve(name, key)
+                    if found is not None:
+                        todo.append(found)
+    return seen
+
+
 def _tui_need_npm_install(root: Path) -> bool:
     """True when @janus/ink is missing or node_modules is behind package-lock.json.
 
@@ -1388,8 +1438,23 @@ def _tui_need_npm_install(root: Path) -> bool:
     def comparable(pkg: dict) -> dict:
         return {k: v for k, v in pkg.items() if k not in _NPM_LOCK_RUNTIME_KEYS}
 
+    # The launch installs with ``--workspace ui-tui``, which leaves out what
+    # only the other workspaces need.  Check just the ui-tui tree, or every
+    # launch looks stale and runs ``npm install`` again.
+    scope: set[str] | None = None
+    if ws_root != root:
+        try:
+            rel = root.resolve().relative_to(ws_root.resolve()).as_posix()
+        except ValueError:
+            rel = ""
+        if rel and rel in wanted:
+            scope = _npm_lock_closure(wanted, rel)
+
     for name, pkg in wanted.items():
         if not name:
+            continue
+
+        if scope is not None and name not in scope:
             continue
 
         if not isinstance(pkg, dict):

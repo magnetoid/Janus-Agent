@@ -425,3 +425,64 @@ def test_tui_launch_install_uses_workspace_scope(
     install_cmd = npm_calls[0]
     assert "--workspace" in install_cmd
     assert "ui-tui" in install_cmd
+
+
+def _scoped_workspace(tmp_path: Path, installed: dict) -> Path:
+    """A workspace whose root lock covers ui-tui and apps/desktop, after
+    ``npm install --workspace ui-tui`` (which installs only ui-tui's tree)."""
+    import json
+
+    sub = tmp_path / "ui-tui"
+    (sub / "packages" / "janus-ink").mkdir(parents=True)
+    (sub / "package.json").write_text("{}")
+    _touch_ink(tmp_path)
+    wanted = {
+        "": {"workspaces": ["apps/*", "ui-tui", "ui-tui/packages/*"]},
+        "ui-tui": {
+            "dependencies": {"@janus/ink": "*", "foo": "^1.0.0"},
+            "devDependencies": {"tsx": "^4.0.0"},
+        },
+        "ui-tui/packages/janus-ink": {"dependencies": {"bar": "^1.0.0"}},
+        "node_modules/@janus/ink": {"resolved": "ui-tui/packages/janus-ink", "link": True},
+        "node_modules/foo": {"version": "1.0.0", "dependencies": {"baz": "^2.0.0"}},
+        "node_modules/foo/node_modules/baz": {"version": "2.0.0"},
+        "node_modules/baz": {"version": "1.0.0"},
+        "node_modules/bar": {"version": "1.0.0"},
+        "node_modules/tsx": {"version": "4.0.0", "dev": True},
+        "apps/desktop": {"dependencies": {"electron": "^40.0.0"}},
+        "node_modules/electron": {"version": "40.0.0"},
+        "apps/desktop/node_modules/qux": {"version": "1.0.0"},
+    }
+    (tmp_path / "package-lock.json").write_text(json.dumps({"packages": wanted}))
+    (tmp_path / "node_modules" / ".package-lock.json").write_text(
+        json.dumps({"packages": {k: wanted[k] for k in installed}})
+    )
+    return sub
+
+
+_UI_TUI_TREE = (
+    "ui-tui",
+    "ui-tui/packages/janus-ink",
+    "node_modules/@janus/ink",
+    "node_modules/foo",
+    "node_modules/foo/node_modules/baz",
+    "node_modules/bar",
+    "node_modules/tsx",
+)
+
+
+def test_no_install_when_only_other_workspaces_are_missing(tmp_path: Path, main_mod) -> None:
+    """The launch installs with ``--workspace ui-tui``, so packages that only
+    other workspaces need never reach the hidden lock.  Counting them made
+    every TUI launch (and every dashboard chat) run ``npm install`` again."""
+    sub = _scoped_workspace(tmp_path, installed=_UI_TUI_TREE)
+    assert main_mod._tui_need_npm_install(sub) is False
+
+
+@pytest.mark.parametrize(
+    "missing",
+    ["node_modules/foo", "node_modules/foo/node_modules/baz", "node_modules/bar", "node_modules/tsx"],
+)
+def test_need_install_when_a_ui_tui_package_is_missing(tmp_path: Path, main_mod, missing: str) -> None:
+    sub = _scoped_workspace(tmp_path, installed=[k for k in _UI_TUI_TREE if k != missing])
+    assert main_mod._tui_need_npm_install(sub) is True
