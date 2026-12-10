@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -9,6 +11,7 @@ import {
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 
 import { Backdrop } from "@/components/Backdrop";
+import { PageErrorBoundary } from "@/components/PageErrorBoundary";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { CommandMenu } from "@/components/shell/CommandMenu";
 import {
@@ -27,27 +30,45 @@ import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import { isDashboardEmbeddedChatEnabled } from "@/lib/dashboard-flags";
 import { cn } from "@/lib/utils";
-import AnalyticsPage from "@/pages/AnalyticsPage";
-import ChannelsPage from "@/pages/ChannelsPage";
-import ChatPage from "@/pages/ChatPage";
-import ConfigPage from "@/pages/ConfigPage";
-import CronPage from "@/pages/CronPage";
-import DocsPage from "@/pages/DocsPage";
-import EnvPage from "@/pages/EnvPage";
-import LearningPage from "@/pages/LearningPage";
-import LogsPage from "@/pages/LogsPage";
-import McpPage from "@/pages/McpPage";
-import ModelsPage from "@/pages/ModelsPage";
-import PairingPage from "@/pages/PairingPage";
-import PluginsPage from "@/pages/PluginsPage";
-import ProfilesPage from "@/pages/ProfilesPage";
 import SessionsPage from "@/pages/SessionsPage";
-import SkillsPage from "@/pages/SkillsPage";
-import SystemPage from "@/pages/SystemPage";
-import WebhooksPage from "@/pages/WebhooksPage";
 import { PluginPage, PluginSlot, usePlugins } from "@/plugins";
 import type { PluginManifest } from "@/plugins";
 import { useTheme } from "@/themes";
+
+// Each page loads the first time it is opened. Sessions is the landing page, so
+// it stays in the main bundle.
+const AnalyticsPage = lazy(() => import("@/pages/AnalyticsPage"));
+const ChannelsPage = lazy(() => import("@/pages/ChannelsPage"));
+const ChatPage = lazy(() => import("@/pages/ChatPage"));
+const ConfigPage = lazy(() => import("@/pages/ConfigPage"));
+const CronPage = lazy(() => import("@/pages/CronPage"));
+const DocsPage = lazy(() => import("@/pages/DocsPage"));
+const EnvPage = lazy(() => import("@/pages/EnvPage"));
+const LearningPage = lazy(() => import("@/pages/LearningPage"));
+const LogsPage = lazy(() => import("@/pages/LogsPage"));
+const McpPage = lazy(() => import("@/pages/McpPage"));
+const ModelsPage = lazy(() => import("@/pages/ModelsPage"));
+const PairingPage = lazy(() => import("@/pages/PairingPage"));
+const PluginsPage = lazy(() => import("@/pages/PluginsPage"));
+const ProfilesPage = lazy(() => import("@/pages/ProfilesPage"));
+const SkillsPage = lazy(() => import("@/pages/SkillsPage"));
+const SystemPage = lazy(() => import("@/pages/SystemPage"));
+const WebhooksPage = lazy(() => import("@/pages/WebhooksPage"));
+
+function LoadingNote({ children }: { children: ReactNode }) {
+  return (
+    <div
+      className="flex min-h-0 min-w-0 flex-1 items-center justify-center"
+      aria-busy="true"
+      aria-live="polite"
+    >
+      <div className="flex items-center gap-2 text-sm text-muted-foreground">
+        <Spinner />
+        <span>{children}</span>
+      </div>
+    </div>
+  );
+}
 
 function RootRedirect() {
   return <Navigate to="/sessions" replace />;
@@ -206,6 +227,11 @@ export default function App() {
   const normalizedPath = pathname.replace(/\/$/, "") || "/";
   const isChatRoute = normalizedPath === "/chat";
   const embeddedChat = isDashboardEmbeddedChatEnabled();
+
+  // Mounting ChatPage starts a terminal, a Node process and its workers on the
+  // server. Wait until the chat is first opened, then keep it.
+  const [chatOpened, setChatOpened] = useState(isChatRoute);
+  if (isChatRoute && !chatOpened) setChatOpened(true);
 
   // `dashboard.show_token_analytics` gates the Analytics nav item.  The
   // page itself remains reachable by URL (it renders an explanation when
@@ -367,32 +393,28 @@ export default function App() {
                     "flex min-h-0 flex-1 flex-col",
                 )}
               >
-                <Routes>
-                  {routes.map(({ key, path, element }) => (
-                    <Route key={key} path={path} element={element} />
-                  ))}
-                  <Route
-                    path="*"
-                    element={
-                      <UnknownRouteFallback pluginsLoading={pluginsLoading} />
-                    }
-                  />
-                </Routes>
+                <PageErrorBoundary resetKey={normalizedPath}>
+                  <Suspense fallback={<LoadingNote>{t.common.loading}</LoadingNote>}>
+                    <Routes>
+                      {routes.map(({ key, path, element }) => (
+                        <Route key={key} path={path} element={element} />
+                      ))}
+                      <Route
+                        path="*"
+                        element={
+                          <UnknownRouteFallback pluginsLoading={pluginsLoading} />
+                        }
+                      />
+                    </Routes>
+                  </Suspense>
+                </PageErrorBoundary>
 
                 {embeddedChat &&
+                  chatOpened &&
                   !chatOverriddenByPlugin &&
                   (pluginsLoading ? (
                     isChatRoute ? (
-                      <div
-                        className="flex min-h-0 min-w-0 flex-1 items-center justify-center"
-                        aria-busy="true"
-                        aria-live="polite"
-                      >
-                        <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                          <Spinner />
-                          <span>Loading chat…</span>
-                        </div>
-                      </div>
+                      <LoadingNote>Loading chat…</LoadingNote>
                     ) : null
                   ) : (
                     <div
@@ -403,7 +425,13 @@ export default function App() {
                       )}
                       aria-hidden={!isChatRoute}
                     >
-                      <ChatPage isActive={isChatRoute} />
+                      {/* Its own boundary: a page that fails must not take a
+                          running chat down with it. */}
+                      <PageErrorBoundary resetKey="chat">
+                        <Suspense fallback={<LoadingNote>Loading chat…</LoadingNote>}>
+                          <ChatPage isActive={isChatRoute} />
+                        </Suspense>
+                      </PageErrorBoundary>
                     </div>
                   ))}
               </div>

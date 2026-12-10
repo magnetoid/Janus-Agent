@@ -73,6 +73,13 @@ export default defineConfig({
       "gsap",
     ],
   },
+  // Let each script find its siblings from its own URL. Absolute `/assets/…`
+  // paths break behind a path-prefix proxy, where the server can rewrite the
+  // HTML and CSS but not the addresses of lazily loaded pages.
+  experimental: {
+    renderBuiltUrl: (_filename, { hostType }) =>
+      hostType === "js" ? { relative: true } : undefined,
+  },
   build: {
     outDir: "../janus_cli/web_dist",
     emptyOutDir: true,
