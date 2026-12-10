@@ -370,6 +370,9 @@ _LABEL_OVERRIDES: Dict[str, str] = {
     "local": "Local endpoint",
     "bedrock": "AWS Bedrock",
     "ollama-cloud": "Ollama Cloud",
+    # models.dev renamed this provider "SpaceXSI" (2026-12-09); keep the name
+    # people know, which also matches the xai-oauth label below.
+    "xai": "xAI",
     "xai-oauth": "xAI Grok OAuth (SuperGrok / Premium+)",
 }
 
