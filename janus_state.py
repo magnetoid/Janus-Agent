@@ -2913,7 +2913,12 @@ class SessionDB:
         # Step 4: Remove dangling boolean operators at start/end that would
         # cause syntax errors (e.g. "hello AND" or "OR world")
         sanitized = re.sub(r"(?i)^(AND|OR|NOT)\b\s*", "", sanitized.strip())
-        sanitized = re.sub(r"(?i)\s+(AND|OR|NOT)\s*$", "", sanitized.strip())
+        sanitized = sanitized.strip()
+        # rsplit, not a trailing-anchored regex: that one is quadratic in a run
+        # of whitespace, and a long query would hold up the whole process.
+        head_and_last = sanitized.rsplit(None, 1)
+        if len(head_and_last) == 2 and head_and_last[1].upper() in {"AND", "OR", "NOT"}:
+            sanitized = head_and_last[0]
 
         # Step 5: Wrap unquoted dotted and/or hyphenated terms in double
         # quotes.  FTS5's tokenizer splits on dots and hyphens, turning
@@ -2921,7 +2926,14 @@ class SessionDB:
         # Quoting preserves phrase semantics.  A single pass avoids the
         # double-quoting bug that would occur if dotted, hyphenated and underscored
         # patterns were applied sequentially (e.g. ``my-app.config``).
-        sanitized = re.sub(r"\b(\w+(?:[._-]\w+)+)\b", r'"\1"', sanitized)
+        # ``_`` is itself a word character, so it is looked for inside the term:
+        # naming it in the pattern would make long terms ambiguous and slow.
+        def _quote_compound(m: re.Match) -> str:
+            term = m.group(0)
+            compound = "." in term or "-" in term or "_" in term[1:-1]
+            return f'"{term}"' if compound else term
+
+        sanitized = re.sub(r"\w+(?:[.-]\w+)*", _quote_compound, sanitized)
 
         # Step 6: Restore preserved quoted phrases
         for i, quoted in enumerate(_quoted_parts):

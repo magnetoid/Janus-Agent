@@ -297,11 +297,19 @@ def validate_profile_name(name: str) -> None:
 
 
 def get_profile_dir(name: str) -> Path:
-    """Resolve a profile name to its JANUS_HOME directory."""
+    """Resolve a profile name to its JANUS_HOME directory.
+
+    Raises ``ValueError`` for a name that points outside the profiles folder
+    (``../x``): names also arrive from URLs.
+    """
     canon = normalize_profile_name(name)
     if canon == "default":
         return _get_default_janus_home()
-    return _get_profiles_root() / canon
+    root = os.path.normpath(_get_profiles_root())
+    path = os.path.normpath(os.path.join(root, canon))
+    if not path.startswith(root + os.sep):
+        raise ValueError(f"Invalid profile name {name!r}")
+    return Path(path)
 
 
 def profile_exists(name: str) -> bool:
@@ -309,7 +317,10 @@ def profile_exists(name: str) -> bool:
     canon = normalize_profile_name(name)
     if canon == "default":
         return True
-    return get_profile_dir(canon).is_dir()
+    try:
+        return get_profile_dir(canon).is_dir()
+    except ValueError:
+        return False
 
 
 # ---------------------------------------------------------------------------
