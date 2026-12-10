@@ -296,7 +296,7 @@ async def bulk_delete_sessions_endpoint(body: web_server_mod.BulkDeleteSessions)
         db.close()
 
 @router.get("/api/sessions/empty/count")
-async def count_empty_sessions_endpoint():
+def count_empty_sessions_endpoint():
     """Return the number of empty, ended, non-archived sessions.
 
     Drives the dashboard's "Delete empty (N)" button — when N is 0 the
@@ -339,7 +339,7 @@ async def delete_empty_sessions_endpoint():
         db.close()
 
 @router.get("/api/sessions/stats")
-async def get_session_stats():
+def get_session_stats():
     """Session-store statistics for the Sessions page (mirrors `janus sessions stats`).
 
     Registered before ``/api/sessions/{session_id}`` so the literal ``stats``
@@ -353,13 +353,10 @@ async def get_session_stats():
         active_store = db.session_count(include_archived=False)
         archived = db.session_count(archived_only=True)
         messages = db.message_count()
-        by_source: web_server_mod.Dict[str, int] = {}
         try:
-            for s in db.list_sessions_rich(limit=10000, include_archived=True):
-                src = str(s.get("source") or "cli")
-                by_source[src] = by_source.get(src, 0) + 1
+            by_source = db.session_count_by_source(include_archived=True)
         except Exception:
-            pass
+            by_source = {}
         return {
             "total": total,
             "active_store": active_store,

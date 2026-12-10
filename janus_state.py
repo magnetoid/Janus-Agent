@@ -424,6 +424,20 @@ END;
 """
 
 
+# Rows the session list shows: roots and branches, not sub-agent runs or
+# compression continuations (see ``SessionDB.list_sessions_rich``). Branches
+# carry a ``_branched_from`` marker, or (older ones) follow a parent that
+# ended as 'branched'.
+_LISTED_SESSION_SQL = (
+    "(s.parent_session_id IS NULL"
+    " OR json_extract(s.model_config, '$._branched_from') IS NOT NULL"
+    " OR EXISTS (SELECT 1 FROM sessions p"
+    "            WHERE p.id = s.parent_session_id"
+    "            AND p.end_reason = 'branched'"
+    "            AND s.started_at >= p.ended_at))"
+)
+
+
 class SessionDB:
     """
     SQLite-backed session storage with FTS5 search.
@@ -1734,14 +1748,7 @@ class SessionDB:
             #   2. The legacy heuristic (parent ended with 'branched' before the
             #      child started), covering branch sessions created before the
             #      marker existed.
-            where_clauses.append(
-                "(s.parent_session_id IS NULL"
-                " OR json_extract(s.model_config, '$._branched_from') IS NOT NULL"
-                " OR EXISTS (SELECT 1 FROM sessions p"
-                "            WHERE p.id = s.parent_session_id"
-                "            AND p.end_reason = 'branched'"
-                "            AND s.started_at >= p.ended_at))"
-            )
+            where_clauses.append(_LISTED_SESSION_SQL)
 
         if source:
             where_clauses.append("s.source = ?")
@@ -3412,6 +3419,24 @@ class SessionDB:
         with self._lock:
             cursor = self._conn.execute(f"SELECT COUNT(*) FROM sessions s{where_sql}", params)
             return cursor.fetchone()[0]
+
+    def session_count_by_source(self, include_archived: bool = True) -> Dict[str, int]:
+        """Count the sessions ``list_sessions_rich`` lists, grouped by source.
+
+        Roots and branch children only, with the same predicate as the list.
+        A missing or empty source counts as ``"cli"``.  One grouped
+        COUNT, so it stays fast on a large store.
+        """
+        where_clauses = [_LISTED_SESSION_SQL]
+        if not include_archived:
+            where_clauses.append("s.archived = 0")
+        where_sql = " WHERE " + " AND ".join(where_clauses)
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT COALESCE(NULLIF(s.source, ''), 'cli'), COUNT(*)"
+                f" FROM sessions s{where_sql} GROUP BY 1"
+            )
+            return {str(source): count for source, count in cursor.fetchall()}
 
     def message_count(self, session_id: str = None) -> int:
         """Count messages, optionally for a specific session."""
