@@ -3413,6 +3413,30 @@ class SessionDB:
             cursor = self._conn.execute(f"SELECT COUNT(*) FROM sessions s{where_sql}", params)
             return cursor.fetchone()[0]
 
+    def session_count_by_source(self, include_archived: bool = True) -> Dict[str, int]:
+        """Count the sessions ``list_sessions_rich`` lists, grouped by source.
+
+        Roots and branch children only, like ``session_count(exclude_children=
+        True)``. A missing or empty source counts as ``"cli"``.  One grouped
+        COUNT, so it stays fast on a large store.
+        """
+        where_clauses = [
+            "(s.parent_session_id IS NULL"
+            " OR EXISTS (SELECT 1 FROM sessions p"
+            "            WHERE p.id = s.parent_session_id"
+            "            AND p.end_reason = 'branched'"
+            "            AND s.started_at >= p.ended_at))"
+        ]
+        if not include_archived:
+            where_clauses.append("s.archived = 0")
+        where_sql = " WHERE " + " AND ".join(where_clauses)
+        with self._lock:
+            cursor = self._conn.execute(
+                "SELECT COALESCE(NULLIF(s.source, ''), 'cli'), COUNT(*)"
+                f" FROM sessions s{where_sql} GROUP BY 1"
+            )
+            return {str(source): count for source, count in cursor.fetchall()}
+
     def message_count(self, session_id: str = None) -> int:
         """Count messages, optionally for a specific session."""
         with self._lock:

@@ -315,6 +315,50 @@ class TestSessionManagementEndpoints:
         assert {"total", "active_store", "archived", "messages", "by_source"} <= set(body)
         assert body["total"] >= 1
 
+    def test_stats_by_source_counts_the_listed_sessions(self):
+        """by_source counts what the session list shows: roots and branches of
+        every source, archived ones too, not sub-agent or compression children."""
+        import time
+        from collections import Counter
+
+        from janus_state import SessionDB
+
+        db = SessionDB()
+        db.create_session(session_id="tg-1", source="telegram")
+        db.create_session(session_id="tg-2", source="telegram")
+        db.set_session_archived("tg-2", True)
+        db.create_session(session_id="cron-1", source="cron")
+        db.create_session(session_id="blank-1", source="")
+        db.end_session("cron-1", "compression")
+        db.create_session(session_id="cron-1b", source="cron", parent_session_id="cron-1")
+        db.create_session(session_id="parent-b", source="cli")
+        db.end_session("parent-b", "branched")
+        time.sleep(0.01)
+        db.create_session(session_id="branch-1", source="cli", parent_session_id="parent-b")
+        listed = Counter(
+            str(s.get("source") or "cli")
+            for s in db.list_sessions_rich(limit=10000, include_archived=True)
+        )
+        db.close()
+
+        body = self.client.get("/api/sessions/stats").json()
+        assert body["by_source"] == dict(listed)
+        assert body["by_source"]["telegram"] == 2
+
+    def test_stats_does_not_load_every_session(self, monkeypatch):
+        """Loading every session with previews took 36 s on a 2.7 GB store and
+        froze the dashboard; the counts must come from a COUNT query."""
+        from janus_state import SessionDB
+
+        def _no_full_listing(self, *args, **kwargs):
+            if kwargs.get("limit", 0) > 1000:
+                raise AssertionError("stats loaded every session")
+            return []
+
+        monkeypatch.setattr(SessionDB, "list_sessions_rich", _no_full_listing)
+        body = self.client.get("/api/sessions/stats").json()
+        assert body["by_source"] == {"cli": 1}
+
     def test_rename(self):
         r = self.client.patch("/api/sessions/sess-x", json={"title": "Renamed"})
         assert r.status_code == 200 and r.json()["title"] == "Renamed"
