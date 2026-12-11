@@ -22,8 +22,12 @@ def _frontmatter(text: str, key: str) -> str:
     return m.group(1).strip() if m else ""
 
 
-def verify_skill_dir(skill_dir: Any) -> Dict[str, Any]:
-    """Return ``{"ok": bool, "issues": [str, ...]}`` for a skill directory."""
+def verify_skill_dir(skill_dir: Any, *, style: bool = True) -> Dict[str, Any]:
+    """Return ``{"ok": bool, "issues": [str, ...]}`` for a skill directory.
+
+    ``style`` adds the house rules for new drafts (a short description). An
+    active skill is checked only for what breaks it: ``style=False``.
+    """
     skill_dir = Path(skill_dir)
     issues: List[str] = []
 
@@ -41,7 +45,7 @@ def verify_skill_dir(skill_dir: Any) -> Dict[str, Any]:
         issues.append("missing 'name' in frontmatter")
     if not desc:
         issues.append("missing 'description' in frontmatter")
-    elif len(desc) > 60:
+    elif style and len(desc) > 60:
         issues.append(f"description too long ({len(desc)} > 60 chars)")
 
     scripts = skill_dir / "scripts"
