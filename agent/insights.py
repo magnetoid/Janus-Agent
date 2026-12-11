@@ -17,6 +17,7 @@ Usage:
 """
 
 import json
+import sqlite3
 import time
 from collections import Counter, defaultdict
 from datetime import datetime
@@ -328,35 +329,46 @@ class InsightsEngine:
             for name, count in tool_counts.most_common()
         ]
 
+    def _skill_call_rows(self, cutoff: float, source: str = None) -> List[Any]:
+        """Assistant messages that may call a skill tool; callers check the names.
+
+        Going through every message of the period means reading each row in
+        full, which takes many seconds on a large store. The search index
+        covers ``tool_calls`` and names the few rows that matter.
+        """
+        where = "s.started_at >= ? AND m.role = 'assistant' AND m.tool_calls IS NOT NULL"
+        params: List[Any] = [cutoff]
+        if source:
+            where += " AND s.source = ?"
+            params.append(source)
+
+        if getattr(self.db, "_fts_enabled", False):
+            try:
+                # CROSS JOIN keeps the index lookup first.
+                return self._conn.execute(
+                    f"""SELECT m.tool_calls, m.timestamp
+                        FROM messages_fts
+                        CROSS JOIN messages m ON m.id = messages_fts.rowid
+                        JOIN sessions s ON s.id = m.session_id
+                        WHERE messages_fts MATCH ? AND {where}""",
+                    ['"skill_view" OR "skill_manage"', *params],
+                ).fetchall()
+            except sqlite3.DatabaseError:
+                pass  # Unusable index: the scan below gives the same answer.
+
+        return self._conn.execute(
+            f"""SELECT m.tool_calls, m.timestamp
+                FROM messages m
+                JOIN sessions s ON s.id = m.session_id
+                WHERE {where} AND m.tool_calls LIKE '%skill_%'""",
+            params,
+        ).fetchall()
+
     def _get_skill_usage(self, cutoff: float, source: str = None) -> List[Dict]:
         """Extract per-skill usage from assistant tool calls."""
         skill_counts: Dict[str, Dict[str, Any]] = {}
 
-        # The LIKE only spares us from parsing the JSON of unrelated calls; the
-        # exact tool names are checked below.
-
-        if source:
-            cursor = self._conn.execute(
-                """SELECT m.tool_calls, m.timestamp
-                   FROM messages m
-                   JOIN sessions s ON s.id = m.session_id
-                   WHERE s.started_at >= ? AND s.source = ?
-                     AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
-                     AND m.tool_calls LIKE '%skill_%'""",
-                (cutoff, source),
-            )
-        else:
-            cursor = self._conn.execute(
-                """SELECT m.tool_calls, m.timestamp
-                   FROM messages m
-                   JOIN sessions s ON s.id = m.session_id
-                   WHERE s.started_at >= ?
-                     AND m.role = 'assistant' AND m.tool_calls IS NOT NULL
-                     AND m.tool_calls LIKE '%skill_%'""",
-                (cutoff,),
-            )
-
-        for row in cursor.fetchall():
+        for row in self._skill_call_rows(cutoff, source):
             try:
                 calls = row["tool_calls"]
                 if isinstance(calls, str):

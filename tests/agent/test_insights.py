@@ -728,3 +728,46 @@ class TestEdgeCases:
         # Depending on timing, might catch the session if created <1s ago
         # Just verify it doesn't crash
         assert "empty" in report
+
+
+class TestSkillUsageLookup:
+    """The Analytics page reads skill usage; the message store can be gigabytes."""
+
+    @staticmethod
+    def _steps(db):
+        """SQLite work done by skill_breakdown, in units of 100 VM steps."""
+        ticks = []
+        db._conn.set_progress_handler(lambda: ticks.append(1) and None, 100)
+        try:
+            InsightsEngine(db).skill_breakdown(days=30)
+        finally:
+            db._conn.set_progress_handler(None, 0)
+        return len(ticks)
+
+    def test_unrelated_messages_do_not_add_work(self, populated_db):
+        before = self._steps(populated_db)
+        for i in range(400):
+            populated_db.append_message(
+                "s1", role="assistant", content="working on it",
+                tool_calls=[{"function": {"name": "terminal", "arguments": "{}"}}],
+            )
+        assert self._steps(populated_db) <= before + 5
+
+    @pytest.mark.parametrize("source", [None, "cli"])
+    def test_same_answer_without_the_search_index(self, populated_db, source):
+        # Mentions a skill tool without calling one: must not count.
+        populated_db.append_message(
+            "s1", role="assistant", content="skill_view is a tool",
+            tool_calls=[{"function": {"name": "terminal", "arguments": '{"command":"echo skill_view"}'}}],
+        )
+        engine = InsightsEngine(populated_db)
+        indexed = engine.skill_breakdown(days=30, source=source)
+        assert indexed["summary"]["total_skill_loads"] > 0
+
+        populated_db._fts_enabled = False
+        assert engine.skill_breakdown(days=30, source=source) == indexed
+
+        # Enabled, but broken on disk.
+        populated_db._fts_enabled = True
+        populated_db._conn.execute("DROP TABLE messages_fts")
+        assert engine.skill_breakdown(days=30, source=source) == indexed
