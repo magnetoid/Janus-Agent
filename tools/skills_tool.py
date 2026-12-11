@@ -592,13 +592,17 @@ def _is_skill_disabled(name: str, platform: str = None) -> bool:
         return False
 
 
-def _find_all_skills(*, skip_disabled: bool = False) -> List[Dict[str, Any]]:
+def _find_all_skills(
+    *, skip_disabled: bool = False, with_path: bool = False
+) -> List[Dict[str, Any]]:
     """Recursively find all skills in ~/.janus/skills/ and external dirs.
 
     Args:
         skip_disabled: If True, return ALL skills regardless of disabled
             state (used by ``janus skills`` config UI). Default False
             filters out disabled skills.
+        with_path: Also return each skill's folder as ``path``. Off by
+            default: the list reaches the model and the HTTP APIs.
 
     Returns:
         List of skill metadata dicts (name, description, category).
@@ -654,11 +658,14 @@ def _find_all_skills(*, skip_disabled: bool = False) -> List[Dict[str, Any]]:
                 category = _get_category_from_path(skill_md)
 
                 seen_names.add(name)
-                skills.append({
+                entry = {
                     "name": name,
                     "description": description,
                     "category": category,
-                })
+                }
+                if with_path:
+                    entry["path"] = str(skill_dir)
+                skills.append(entry)
 
             except (UnicodeDecodeError, PermissionError) as e:
                 logger.debug("Failed to read skill file %s: %s", skill_md, e)

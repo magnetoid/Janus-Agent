@@ -228,7 +228,7 @@ def _skill_dirs() -> Dict[str, Path]:
     dirs: Dict[str, Path] = {}
     try:
         from tools.skills_tool import _find_all_skills
-        for s in _find_all_skills():
+        for s in _find_all_skills(with_path=True):
             if s.get("name") and s.get("path"):
                 dirs.setdefault(s["name"], Path(s["path"]))
     except Exception:
@@ -264,11 +264,14 @@ def assess_promotability(
     (default: ``skill_name``). The shadow-trial lane passes ``draft:<name>``
     so a draft is judged on its OWN record — not on the failing active
     skill's history it is meant to replace."""
+    # A folder passed in is a draft under review and gets the strict check;
+    # one looked up is an active skill, checked only for what breaks it.
     return _assess(
         skill_name,
         skill_dir if skill_dir is not None else _resolve_skill_dir(skill_name),
         **_thresholds(min_uses, promo_thr, reward_thr),
         trajectory_key=trajectory_key,
+        style=skill_dir is not None,
     )
 
 
@@ -277,7 +280,7 @@ def assess_all(skill_names: List[str]) -> Dict[str, Dict[str, Any]]:
     the skills folder once instead of once per skill."""
     thresholds = _thresholds()
     dirs = _skill_dirs()
-    return {name: _assess(name, dirs.get(name), **thresholds) for name in skill_names}
+    return {name: _assess(name, dirs.get(name), **thresholds, style=False) for name in skill_names}
 
 
 def _thresholds(
@@ -303,6 +306,7 @@ def _assess(
     reward_thr: float,
     refine_thr: float,
     trajectory_key: Optional[str] = None,
+    style: bool = True,
 ) -> Dict[str, Any]:
     from agent.outcome_tracker import skill_reward_trajectory, skill_success_trajectory
 
@@ -310,7 +314,7 @@ def _assess(
     if skill_dir is not None:
         try:
             from agent.skill_verifier import verify_skill_dir
-            verify_ok = bool(verify_skill_dir(skill_dir).get("ok"))
+            verify_ok = bool(verify_skill_dir(skill_dir, style=style).get("ok"))
         except Exception:
             verify_ok = True  # absence of a verifier result isn't a failure
 

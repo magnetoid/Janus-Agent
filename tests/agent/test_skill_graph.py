@@ -227,3 +227,52 @@ def test_interrupted_save_keeps_the_previous_graph(monkeypatch):
     with pytest.raises(OSError):
         sg.save_graph({"nodes": {}, "edges": []})
     assert sg.get_node("a")["promotion_level"] == 1
+
+
+def _active_skill(root, name, *, description, script=None):
+    d = root / name
+    (d / "scripts").mkdir(parents=True)
+    (d / "SKILL.md").write_text(
+        f"---\nname: {name}\ndescription: {description}\n---\n\nBody.\n", encoding="utf-8")
+    if script is not None:
+        (d / "scripts" / "run.py").write_text(script, encoding="utf-8")
+    return d
+
+
+@pytest.fixture
+def active_skills(tmp_path, monkeypatch):
+    """Skills found the way the agent finds them, not passed in by hand."""
+    import tools.skills_tool as skills_tool
+
+    root = tmp_path / "skills"
+    root.mkdir()
+    monkeypatch.setattr(skills_tool, "SKILLS_DIR", root)
+    monkeypatch.setattr(skills_tool, "_get_disabled_skill_names", lambda: set())
+    monkeypatch.setattr("agent.skill_utils.get_external_skills_dirs", lambda: [])
+    return root
+
+
+def test_active_skill_with_a_broken_script_needs_refinement(active_skills):
+    _active_skill(active_skills, "broken", description="Does a thing", script="def (:\n")
+    assert sg.assess_promotability("broken")["refinement_needed"] is True
+    assert sg.assess_all(["broken"])["broken"]["refinement_needed"] is True
+
+
+def test_active_skill_with_a_long_description_is_not_flagged(active_skills):
+    """The 60-character rule is for drafts; most active skills are longer."""
+    _active_skill(active_skills, "wordy", description="x" * 120, script="print('ok')\n")
+    assert sg.assess_promotability("wordy")["refinement_needed"] is False
+    assert sg.assess_all(["wordy"])["wordy"]["refinement_needed"] is False
+
+
+def test_a_draft_still_gets_the_strict_check(tmp_path):
+    d = _active_skill(tmp_path, "draft", description="x" * 120)
+    assert sg.assess_promotability("draft", skill_dir=d)["refinement_needed"] is True
+
+
+def test_skill_list_for_the_model_carries_no_paths(active_skills):
+    from tools.skills_tool import _find_all_skills, skills_list
+
+    _active_skill(active_skills, "plain", description="Does a thing")
+    assert all("path" not in s for s in _find_all_skills())
+    assert str(active_skills) not in skills_list()
