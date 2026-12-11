@@ -28,6 +28,26 @@ class TestLearningEndpoints:
         assert body["overall"]["sessions"] == 2
         assert body["skills"][0]["name"] == "deploy" and body["skills"][0]["uses"] == 2
 
+    def test_thinking_report_counts_failed_calls(self):
+        from janus_state import SessionDB
+
+        db = SessionDB()
+        try:
+            db.create_session(session_id="s1", source="cli", model="m")
+            db.append_message("s1", role="assistant", content="",
+                              tool_calls=[{"id": "c1", "function": {"name": "terminal",
+                                                                   "arguments": '{"command": "make"}'}}])
+            db.append_message("s1", role="tool", tool_name="terminal", tool_call_id="c1",
+                              content='{"output": "", "exit_code": 2, "error": null}')
+        finally:
+            db.close()
+
+        r = self.client.get("/api/learning/thinking?days=7")
+        assert r.status_code == 200
+        body = r.json()
+        assert body["days"] == 7
+        assert body["tools"] == [{"tool": "terminal", "calls": 1, "failed": 1, "failure_rate": 1.0}]
+
     def test_aspirations_crud(self):
         assert self.client.get("/api/aspirations").json()["aspirations"] == []
         rec = self.client.post("/api/aspirations", json={"goal": "Ship Janus 1.0"}).json()["aspiration"]

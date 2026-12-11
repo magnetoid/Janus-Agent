@@ -771,3 +771,139 @@ class TestSkillUsageLookup:
         populated_db._fts_enabled = True
         populated_db._conn.execute("DROP TABLE messages_fts")
         assert engine.skill_breakdown(days=30, source=source) == indexed
+
+
+class TestThinkingReport:
+    """Failed and repeated tool calls: the numbers later changes are judged by."""
+
+    @staticmethod
+    def _session(db, sid, *, source="cli", age_days=1.0, api_calls=0):
+        db.create_session(session_id=sid, source=source, model="m")
+        db._conn.execute("UPDATE sessions SET started_at = ?, api_call_count = ? WHERE id = ?",
+                         (time.time() - age_days * 86400, api_calls, sid))
+        db._conn.commit()
+
+    _n = 0
+
+    @classmethod
+    def _call(cls, db, sid, tool, args, result):
+        import json as _json
+        cls._n += 1
+        cid = f"c{cls._n}"
+        db.append_message(sid, role="assistant", content="",
+                          tool_calls=[{"id": cid, "function": {"name": tool, "arguments": _json.dumps(args)}}])
+        db.append_message(sid, role="tool", tool_name=tool, tool_call_id=cid, content=_json.dumps(result))
+
+    FAIL = {"output": "boom", "exit_code": 1, "error": None}
+    OK = {"output": "fine", "exit_code": 0, "error": None}
+
+    def test_repeat_counts_same_failing_call_once_per_extra_attempt(self, db):
+        self._session(db, "s1", api_calls=7)
+        for _ in range(3):
+            self._call(db, "s1", "terminal", {"command": "make test"}, self.FAIL)
+        self._call(db, "s1", "terminal", {"command": "make lint"}, self.FAIL)
+        self._call(db, "s1", "terminal", {"command": "ls"}, self.OK)
+        self._call(db, "s1", "terminal", {"command": "ls"}, self.OK)
+
+        report = InsightsEngine(db).thinking_report(days=30)
+
+        terminal = next(t for t in report["tools"] if t["tool"] == "terminal")
+        assert (terminal["calls"], terminal["failed"]) == (6, 4)
+        assert report["repeats"]["within_session"] == 2
+        top = report["repeats"]["top"][0]
+        assert top["tool"] == "terminal" and top["count"] == 2 and "make test" in top["args"]
+
+    def test_repeats_across_runs_of_one_cron_job(self, db):
+        missing = {"content": "", "error": "File not found: CHARTER.md"}
+        for run in range(3):
+            sid = f"cron_abc123_2026121{run}_0900"
+            self._session(db, sid, source="cron", api_calls=10 + run)
+            self._call(db, sid, "read_file", {"path": "CHARTER.md"}, missing)
+        self._session(db, "cron_def456_20261210_0900", source="cron", api_calls=4)
+        self._call(db, "cron_def456_20261210_0900", "read_file", {"path": "CHARTER.md"}, missing)
+
+        report = InsightsEngine(db).thinking_report(days=30)
+
+        jobs = {j["job"]: j for j in report["cron_jobs"]}
+        assert jobs["abc123"]["runs"] == 3 and jobs["abc123"]["repeats_across_runs"] == 2
+        assert jobs["abc123"]["api_calls_per_run"] == 11
+        assert jobs["def456"]["repeats_across_runs"] == 0
+        assert report["repeats"]["within_session"] == 0
+
+    def test_refusals_grouped_by_reason(self, db):
+        self._session(db, "s1")
+        blocked = {"output": "", "exit_code": -1, "status": "blocked",
+                   "error": "BLOCKED: Command flagged as dangerous (script execution via -e/-c flag) but cron jobs run without a user."}
+        amp = {"output": "", "exit_code": -1, "status": "error",
+               "error": "Foreground command uses '&' backgrounding. Use terminal(background=true) for long-lived processes."}
+        self._call(db, "s1", "terminal", {"command": "python -c 1"}, blocked)
+        self._call(db, "s1", "terminal", {"command": "node -e 2"}, blocked)
+        self._call(db, "s1", "terminal", {"command": "srv &"}, amp)
+        self._call(db, "s1", "terminal", {"command": "false"}, self.FAIL)
+
+        refusals = InsightsEngine(db).thinking_report(days=30)["refusals"]
+
+        assert [r["count"] for r in refusals] == [2, 1]
+        assert "-e/-c" in refusals[0]["reason"] and "backgrounding" in refusals[1]["reason"]
+
+    def test_different_failures_of_one_command_are_not_repeats(self, db):
+        self._session(db, "s1")
+        for name in ("test_a", "test_b"):
+            self._call(db, "s1", "terminal", {"command": "pytest"},
+                       {"output": f"FAILED {name}", "exit_code": 1, "error": None})
+        long = "x" * 60
+        for tail in ("one", "two"):
+            self._call(db, "s1", "read_file", {"path": "a"}, {"error": f"{long} {tail}"})
+
+        assert InsightsEngine(db).thinking_report(days=30)["repeats"]["within_session"] == 0
+
+    def test_compressed_continuation_counts_toward_its_cron_run(self, db):
+        missing = {"content": "", "error": "File not found: CHARTER.md"}
+        for run in range(2):
+            sid = f"cron_abc123_2026121{run}_0900"
+            self._session(db, sid, source="cron", api_calls=5)
+            cont = f"20261210_09{run}0_cont{run}"
+            self._session(db, cont, source="cron", api_calls=3)
+            db._conn.execute("UPDATE sessions SET parent_session_id = ? WHERE id = ?", (sid, cont))
+            db._conn.commit()
+            self._call(db, cont, "read_file", {"path": "CHARTER.md"}, missing)
+            if run == 0:
+                self._call(db, sid, "read_file", {"path": "CHARTER.md"}, missing)
+
+        report = InsightsEngine(db).thinking_report(days=30)
+
+        job = next(j for j in report["cron_jobs"] if j["job"] == "abc123")
+        assert job["runs"] == 2
+        assert job["api_calls_per_run"] == 8
+        assert job["repeats_across_runs"] == 1
+        # the first run's failure before and after compression is one run's repeat
+        assert report["repeats"]["within_session"] == 1
+
+    def test_window_and_source_filter(self, db):
+        self._session(db, "old", age_days=60)
+        self._call(db, "old", "terminal", {"command": "x"}, self.FAIL)
+        self._session(db, "tg", source="telegram")
+        self._call(db, "tg", "terminal", {"command": "x"}, self.FAIL)
+
+        assert InsightsEngine(db).thinking_report(days=30, source="cli")["tools"] == []
+        report = InsightsEngine(db).thinking_report(days=30)
+        assert report["sessions"] == 1 and report["tools"][0]["calls"] == 1
+
+    def test_report_cost_does_not_grow_with_unrelated_messages(self, db):
+        self._session(db, "s1")
+        self._call(db, "s1", "terminal", {"command": "x"}, self.FAIL)
+
+        def steps():
+            ticks = []
+            db._conn.set_progress_handler(lambda: ticks.append(1) and None, 100)
+            try:
+                InsightsEngine(db).thinking_report(days=30)
+            finally:
+                db._conn.set_progress_handler(None, 0)
+            return len(ticks)
+
+        before = steps()
+        self._session(db, "old", age_days=90)
+        for i in range(300):
+            self._call(db, "old", "terminal", {"command": f"c{i}"}, self.FAIL)
+        assert steps() <= before + 5

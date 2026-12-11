@@ -17,6 +17,7 @@ Usage:
 """
 
 import json
+import re
 import sqlite3
 import time
 from collections import Counter, defaultdict
@@ -363,6 +364,279 @@ class InsightsEngine:
                 WHERE {where} AND m.tool_calls LIKE '%skill_%'""",
             params,
         ).fetchall()
+
+    # ------------------------------------------------------------------
+    # Thinking report: failed and repeated tool calls
+    # ------------------------------------------------------------------
+
+    _CRON_SESSION_RE = re.compile(r"^cron_([0-9A-Za-z]+)_\d{8}_\d{4,6}$")
+
+    def thinking_report(self, days: int = 30, source: str = None) -> Dict[str, Any]:
+        """How often tool calls fail, and how often the same failing call is
+        sent again: within a session, and across runs of one cron job.
+
+        A call "repeats" when the same tool, with the same arguments, fails
+        the same way again. Failure is judged by ``agent.display.
+        _detect_tool_failure``, the test the CLI uses for its ``[error]`` tag.
+        Reads only sessions that started in the window.
+        """
+        from agent.display import _detect_tool_failure
+
+        cutoff = time.time() - days * 86400
+        where = "s.started_at >= ?"
+        params: List[Any] = [cutoff]
+        if source:
+            where += " AND s.source = ?"
+            params.append(source)
+
+        sessions = [dict(r) for r in self._conn.execute(
+            f"""SELECT s.id, s.source, s.parent_session_id AS parent,
+                       COALESCE(s.api_call_count, 0) AS api_calls,
+                       COALESCE(s.reasoning_tokens, 0) AS reasoning,
+                       COALESCE(s.output_tokens, 0) AS output
+                FROM sessions s WHERE {where}""",
+            params,
+        ).fetchall()]
+
+        # A session continued after compression (or a sub-agent) belongs to
+        # the run that started it: failures and model calls are counted there.
+        run_of = self._run_roots(sessions)
+
+        # CROSS JOIN keeps the walk on the window's sessions, then each
+        # session's own messages; nothing outside the window is read.
+        rows = self._conn.execute(
+            f"""SELECT s.id AS sid, m.role, m.tool_calls, m.tool_call_id,
+                       m.tool_name, m.content
+                FROM sessions s CROSS JOIN messages m ON m.session_id = s.id
+                WHERE {where}
+                  AND (m.role = 'tool'
+                       OR (m.role = 'assistant' AND m.tool_calls IS NOT NULL))
+                ORDER BY m.id""",
+            params,
+        )
+
+        calls_by_id: Dict[tuple, tuple] = {}
+        per_tool: Dict[str, List[int]] = defaultdict(lambda: [0, 0])
+        failures: Dict[str, Counter] = defaultdict(Counter)   # run -> signature -> n
+        refusals: Counter = Counter()
+        for row in rows:
+            sid = row["sid"]
+            if row["role"] == "assistant":
+                for call_id, name, args in self._parse_tool_calls(row["tool_calls"]):
+                    calls_by_id[(sid, call_id)] = (name, args)
+                continue
+            name, args = calls_by_id.pop((sid, row["tool_call_id"]), (row["tool_name"], ""))
+            name = name or row["tool_name"] or "?"
+            content = row["content"] or ""
+            per_tool[name][0] += 1
+            failed, suffix = _detect_tool_failure(name, content)
+            if not failed:
+                continue
+            per_tool[name][1] += 1
+            reason = self._refusal_reason(name, content)
+            if reason:
+                refusals[reason] += 1
+            failures[run_of.get(sid, sid)][(name, args, self._error_identity(content, suffix))] += 1
+
+        total_calls = sum(c for c, _ in per_tool.values())
+        within = Counter()
+        for sigs in failures.values():
+            for sig, n in sigs.items():
+                if n > 1:
+                    within[sig] += n - 1
+
+        run_api_calls: Counter = Counter()
+        for sess in sessions:
+            run_api_calls[run_of.get(sess["id"], sess["id"])] += sess["api_calls"]
+
+        jobs: Dict[str, Dict[str, Any]] = {}
+        for sess in sessions:
+            if run_of.get(sess["id"], sess["id"]) != sess["id"]:
+                continue  # a continuation, counted with its run
+            m = self._CRON_SESSION_RE.match(sess["id"]) if sess["source"] == "cron" else None
+            if not m:
+                continue
+            job = jobs.setdefault(m.group(1), {"runs": 0, "api_calls": 0, "failed": 0,
+                                               "signatures": Counter()})
+            job["runs"] += 1
+            job["api_calls"] += run_api_calls[sess["id"]]
+            sigs = failures.get(sess["id"], {})
+            job["failed"] += sum(sigs.values())
+            for sig in sigs:
+                job["signatures"][sig] += 1
+
+        cron_jobs = []
+        for job_id, job in jobs.items():
+            across = sum(n - 1 for n in job["signatures"].values() if n > 1)
+            top = job["signatures"].most_common(1)
+            cron_jobs.append({
+                "job": job_id,
+                "runs": job["runs"],
+                "api_calls_per_run": round(job["api_calls"] / job["runs"], 1),
+                "failed_calls": job["failed"],
+                "repeats_across_runs": across,
+                "top_repeat": self._signature_dict(top[0][0], top[0][1]) if top and top[0][1] > 1 else None,
+            })
+        cron_jobs.sort(key=lambda j: (j["repeats_across_runs"], j["runs"]), reverse=True)
+
+        api = sorted(s["api_calls"] for s in sessions)
+        output = sum(s["output"] for s in sessions)
+        return {
+            "days": days,
+            "source_filter": source,
+            "sessions": len(sessions),
+            "api_calls_per_session": round(sum(api) / len(api), 1) if api else 0,
+            "api_calls_p90": api[int(0.9 * (len(api) - 1))] if api else 0,
+            "reasoning_share": round(sum(s["reasoning"] for s in sessions) / output, 3) if output else None,
+            "tool_calls": total_calls,
+            "tools": sorted(
+                ({"tool": t, "calls": c, "failed": f, "failure_rate": round(f / c, 3)}
+                 for t, (c, f) in per_tool.items()),
+                key=lambda t: t["calls"], reverse=True,
+            ),
+            "repeats": {
+                "within_session": sum(within.values()),
+                "per_100_calls": round(100 * sum(within.values()) / total_calls, 2) if total_calls else 0.0,
+                "top": [self._signature_dict(sig, n) for sig, n in within.most_common(10)],
+            },
+            "refusals": [{"reason": r, "count": n} for r, n in refusals.most_common()],
+            "cron_jobs": cron_jobs,
+            "verification": self._verification_counts({s["id"] for s in sessions}),
+        }
+
+    @staticmethod
+    def _run_roots(sessions: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Session id -> id of the run it continues, following parent links
+        among the sessions in the window."""
+        parent = {s["id"]: s.get("parent") for s in sessions}
+        roots: Dict[str, str] = {}
+        for sid in parent:
+            seen, cur = {sid}, sid
+            while parent.get(cur) in parent and parent[cur] not in seen:
+                cur = parent[cur]
+                seen.add(cur)
+            roots[sid] = cur
+        return roots
+
+    @staticmethod
+    def _error_identity(content: str, suffix: str) -> str:
+        """What went wrong, in full, so two different failures of the same
+        call are not counted as one repeated: the whole error message, or for
+        a command with none, its exit code and last line of output."""
+        try:
+            data = json.loads(content)
+        except (json.JSONDecodeError, TypeError):
+            return content.strip()[-300:] or suffix.strip()
+        if not isinstance(data, dict):
+            return suffix.strip()
+        error = data.get("error") or data.get("message")
+        if error:
+            return str(error).strip()
+        if data.get("exit_code") is not None:
+            lines = [ln for ln in str(data.get("output") or "").splitlines() if ln.strip()]
+            return f"exit {data['exit_code']}: {lines[-1].strip()[:300] if lines else ''}"
+        return suffix.strip()
+
+    @staticmethod
+    def _parse_tool_calls(raw: Any) -> List[tuple]:
+        """``(call_id, tool_name, canonical_args)`` for each call in a message."""
+        from agent.tool_guardrails import canonical_tool_args
+
+        try:
+            calls = json.loads(raw) if isinstance(raw, str) else raw
+        except (json.JSONDecodeError, TypeError):
+            return []
+        out = []
+        for call in calls if isinstance(calls, list) else []:
+            if not isinstance(call, dict):
+                continue
+            func = call.get("function") or {}
+            args = func.get("arguments")
+            try:
+                parsed = json.loads(args) if isinstance(args, str) else args
+                args = canonical_tool_args(parsed) if isinstance(parsed, dict) else str(args or "")
+            except (json.JSONDecodeError, TypeError):
+                args = str(args)
+            out.append((call.get("id") or call.get("call_id"), func.get("name"), args))
+        return out
+
+    @staticmethod
+    def _refusal_reason(tool_name: str, content: str) -> str:
+        """The reason a terminal command was turned away before it ran, or ""."""
+        if tool_name != "terminal":
+            return ""
+        try:
+            data = json.loads(content)
+        except (json.JSONDecodeError, TypeError):
+            return ""
+        if not isinstance(data, dict) or data.get("exit_code") != -1:
+            return ""
+        error = str(data.get("error") or "").strip()
+        if not error or data.get("output"):
+            return ""
+        first = error.split(". ")[0].split(" but ")[0]
+        return first[:100]
+
+    @staticmethod
+    def _signature_dict(sig: tuple, count: int) -> Dict[str, Any]:
+        tool, args, reason = sig
+        args = args if len(args) <= 80 else args[:77] + "..."
+        reason = reason if len(reason) <= 120 else reason[:117] + "..."
+        return {"tool": tool, "args": args, "error": reason, "count": count}
+
+    @staticmethod
+    def _verification_counts(session_ids: set) -> Dict[str, int]:
+        """Outcomes recorded for these sessions, by how they were decided."""
+        counts = {"pass": 0, "fail": 0, "classified": 0}
+        try:
+            from agent.outcome_tracker import load
+            records = load()
+        except Exception:
+            return counts
+        for rec in records:
+            if rec.get("session_id") not in session_ids:
+                continue
+            verdict = rec.get("verification") or ""
+            counts[verdict if verdict in ("pass", "fail") else "classified"] += 1
+        return counts
+
+    def format_thinking(self, report: Dict[str, Any]) -> str:
+        """The thinking report as terminal text."""
+        src = f", source {report['source_filter']}" if report.get("source_filter") else ""
+        lines = [f"Thinking report, last {report['days']} days{src}",
+                 f"  sessions {report['sessions']}, model calls per session "
+                 f"{report['api_calls_per_session']} (90th percentile {report['api_calls_p90']})"]
+        if report["reasoning_share"] is not None:
+            lines.append(f"  reasoning tokens: {report['reasoning_share']:.0%} of output")
+        v = report["verification"]
+        lines.append(f"  outcomes: {v['pass']} verified pass, {v['fail']} verified fail, "
+                     f"{v['classified']} classified only")
+        lines.append("")
+        lines.append("Tool calls that failed")
+        for t in report["tools"][:12]:
+            lines.append(f"  {t['tool']:<20} {t['calls']:>7} calls  {t['failed']:>6} failed  "
+                         f"{t['failure_rate']:>6.1%}")
+        r = report["repeats"]
+        lines.append("")
+        lines.append(f"Same failing call sent again: {r['within_session']} "
+                     f"({r['per_100_calls']} per 100 calls)")
+        for sig in r["top"]:
+            lines.append(f"  {sig['count']:>4}x {sig['tool']} {sig['args']}  {sig['error']}")
+        if report["refusals"]:
+            lines.append("")
+            lines.append("Commands refused before they ran")
+            for ref in report["refusals"][:8]:
+                lines.append(f"  {ref['count']:>5}  {ref['reason']}")
+        jobs = [j for j in report["cron_jobs"] if j["repeats_across_runs"]][:10]
+        if jobs:
+            lines.append("")
+            lines.append("Cron jobs that repeat a failure from an earlier run")
+            for j in jobs:
+                top = j["top_repeat"]
+                hint = f"  e.g. {top['tool']} {top['args']}" if top else ""
+                lines.append(f"  {j['job']}: {j['runs']} runs, {j['api_calls_per_run']} model calls/run, "
+                             f"{j['repeats_across_runs']} repeats{hint}")
+        return "\n".join(lines)
 
     def _get_skill_usage(self, cutoff: float, source: str = None) -> List[Dict]:
         """Extract per-skill usage from assistant tool calls."""

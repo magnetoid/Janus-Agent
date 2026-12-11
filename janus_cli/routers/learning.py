@@ -60,6 +60,26 @@ def get_learning_stats():
         raise web_server_mod.HTTPException(status_code=500, detail=f"learning stats unavailable: {exc}")
 
 
+
+@router.get("/api/learning/thinking")
+def get_thinking_report(days: int = 30, source: Optional[str] = None):
+    """Failed and repeated tool calls (``janus insights --thinking``).
+
+    A plain ``def``: it reads every tool result in the window, so it runs in
+    the threadpool and leaves the event loop free.
+    """
+    from janus_state import SessionDB
+    from agent.insights import InsightsEngine
+
+    days = max(1, min(int(days), 365))
+    db = SessionDB()
+    try:
+        return InsightsEngine(db).thinking_report(days=days, source=source or None)
+    except Exception as exc:
+        raise web_server_mod.HTTPException(status_code=500, detail=f"thinking report unavailable: {exc}")
+    finally:
+        db.close()
+
 class _ToggleBody(BaseModel):
     enabled: bool
 
