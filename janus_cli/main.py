@@ -4959,6 +4959,70 @@ def __getattr__(name):
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
+def _add_insights_parser(subparsers) -> None:
+    """The ``janus insights`` subcommand."""
+    insights_parser = subparsers.add_parser(
+        "insights",
+        help="Show usage insights and analytics",
+        description="Analyze session history to show token usage, costs, tool patterns, and activity trends",
+    )
+    insights_parser.add_argument(
+        "--days", type=int, default=30, help="Number of days to analyze (default: 30)"
+    )
+    insights_parser.add_argument(
+        "--source", help="Filter by platform (cli, telegram, discord, etc.)"
+    )
+    insights_parser.add_argument("--json", action="store_true", dest="as_json",
+                                 help="Emit the report as JSON (usage + learning)")
+    insights_parser.add_argument("--learning", action="store_true",
+                                 help="Show only the learning-loop metrics")
+    insights_parser.add_argument("--thinking", action="store_true",
+                                 help="Show failed and repeated tool calls, refused commands and "
+                                      "cron jobs that repeat an earlier run's failure")
+    insights_parser.add_argument("--usage", action="store_true",
+                                 help="Show only the usage metrics")
+
+    def cmd_insights(args):
+        try:
+            from janus_state import SessionDB
+            from agent.insights import InsightsEngine
+            from agent.learning_insights import generate_learning_report, render_insights
+
+            db = SessionDB()
+            if args.thinking:
+                try:
+                    print(_insights_thinking_output(db, days=args.days, source=args.source,
+                                                    as_json=args.as_json))
+                finally:
+                    db.close()
+                return
+            engine = InsightsEngine(db)
+            usage_report = engine.generate(days=args.days, source=args.source)
+            usage_text = engine.format_terminal(usage_report)
+            db.close()
+            learning_report = generate_learning_report(days=args.days)
+            mode = _resolve_insights_mode(learning=args.learning, usage=args.usage)
+            print(render_insights(usage_report=usage_report, usage_text=usage_text,
+                                  learning_report=learning_report, mode=mode,
+                                  as_json=args.as_json))
+        except Exception as e:
+            print(f"Error generating insights: {e}")
+
+    insights_parser.set_defaults(func=cmd_insights)
+
+
+def _insights_thinking_output(db, *, days: int, source, as_json: bool) -> str:
+    """``janus insights --thinking``: the thinking report as text or JSON."""
+    from agent.insights import InsightsEngine
+
+    engine = InsightsEngine(db)
+    report = engine.thinking_report(days=days, source=source)
+    if as_json:
+        import json
+        return json.dumps(report, indent=2, ensure_ascii=False)
+    return engine.format_thinking(report)
+
+
 def _resolve_insights_mode(*, learning: bool, usage: bool) -> str:
     if learning and not usage:
         return "learning"
@@ -17016,44 +17080,7 @@ Examples:
     # =========================================================================
     # insights command
     # =========================================================================
-    insights_parser = subparsers.add_parser(
-        "insights",
-        help="Show usage insights and analytics",
-        description="Analyze session history to show token usage, costs, tool patterns, and activity trends",
-    )
-    insights_parser.add_argument(
-        "--days", type=int, default=30, help="Number of days to analyze (default: 30)"
-    )
-    insights_parser.add_argument(
-        "--source", help="Filter by platform (cli, telegram, discord, etc.)"
-    )
-    insights_parser.add_argument("--json", action="store_true", dest="as_json",
-                                 help="Emit the report as JSON (usage + learning)")
-    insights_parser.add_argument("--learning", action="store_true",
-                                 help="Show only the learning-loop metrics")
-    insights_parser.add_argument("--usage", action="store_true",
-                                 help="Show only the usage metrics")
-
-    def cmd_insights(args):
-        try:
-            from janus_state import SessionDB
-            from agent.insights import InsightsEngine
-            from agent.learning_insights import generate_learning_report, render_insights
-
-            db = SessionDB()
-            engine = InsightsEngine(db)
-            usage_report = engine.generate(days=args.days, source=args.source)
-            usage_text = engine.format_terminal(usage_report)
-            db.close()
-            learning_report = generate_learning_report(days=args.days)
-            mode = _resolve_insights_mode(learning=args.learning, usage=args.usage)
-            print(render_insights(usage_report=usage_report, usage_text=usage_text,
-                                  learning_report=learning_report, mode=mode,
-                                  as_json=args.as_json))
-        except Exception as e:
-            print(f"Error generating insights: {e}")
-
-    insights_parser.set_defaults(func=cmd_insights)
+    _add_insights_parser(subparsers)
 
     # =========================================================================
     # usage command

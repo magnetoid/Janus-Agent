@@ -57,6 +57,7 @@ SLOW_READS = [
     ("/api/skills/graph", "agent.skill_graph", "build_graph_from_skills"),
     ("/api/tools/toolsets", "janus_cli.tools_config", "_get_platform_tools"),
     ("/api/learning/stats", "agent.outcome_tracker", "skill_stats"),
+    ("/api/learning/thinking", "agent.insights.InsightsEngine", "thinking_report"),
     ("/api/system/stats", "janus_cli.web_server.os", "cpu_count"),
 ]
 

@@ -41,6 +41,32 @@ interface LearningStats {
   playbook?: { enabled: boolean; total: number; by_scope: Record<string, number> };
   consensus?: { enabled: boolean; tiers: Record<string, string>; ensemble: boolean };
 }
+interface ThinkingRepeat {
+  tool: string;
+  args: string;
+  error: string;
+  count: number;
+}
+interface ThinkingReport {
+  days: number;
+  sessions: number;
+  api_calls_per_session: number;
+  api_calls_p90: number;
+  reasoning_share: number | null;
+  tool_calls: number;
+  tools: { tool: string; calls: number; failed: number; failure_rate: number }[];
+  repeats: { within_session: number; per_100_calls: number; top: ThinkingRepeat[] };
+  refusals: { reason: string; count: number }[];
+  cron_jobs: {
+    job: string;
+    runs: number;
+    api_calls_per_run: number;
+    failed_calls: number;
+    repeats_across_runs: number;
+    top_repeat: ThinkingRepeat | null;
+  }[];
+  verification: { pass: number; fail: number; classified: number };
+}
 interface Aspiration {
   id: string;
   title: string;
@@ -88,6 +114,8 @@ export default function LearningPage() {
   const [interests, setInterests] = useState<Interest[]>([]);
   const [graph, setGraph] = useState<GraphNode[]>([]);
   const [sleep, setSleep] = useState<SleepStatus | null>(null);
+  const [thinking, setThinking] = useState<ThinkingReport | null>(null);
+  const [thinkingError, setThinkingError] = useState(false);
   const [loading, setLoading] = useState(true);
   const [newGoal, setNewGoal] = useState("");
   const [newField, setNewField] = useState("");
@@ -114,6 +142,18 @@ export default function LearningPage() {
   useEffect(() => {
     void refresh();
   }, [refresh]);
+
+  // Loaded on its own: it reads every tool result in the window, so it
+  // must not hold up the rest of the page.
+  useEffect(() => {
+    let live = true;
+    fetchJSON<ThinkingReport>("/api/learning/thinking?days=30")
+      .then((r) => live && setThinking(r))
+      .catch(() => live && setThinkingError(true));
+    return () => {
+      live = false;
+    };
+  }, []);
 
   const addAspiration = async () => {
     const goal = newGoal.trim();
@@ -341,6 +381,75 @@ export default function LearningPage() {
           </CardContent>
         </Card>
       )}
+
+      {/* Thinking: failed and repeated tool calls */}
+      <Card>
+        <CardContent className="space-y-3 p-4">
+          <div className="flex items-center gap-2 text-sm font-medium">
+            <AlertTriangle className="h-4 w-4" /> Tool failures and repeats (30 days)
+          </div>
+          {thinkingError ? (
+            <div className="text-sm text-muted-foreground">Report unavailable.</div>
+          ) : !thinking ? (
+            <Spinner />
+          ) : (
+            <>
+              <div className="text-sm text-muted-foreground">
+                {thinking.sessions} sessions · {thinking.api_calls_per_session} model calls per session
+                (90th percentile {thinking.api_calls_p90}) · same failing call sent again{" "}
+                {thinking.repeats.within_session} times · outcomes: {thinking.verification.pass} verified
+                pass, {thinking.verification.fail} verified fail, {thinking.verification.classified}{" "}
+                classified only
+              </div>
+              <div className="space-y-1">
+                {thinking.tools
+                  .filter((t) => t.failed > 0)
+                  .slice(0, 8)
+                  .map((t) => (
+                    <div key={t.tool} className="flex justify-between text-sm">
+                      <span>{t.tool}</span>
+                      <span className={t.failure_rate > 0.1 ? "text-warning" : "text-muted-foreground"}>
+                        {t.failed} of {t.calls} failed · {pct(t.failure_rate)}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+              {thinking.refusals.length > 0 && (
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-muted-foreground">Commands refused before they ran</div>
+                  {thinking.refusals.slice(0, 5).map((r) => (
+                    <div key={r.reason} className="flex justify-between gap-4 text-sm">
+                      <span className="truncate">{r.reason}</span>
+                      <span className="text-muted-foreground">{r.count}</span>
+                    </div>
+                  ))}
+                </div>
+              )}
+              {thinking.cron_jobs.some((j) => j.repeats_across_runs > 0) && (
+                <div className="space-y-1">
+                  <div className="text-xs font-medium text-muted-foreground">
+                    Cron jobs that repeat an earlier run's failure
+                  </div>
+                  {thinking.cron_jobs
+                    .filter((j) => j.repeats_across_runs > 0)
+                    .slice(0, 6)
+                    .map((j) => (
+                      <div key={j.job} className="flex justify-between gap-4 text-sm">
+                        <span className="truncate" title={j.top_repeat ? `${j.top_repeat.tool} ${j.top_repeat.args}` : ""}>
+                          {j.job}
+                          {j.top_repeat && <span className="text-muted-foreground"> · {j.top_repeat.tool}</span>}
+                        </span>
+                        <span className="whitespace-nowrap text-muted-foreground">
+                          {j.repeats_across_runs} repeats · {j.runs} runs
+                        </span>
+                      </div>
+                    ))}
+                </div>
+              )}
+            </>
+          )}
+        </CardContent>
+      </Card>
 
       {/* Aspirations */}
       <Card>
