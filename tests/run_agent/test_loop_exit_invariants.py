@@ -1,0 +1,310 @@
+"""Safety net for the agent loop: drive the real ``run_conversation`` out
+through each exit it can reach with a scripted model, and check the rules
+every exit must keep.
+
+The rules:
+  * the transcript is well formed: no two user messages in a row, every
+    tool call answered by exactly one tool result, no tool result without
+    a call;
+  * what is sent to the model only grows: each request starts with the
+    whole of the one before it (the prompt cache depends on this);
+  * the result says why the turn ended (``turn_exit_reason``), for which
+    session (``session_id``) and how the work was checked (``verification``).
+
+These tests pin behaviour before the loop is split into smaller pieces;
+they assert the rules, not the exact transcript.
+"""
+import copy
+import json
+from contextlib import ExitStack
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from run_agent import AIAgent
+
+TOOLS = ("terminal", "web_search")
+
+
+def _tool_def(name):
+    return {"type": "function", "function": {"name": name, "description": name,
+                                             "parameters": {"type": "object", "properties": {}}}}
+
+
+def _reply(content, finish_reason="stop", tool_calls=None):
+    msg = SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content=None, reasoning=None)
+    return SimpleNamespace(choices=[SimpleNamespace(message=msg, finish_reason=finish_reason)],
+                           model="m", usage=None)
+
+
+def say(text):
+    return _reply(text)
+
+
+_ids = iter(range(1, 10_000))
+
+
+def call(name="terminal", **args):
+    tc = SimpleNamespace(id=f"call_{next(_ids)}", type="function",
+                         function=SimpleNamespace(name=name, arguments=json.dumps(args)))
+    return _reply("", "tool_calls", [tc])
+
+
+def calls(*pairs):
+    """One reply with several tool calls: ``calls(("terminal", {...}), ...)``."""
+    tcs = [SimpleNamespace(id=f"call_{next(_ids)}", type="function",
+                           function=SimpleNamespace(name=n, arguments=json.dumps(a)))
+           for n, a in pairs]
+    return _reply("", "tool_calls", tcs)
+
+
+OK = json.dumps({"output": "ok", "exit_code": 0, "error": None})
+
+
+@pytest.fixture
+def turn():
+    """Run one turn of the real loop against a scripted model.
+
+    ``replies`` are returned in order; a callable is called with the agent
+    first, an exception is raised. ``tool`` answers every tool call.
+    """
+
+    def go(*replies, tool=lambda agent, name, args: OK, max_iterations=10, config=None,
+           prepare=None, patches=()):
+        with (
+            patch("run_agent.get_tool_definitions", return_value=[_tool_def(n) for n in TOOLS]),
+            patch("run_agent.check_toolset_requirements", return_value={}),
+            patch("janus_cli.config.load_config", return_value=config or {}),
+            patch("run_agent.OpenAI"),
+        ):
+            agent = AIAgent(api_key="test-key-1234567890", base_url="https://openrouter.ai/api/v1",
+                            quiet_mode=True, skip_context_files=True, skip_memory=True,
+                            max_iterations=max_iterations)
+        agent.client = MagicMock()
+        agent._cached_system_prompt = "You are helpful."
+        agent._use_prompt_caching = False
+        agent.tool_delay = 0
+        agent.compression_enabled = False
+        agent.save_trajectories = False
+        agent._fallback_chain = []
+
+        sent = []
+        script = iter(replies)
+
+        def create(**kw):
+            sent.append(copy.deepcopy(kw["messages"]))
+            reply = next(script)
+            if callable(reply):
+                reply = reply(agent)
+            if isinstance(reply, BaseException):
+                raise reply
+            return reply
+
+        agent.client.chat.completions.create.side_effect = create
+        if prepare:
+            prepare(agent)
+
+        def handle(name, args, *a, **kw):
+            return tool(agent, name, args)
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(agent, "_save_trajectory"))
+            stack.enter_context(patch.object(agent, "_cleanup_task_resources"))
+            stack.enter_context(patch("run_agent.handle_function_call", side_effect=handle))
+            for extra in patches:
+                stack.enter_context(extra)
+            result = agent.run_conversation("Do the task")
+        return SimpleNamespace(result=result, sent=sent, agent=agent)
+
+    return go
+
+
+# ---------------------------------------------------------------------------
+# The rules
+# ---------------------------------------------------------------------------
+
+def assert_well_formed(messages):
+    roles = [m["role"] for m in messages]
+    assert roles and roles[0] in ("system", "user"), roles
+    for a, b in zip(roles, roles[1:]):
+        assert not (a == "user" and b == "user"), f"two user messages in a row: {roles}"
+
+    open_calls = []
+    for m in messages:
+        if m["role"] == "tool":
+            assert m.get("tool_call_id") in open_calls, f"tool result without a call: {m.get('tool_call_id')}"
+            open_calls.remove(m["tool_call_id"])
+            continue
+        assert not open_calls, f"tool calls left unanswered before a {m['role']} message: {open_calls}"
+        if m["role"] == "assistant":
+            ids = [tc["id"] for tc in (m.get("tool_calls") or [])]
+            assert len(ids) == len(set(ids)), f"duplicate tool call ids: {ids}"
+            open_calls = ids
+    assert not open_calls, f"tool calls left unanswered at the end: {open_calls}"
+
+
+def assert_append_only(sent):
+    for i, (before, after) in enumerate(zip(sent, sent[1:]), start=1):
+        assert after[:len(before)] == before, f"request {i + 1} changed what request {i} sent"
+
+
+def assert_reports_why_and_where(result):
+    assert result.get("turn_exit_reason"), result.keys()
+    assert result.get("session_id"), result.keys()
+    assert isinstance(result.get("verification"), dict), result.keys()
+
+
+def assert_rules(t):
+    assert_well_formed(t.result["messages"])
+    for request in t.sent:
+        assert_well_formed(request)
+    assert_append_only(t.sent)
+    assert_reports_why_and_where(t.result)
+
+
+# ---------------------------------------------------------------------------
+# One test per exit
+# ---------------------------------------------------------------------------
+
+def test_text_reply(turn):
+    t = turn(say("Done."))
+    assert t.result["turn_exit_reason"].startswith("text_response")
+    assert t.result["final_response"] == "Done."
+    assert_rules(t)
+
+
+def test_tool_calls_then_text_reply(turn):
+    t = turn(call(command="ls"), calls(("terminal", {"command": "a"}), ("web_search", {"query": "b"})),
+             say("Done."))
+    assert t.result["turn_exit_reason"].startswith("text_response")
+    assert sum(1 for m in t.result["messages"] if m["role"] == "tool") == 3
+    assert_rules(t)
+
+
+def test_iteration_limit(turn):
+    t = turn(*[call(command=f"step {i}") for i in range(10)], max_iterations=3)
+    assert t.result["turn_exit_reason"].startswith("max_iterations_reached")
+    assert t.result["api_calls"] == 3
+    assert_well_formed(t.result["messages"])
+    loop_requests = t.sent[:3]
+    for request in loop_requests:
+        assert_well_formed(request)
+    assert_append_only(loop_requests)
+    assert_reports_why_and_where(t.result)
+
+
+@pytest.mark.xfail(strict=True, reason=(
+    "the summary request after the step limit (handle_max_iterations) does not normalise "
+    "tool-call arguments the way the loop does (conversation_loop: compact, sorted JSON), "
+    "so it re-sends earlier calls in different bytes and misses the prompt cache"))
+def test_summary_after_iteration_limit_keeps_the_prefix(turn):
+    t = turn(*[call(command=f"step {i}") for i in range(10)], max_iterations=3)
+    assert len(t.sent) > 3
+    assert_append_only(t.sent)
+
+
+def test_shared_iteration_budget_runs_out(turn):
+    """Another agent sharing the budget spends the last of it mid-turn."""
+    from agent.iteration_budget import IterationBudget
+
+    real = IterationBudget.consume
+    used = []
+
+    def consume(self, *a, **kw):
+        used.append(1)
+        return real(self, *a, **kw) if len(used) < 2 else False
+
+    t = turn(*[call(command=f"step {i}") for i in range(5)],
+             patches=(patch.object(IterationBudget, "consume", autospec=True, side_effect=consume),))
+    assert t.result["turn_exit_reason"] == "budget_exhausted"
+    assert_rules(t)
+
+
+def test_cost_cap_reached(turn):
+    checks = iter([False, True, True, True])
+    t = turn(*[call(command=f"step {i}") for i in range(5)],
+             patches=(patch("agent.cost_ledger.over_session_budget", side_effect=lambda *a, **k: next(checks)),))
+    assert t.result["turn_exit_reason"] == "cost_budget_exhausted"
+    assert t.result["api_calls"] == 1
+    assert_rules(t)
+
+
+def test_user_interrupts_during_a_tool(turn):
+    def tool(agent, name, args):
+        agent.interrupt("stop")
+        return OK
+
+    t = turn(call(command="long"), say("never sent"), tool=tool)
+    assert t.result["turn_exit_reason"] == "interrupted_by_user"
+    assert t.result["interrupted"] is True
+    assert len(t.sent) == 1
+    assert_rules(t)
+
+
+def test_user_interrupts_a_batch_of_tool_calls(turn):
+    def tool(agent, name, args):
+        agent.interrupt("stop")
+        return OK
+
+    t = turn(calls(("terminal", {"command": "a"}), ("terminal", {"command": "b"}),
+                   ("web_search", {"query": "c"})), say("never sent"), tool=tool)
+    assert t.result["turn_exit_reason"] == "interrupted_by_user"
+    assert_rules(t)
+
+
+def test_guardrail_stops_a_repeated_failing_call(turn):
+    config = {"tool_loop_guardrails": {"warnings_enabled": True, "hard_stop_enabled": True,
+                                       "hard_stop_after": {"exact_failure": 2, "same_tool_failure": 8,
+                                                           "idempotent_no_progress": 5}}}
+    t = turn(*[call("web_search", query="same") for _ in range(9)], config=config,
+             tool=lambda agent, name, args: json.dumps({"error": "boom"}))
+    assert t.result["turn_exit_reason"] == "guardrail_halt"
+    assert t.result["guardrail"]["tool_name"] == "web_search"
+    assert_rules(t)
+
+
+def test_model_keeps_answering_empty(turn):
+    t = turn(call(command="ls"), *[say("") for _ in range(8)])
+    assert t.result["turn_exit_reason"] == "empty_response_exhausted"
+    assert_rules(t)
+
+
+# ---------------------------------------------------------------------------
+# Exits that return early from inside the API call
+# ---------------------------------------------------------------------------
+
+class _BadRequest(Exception):
+    status_code = 400
+
+    def __init__(self):
+        super().__init__("Error code: 400 - invalid_request_error: messages are malformed")
+        self.body = {"error": {"type": "invalid_request_error", "message": "messages are malformed"}}
+
+
+def test_refused_request(turn):
+    """An early return inside the loop still gets a reason from finalize_turn."""
+    t = turn(call(command="ls"), _BadRequest())
+    assert t.result["failed"] is True
+    assert t.result["turn_exit_reason"] == "error"
+    assert_rules(t)
+
+
+def test_provider_keeps_failing(turn):
+    t = turn(call(command="ls"), *[RuntimeError("upstream timed out") for _ in range(5)],
+             patches=(patch("agent.conversation_loop.jittered_backoff", return_value=0),))
+    assert t.result["failed"] is True
+    assert t.result["turn_exit_reason"] == "error"
+    assert_rules(t)
+
+
+def test_interrupt_while_waiting_to_retry(turn):
+    def fail(agent):
+        agent.interrupt("stop")
+        return RuntimeError("upstream timed out")
+
+    t = turn(call(command="ls"), fail, *[RuntimeError("x") for _ in range(3)],
+             patches=(patch("agent.conversation_loop.jittered_backoff", return_value=5),))
+    assert t.result["interrupted"] is True
+    assert t.result["turn_exit_reason"] == "interrupted_during_api_call"
+    assert_rules(t)
