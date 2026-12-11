@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/system/stats")
-async def get_system_stats():
+def get_system_stats():
     """Host + process system stats for the System page.
 
     OS / Python / host identity from stdlib; CPU / memory / disk / uptime from

@@ -22,6 +22,8 @@ import logging
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
+from utils import atomic_text_write
+
 logger = logging.getLogger(__name__)
 
 
@@ -44,9 +46,9 @@ def load_graph() -> Dict[str, Any]:
 
 
 def save_graph(data: Dict[str, Any]) -> None:
-    path = get_graph_path()
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(data, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
+    # Atomic: a reader that met a half-written file would see an empty graph,
+    # and its next save would drop every promotion level.
+    atomic_text_write(get_graph_path(), json.dumps(data, indent=2, ensure_ascii=False) + "\n")
 
 
 def _skill_names() -> List[str]:
@@ -66,18 +68,19 @@ def build_graph_from_skills(names: Optional[List[str]] = None) -> Dict[str, Any]
     if names is None:
         names = _skill_names()
     live = set(names)
-    graph = load_graph()
-    nodes = graph.get("nodes", {})
+    before = load_graph()
+    nodes = dict(before.get("nodes", {}))
     for name in names:
         nodes.setdefault(name, {"promotion_level": 0, "refinement_flagged": False})
     # sanitize: drop nodes + edges referencing skills that no longer exist
     nodes = {n: v for n, v in nodes.items() if n in live}
     edges = [
-        e for e in graph.get("edges", [])
+        e for e in before.get("edges", [])
         if e.get("from") in live and e.get("to") in live
     ]
     graph = {"nodes": nodes, "edges": edges}
-    save_graph(graph)
+    if graph != before:
+        save_graph(graph)
     return graph
 
 
@@ -212,28 +215,29 @@ def topological_sort() -> List[str]:
 
 def _graph_cfg(key: str, default: Any) -> Any:
     try:
-        import yaml
-        from janus_constants import get_janus_home
-        cfg_path = get_janus_home() / "config.yaml"
-        if cfg_path.is_file():
-            cfg = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
-            g = cfg.get("graph", {})
-            if isinstance(g, dict) and key in g:
-                return g[key]
+        from janus_cli.config import read_raw_config
+        g = read_raw_config().get("graph", {})  # cached until the file changes
+        if isinstance(g, dict) and key in g:
+            return g[key]
     except Exception:
         pass
     return default
 
 
-def _resolve_skill_dir(skill_name: str) -> Optional[Path]:
+def _skill_dirs() -> Dict[str, Path]:
+    dirs: Dict[str, Path] = {}
     try:
         from tools.skills_tool import _find_all_skills
         for s in _find_all_skills():
-            if s.get("name") == skill_name and s.get("path"):
-                return Path(s["path"])
+            if s.get("name") and s.get("path"):
+                dirs.setdefault(s["name"], Path(s["path"]))
     except Exception:
         pass
-    return None
+    return dirs
+
+
+def _resolve_skill_dir(skill_name: str) -> Optional[Path]:
+    return _skill_dirs().get(skill_name)
 
 
 def assess_promotability(
@@ -260,15 +264,48 @@ def assess_promotability(
     (default: ``skill_name``). The shadow-trial lane passes ``draft:<name>``
     so a draft is judged on its OWN record — not on the failing active
     skill's history it is meant to replace."""
+    return _assess(
+        skill_name,
+        skill_dir if skill_dir is not None else _resolve_skill_dir(skill_name),
+        **_thresholds(min_uses, promo_thr, reward_thr),
+        trajectory_key=trajectory_key,
+    )
+
+
+def assess_all(skill_names: List[str]) -> Dict[str, Dict[str, Any]]:
+    """``assess_promotability`` for many skills, reading the config and scanning
+    the skills folder once instead of once per skill."""
+    thresholds = _thresholds()
+    dirs = _skill_dirs()
+    return {name: _assess(name, dirs.get(name), **thresholds) for name in skill_names}
+
+
+def _thresholds(
+    min_uses: Optional[int] = None,
+    promo_thr: Optional[float] = None,
+    reward_thr: Optional[float] = None,
+) -> Dict[str, Any]:
+    """The assessment bars: ``graph.*`` config unless overridden."""
+    return {
+        "min_uses": int(_graph_cfg("min_uses_for_promotion", 3) if min_uses is None else min_uses),
+        "promo_thr": float(_graph_cfg("promotion_success_threshold", 0.75) if promo_thr is None else promo_thr),
+        "reward_thr": float(_graph_cfg("promotion_reward_threshold", 0.6) if reward_thr is None else reward_thr),
+        "refine_thr": float(_graph_cfg("refinement_failure_threshold", 0.35)),
+    }
+
+
+def _assess(
+    skill_name: str,
+    skill_dir: Optional[Path],
+    *,
+    min_uses: int,
+    promo_thr: float,
+    reward_thr: float,
+    refine_thr: float,
+    trajectory_key: Optional[str] = None,
+) -> Dict[str, Any]:
     from agent.outcome_tracker import skill_reward_trajectory, skill_success_trajectory
 
-    min_uses = int(_graph_cfg("min_uses_for_promotion", 3)) if min_uses is None else int(min_uses)
-    promo_thr = float(_graph_cfg("promotion_success_threshold", 0.75)) if promo_thr is None else float(promo_thr)
-    reward_thr = float(_graph_cfg("promotion_reward_threshold", 0.6)) if reward_thr is None else float(reward_thr)
-    refine_thr = float(_graph_cfg("refinement_failure_threshold", 0.35))
-
-    if skill_dir is None:
-        skill_dir = _resolve_skill_dir(skill_name)
     verify_ok = True
     if skill_dir is not None:
         try:

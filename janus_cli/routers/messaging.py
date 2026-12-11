@@ -184,13 +184,24 @@ async def cancel_telegram_onboarding(pairing_id: str):
     return {"ok": True}
 
 @router.get("/api/messaging/platforms")
-async def get_messaging_platforms():
+def get_messaging_platforms():
     env_on_disk = web_server_mod.load_env()
     runtime = web_server_mod.read_runtime_status()
+    # Before the config load: that adds plugin platforms to the Platform enum,
+    # and the catalog would then list them without their plugin's label.
+    catalog = web_server_mod._messaging_platform_catalog()
+    try:
+        from gateway.config import load_gateway_config
+
+        gateway_config = load_gateway_config()
+    except Exception:
+        gateway_config = None  # each card falls back to its env vars
     return {
         "platforms": [
-            web_server_mod._messaging_platform_payload(entry, env_on_disk, runtime)
-            for entry in web_server_mod._messaging_platform_catalog()
+            web_server_mod._messaging_platform_payload(
+                entry, env_on_disk, runtime, gateway_config
+            )
+            for entry in catalog
         ]
     }
 

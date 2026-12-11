@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/status")
-async def get_status():
+def get_status():
     current_ver, latest_ver = web_server_mod.check_config_version()
 
     # --- Gateway liveness detection ---
@@ -19,10 +19,7 @@ async def get_status():
     remote_health_body: dict | None = None
 
     if not gateway_running and web_server_mod._GATEWAY_HEALTH_URL:
-        loop = web_server_mod.asyncio.get_running_loop()
-        alive, remote_health_body = await loop.run_in_executor(
-            None, web_server_mod._probe_gateway_health
-        )
+        alive, remote_health_body = web_server_mod._probe_gateway_health()
         if alive:
             gateway_running = True
             # PID from the remote container (display only — not locally valid)

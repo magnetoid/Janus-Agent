@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/learning/stats")
-async def get_learning_stats():
+def get_learning_stats():
     try:
         from agent import outcome_tracker as ot
         from agent import persona_optimizer as po

@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/cron/jobs")
-async def list_cron_jobs(profile: str = "all"):
+def list_cron_jobs(profile: str = "all"):
     requested = (profile or "all").strip()
     if requested.lower() != "all":
         return web_server_mod._call_cron_for_profile(requested, "list_jobs", True)
@@ -24,7 +24,7 @@ async def list_cron_jobs(profile: str = "all"):
     return jobs
 
 @router.get("/api/cron/jobs/{job_id}")
-async def get_cron_job(job_id: str, profile: web_server_mod.Optional[str] = None):
+def get_cron_job(job_id: str, profile: web_server_mod.Optional[str] = None):
     selected = profile or web_server_mod._find_cron_job_profile(job_id)
     if not selected:
         raise web_server_mod.HTTPException(status_code=404, detail="Job not found")
@@ -34,7 +34,7 @@ async def get_cron_job(job_id: str, profile: web_server_mod.Optional[str] = None
     return job
 
 @router.get("/api/cron/jobs/{job_id}/runs")
-async def list_cron_job_runs(job_id: str, profile: web_server_mod.Optional[str] = None, limit: int = 20):
+def list_cron_job_runs(job_id: str, profile: web_server_mod.Optional[str] = None, limit: int = 20):
     """Run sessions produced by a cron job, newest first.
 
     Cron runs are stored as ordinary sessions whose id is

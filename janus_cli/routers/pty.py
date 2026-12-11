@@ -1,3 +1,5 @@
+import threading
+
 from fastapi import APIRouter, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from pydantic import BaseModel
@@ -5,6 +7,19 @@ from typing import Any, Dict, List, Optional, Tuple, Union
 import janus_cli.web_server as web_server_mod
 
 router = APIRouter()
+
+# Preparing a launch may run npm, so only one may do it at a time.
+_chat_launch_lock = threading.Lock()
+
+
+async def _prepare_chat_launch(resume: Optional[str], sidecar_url: Optional[str]):
+    """Resolve the chat command in a thread, so other requests keep running."""
+
+    def prepare():
+        with _chat_launch_lock:
+            return web_server_mod._resolve_chat_argv(resume=resume, sidecar_url=sidecar_url)
+
+    return await web_server_mod.asyncio.to_thread(prepare)
 
 @router.websocket("/api/pty")
 async def pty_ws(ws: web_server_mod.WebSocket) -> None:
@@ -64,7 +79,7 @@ async def pty_ws(ws: web_server_mod.WebSocket) -> None:
     sidecar_url = web_server_mod._build_sidecar_url(channel) if channel else None
 
     try:
-        argv, cwd, env = web_server_mod._resolve_chat_argv(resume=resume, sidecar_url=sidecar_url)
+        argv, cwd, env = await _prepare_chat_launch(resume, sidecar_url)
     except SystemExit as exc:
         # _make_tui_argv calls sys.exit(1) when node/npm is missing.
         await ws.send_text(f"\r\n\x1b[31mChat unavailable: {exc}\x1b[0m\r\n")

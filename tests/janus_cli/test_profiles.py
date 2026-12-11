@@ -17,6 +17,7 @@ from janus_cli.profiles import (
     normalize_profile_name,
     validate_profile_name,
     get_profile_dir,
+    profile_exists,
     create_profile,
     delete_profile,
     list_profiles,
@@ -1345,3 +1346,14 @@ class TestEdgeCases:
             delete_profile("coder", yes=True)
 
         assert get_active_profile() == "default"
+
+
+class TestProfileDirStaysInProfilesRoot:
+    """Names reach get_profile_dir from URLs, and not every caller validates."""
+
+    @pytest.mark.parametrize("name", ["../outside", "a/../../outside", "..", ".", "/etc"])
+    def test_a_name_that_points_elsewhere_is_refused(self, profile_env, name):
+        (profile_env / ".janus" / "outside").mkdir(parents=True, exist_ok=True)
+        with pytest.raises(ValueError):
+            get_profile_dir(name)
+        assert profile_exists(name) is False

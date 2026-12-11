@@ -7,7 +7,7 @@ import janus_cli.web_server as web_server_mod
 router = APIRouter()
 
 @router.get("/api/tools/toolsets")
-async def get_toolsets():
+def get_toolsets():
     from janus_cli.tools_config import (
         _get_effective_configurable_toolsets,
         _get_platform_tools,

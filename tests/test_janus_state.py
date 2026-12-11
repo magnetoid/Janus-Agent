@@ -4047,3 +4047,32 @@ class TestListCronJobRuns:
         detail = " ".join(row[-1] for row in plan)
         assert "USING INDEX" in detail or "USING COVERING INDEX" in detail, detail
         assert "idx_sessions_source" in detail, detail
+
+
+@pytest.mark.parametrize("query", ["a" + "\t" * 60_000 + "b", "0_" * 30_000, "_0" * 30_000 + "!"],
+                         ids=["tabs", "0_", "_0"])
+def test_long_search_query_is_sanitized_quickly(query):
+    """Cost must follow the length of the query, not its square."""
+    import time
+
+    from janus_state import SessionDB
+
+    started = time.process_time()
+    SessionDB._sanitize_fts5_query(query)
+    assert time.process_time() - started < 2
+
+
+@pytest.mark.parametrize("query, expected", [
+    ("chat-send", '"chat-send"'),
+    ("my-app.config_v2 run", '"my-app.config_v2" run'),
+    ("snake_case", '"snake_case"'),
+    ("_private", "_private"),
+    ("hello  AND", "hello"),
+    ("hello and or", "hello and"),
+    ("OR world", "world"),
+    ("band", "band"),
+])
+def test_search_query_quoting_and_dangling_operators(query, expected):
+    from janus_state import SessionDB
+
+    assert SessionDB._sanitize_fts5_query(query) == expected

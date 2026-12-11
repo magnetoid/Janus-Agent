@@ -180,3 +180,50 @@ def test_activate_draft_still_suffixes_genuine_directory_collision():
     assert moved == "tool-2"
     assert "KEEP" in (other / "SKILL.md").read_text(encoding="utf-8")
     assert "NEW" in (home / "skills" / "tool-2" / "SKILL.md").read_text(encoding="utf-8")
+
+
+def test_assessing_all_skills_matches_one_by_one_and_scans_once(monkeypatch, tmp_path):
+    import tools.skills_tool as skills_tool
+
+    names = ["good", "bad", "unused"]
+    for i in range(4):
+        ot.record_outcome(f"g{i}", True, skills=["good"])
+        ot.record_outcome(f"b{i}", False, skills=["bad"])
+    expected = {n: sg.assess_promotability(n) for n in names}
+    assert expected["good"]["promotable"] and expected["bad"]["refinement_needed"]
+
+    scans, config_reads = [], []
+    real_cfg = sg._graph_cfg
+    monkeypatch.setattr(skills_tool, "_find_all_skills",
+                        lambda *a, **k: scans.append(1) or [{"name": n} for n in names])
+    monkeypatch.setattr(sg, "_graph_cfg",
+                        lambda key, default: config_reads.append(key) or real_cfg(key, default))
+
+    assert sg.assess_all(names) == expected
+    assert len(scans) == 1
+    assert len(config_reads) == len(set(config_reads))
+
+
+def test_rebuild_without_changes_leaves_the_file_alone(monkeypatch):
+    _build(monkeypatch, ["a", "b"])
+    sg.promote_skill("a")
+    writes = []
+    monkeypatch.setattr(sg, "save_graph", writes.append)
+    graph = _build(monkeypatch, ["a", "b"])
+    assert writes == []
+    assert graph["nodes"]["a"]["promotion_level"] == 1
+
+
+def test_interrupted_save_keeps_the_previous_graph(monkeypatch):
+    import os
+
+    _build(monkeypatch, ["a"])
+    sg.promote_skill("a")
+
+    def fail(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(OSError):
+        sg.save_graph({"nodes": {}, "edges": []})
+    assert sg.get_node("a")["promotion_level"] == 1
