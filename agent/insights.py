@@ -390,12 +390,17 @@ class InsightsEngine:
             params.append(source)
 
         sessions = [dict(r) for r in self._conn.execute(
-            f"""SELECT s.id, s.source, COALESCE(s.api_call_count, 0) AS api_calls,
+            f"""SELECT s.id, s.source, s.parent_session_id AS parent,
+                       COALESCE(s.api_call_count, 0) AS api_calls,
                        COALESCE(s.reasoning_tokens, 0) AS reasoning,
                        COALESCE(s.output_tokens, 0) AS output
                 FROM sessions s WHERE {where}""",
             params,
         ).fetchall()]
+
+        # A session continued after compression (or a sub-agent) belongs to
+        # the run that started it: failures and model calls are counted there.
+        run_of = self._run_roots(sessions)
 
         # CROSS JOIN keeps the walk on the window's sessions, then each
         # session's own messages; nothing outside the window is read.
@@ -412,7 +417,7 @@ class InsightsEngine:
 
         calls_by_id: Dict[tuple, tuple] = {}
         per_tool: Dict[str, List[int]] = defaultdict(lambda: [0, 0])
-        failures: Dict[str, Counter] = defaultdict(Counter)   # session -> signature -> n
+        failures: Dict[str, Counter] = defaultdict(Counter)   # run -> signature -> n
         refusals: Counter = Counter()
         for row in rows:
             sid = row["sid"]
@@ -431,7 +436,7 @@ class InsightsEngine:
             reason = self._refusal_reason(name, content)
             if reason:
                 refusals[reason] += 1
-            failures[sid][(name, args, suffix.strip())] += 1
+            failures[run_of.get(sid, sid)][(name, args, self._error_identity(content, suffix))] += 1
 
         total_calls = sum(c for c, _ in per_tool.values())
         within = Counter()
@@ -440,15 +445,21 @@ class InsightsEngine:
                 if n > 1:
                     within[sig] += n - 1
 
+        run_api_calls: Counter = Counter()
+        for sess in sessions:
+            run_api_calls[run_of.get(sess["id"], sess["id"])] += sess["api_calls"]
+
         jobs: Dict[str, Dict[str, Any]] = {}
         for sess in sessions:
+            if run_of.get(sess["id"], sess["id"]) != sess["id"]:
+                continue  # a continuation, counted with its run
             m = self._CRON_SESSION_RE.match(sess["id"]) if sess["source"] == "cron" else None
             if not m:
                 continue
             job = jobs.setdefault(m.group(1), {"runs": 0, "api_calls": 0, "failed": 0,
                                                "signatures": Counter()})
             job["runs"] += 1
-            job["api_calls"] += sess["api_calls"]
+            job["api_calls"] += run_api_calls[sess["id"]]
             sigs = failures.get(sess["id"], {})
             job["failed"] += sum(sigs.values())
             for sig in sigs:
@@ -494,6 +505,39 @@ class InsightsEngine:
         }
 
     @staticmethod
+    def _run_roots(sessions: List[Dict[str, Any]]) -> Dict[str, str]:
+        """Session id -> id of the run it continues, following parent links
+        among the sessions in the window."""
+        parent = {s["id"]: s.get("parent") for s in sessions}
+        roots: Dict[str, str] = {}
+        for sid in parent:
+            seen, cur = {sid}, sid
+            while parent.get(cur) in parent and parent[cur] not in seen:
+                cur = parent[cur]
+                seen.add(cur)
+            roots[sid] = cur
+        return roots
+
+    @staticmethod
+    def _error_identity(content: str, suffix: str) -> str:
+        """What went wrong, in full, so two different failures of the same
+        call are not counted as one repeated: the whole error message, or for
+        a command with none, its exit code and last line of output."""
+        try:
+            data = json.loads(content)
+        except (json.JSONDecodeError, TypeError):
+            return content.strip()[-300:] or suffix.strip()
+        if not isinstance(data, dict):
+            return suffix.strip()
+        error = data.get("error") or data.get("message")
+        if error:
+            return str(error).strip()
+        if data.get("exit_code") is not None:
+            lines = [ln for ln in str(data.get("output") or "").splitlines() if ln.strip()]
+            return f"exit {data['exit_code']}: {lines[-1].strip()[:300] if lines else ''}"
+        return suffix.strip()
+
+    @staticmethod
     def _parse_tool_calls(raw: Any) -> List[tuple]:
         """``(call_id, tool_name, canonical_args)`` for each call in a message."""
         from agent.tool_guardrails import canonical_tool_args
@@ -537,6 +581,7 @@ class InsightsEngine:
     def _signature_dict(sig: tuple, count: int) -> Dict[str, Any]:
         tool, args, reason = sig
         args = args if len(args) <= 80 else args[:77] + "..."
+        reason = reason if len(reason) <= 120 else reason[:117] + "..."
         return {"tool": tool, "args": args, "error": reason, "count": count}
 
     @staticmethod

@@ -846,6 +846,39 @@ class TestThinkingReport:
         assert [r["count"] for r in refusals] == [2, 1]
         assert "-e/-c" in refusals[0]["reason"] and "backgrounding" in refusals[1]["reason"]
 
+    def test_different_failures_of_one_command_are_not_repeats(self, db):
+        self._session(db, "s1")
+        for name in ("test_a", "test_b"):
+            self._call(db, "s1", "terminal", {"command": "pytest"},
+                       {"output": f"FAILED {name}", "exit_code": 1, "error": None})
+        long = "x" * 60
+        for tail in ("one", "two"):
+            self._call(db, "s1", "read_file", {"path": "a"}, {"error": f"{long} {tail}"})
+
+        assert InsightsEngine(db).thinking_report(days=30)["repeats"]["within_session"] == 0
+
+    def test_compressed_continuation_counts_toward_its_cron_run(self, db):
+        missing = {"content": "", "error": "File not found: CHARTER.md"}
+        for run in range(2):
+            sid = f"cron_abc123_2026121{run}_0900"
+            self._session(db, sid, source="cron", api_calls=5)
+            cont = f"20261210_09{run}0_cont{run}"
+            self._session(db, cont, source="cron", api_calls=3)
+            db._conn.execute("UPDATE sessions SET parent_session_id = ? WHERE id = ?", (sid, cont))
+            db._conn.commit()
+            self._call(db, cont, "read_file", {"path": "CHARTER.md"}, missing)
+            if run == 0:
+                self._call(db, sid, "read_file", {"path": "CHARTER.md"}, missing)
+
+        report = InsightsEngine(db).thinking_report(days=30)
+
+        job = next(j for j in report["cron_jobs"] if j["job"] == "abc123")
+        assert job["runs"] == 2
+        assert job["api_calls_per_run"] == 8
+        assert job["repeats_across_runs"] == 1
+        # the first run's failure before and after compression is one run's repeat
+        assert report["repeats"]["within_session"] == 1
+
     def test_window_and_source_filter(self, db):
         self._session(db, "old", age_days=60)
         self._call(db, "old", "terminal", {"command": "x"}, self.FAIL)
