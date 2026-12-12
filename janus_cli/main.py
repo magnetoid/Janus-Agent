@@ -10209,6 +10209,47 @@ def _ensure_fhs_path_guard() -> None:
         print("    (reload your shell or run 'source ~/.bashrc' to pick it up)")
 
 
+# For what an update writes besides the state copy: code, packages, web build.
+_UPDATE_RESERVE_BYTES = 512 * 1024 ** 2
+
+
+def _check_update_disk_space(no_backup: bool) -> bool:
+    """Stop an update the disk has no room for, before it changes anything.
+
+    An update copies the state database first. A disk that fills up then
+    fails the pull, which leaves the install half updated. Returns whether to
+    make that copy: ``--no-backup`` goes on without it when there is no room.
+    """
+    from janus_cli.backup import _format_size, quick_snapshot_size
+
+    home = get_janus_home()
+    try:
+        free = shutil.disk_usage(home).free
+        code_free = shutil.disk_usage(PROJECT_ROOT).free
+        copy = quick_snapshot_size(home)
+        same_disk = os.stat(home).st_dev == os.stat(PROJECT_ROOT).st_dev
+    except OSError as exc:
+        logger.debug("Could not check free disk space: %s", exc)
+        return True
+
+    needed = copy + (_UPDATE_RESERVE_BYTES if same_disk else 0)
+    if code_free >= _UPDATE_RESERVE_BYTES:
+        if free >= needed:
+            return True
+        if no_backup:
+            print(f"⚠ No room to copy your data first ({_format_size(copy)}); updating without the copy.")
+            return False
+        print("✗ Not enough free disk space to update. Nothing was changed.")
+        print(f"  Free: {_format_size(free)}. Needed: {_format_size(needed)}, "
+              f"of which {_format_size(copy)} for a copy of your data.")
+        print(f"  Free up {_format_size(needed - free)} and try again, or update "
+              "without the copy: janus update --no-backup")
+    else:
+        print("✗ Not enough free disk space to update. Nothing was changed.")
+        print(f"  Free: {_format_size(code_free)}. Needed: at least {_format_size(_UPDATE_RESERVE_BYTES)}.")
+    sys.exit(1)
+
+
 def _run_pre_update_backup(args) -> None:
     """Create a full zip backup of JANUS_HOME before running the update.
 
@@ -10545,6 +10586,10 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
             )
             sys.exit(1)
 
+    copy_state = use_zip_update or _check_update_disk_space(
+        no_backup=bool(getattr(args, "no_backup", False))
+    )
+
     # On Windows, git can fail with "unable to write loose object file: Invalid argument"
     # due to filesystem atomicity issues. Set the recommended workaround.
     if sys.platform == "win32" and git_dir.exists():
@@ -10755,7 +10800,8 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
         try:
             from janus_cli.backup import create_quick_snapshot
 
-            pre_update_snapshot_id = create_quick_snapshot(label="pre-update", keep=1)
+            if copy_state:
+                pre_update_snapshot_id = create_quick_snapshot(label="pre-update", keep=1)
             if pre_update_snapshot_id:
                 print(f"  ✓ Pre-update snapshot: {pre_update_snapshot_id}")
         except Exception as exc:
@@ -17223,7 +17269,9 @@ Examples:
         "--no-backup",
         action="store_true",
         default=False,
-        help="Skip the pre-update backup for this run (overrides updates.pre_update_backup)",
+        help="Skip the pre-update backup for this run (overrides "
+        "updates.pre_update_backup), and update without the state copy when "
+        "the disk has no room for it",
     )
     update_parser.add_argument(
         "--backup",
