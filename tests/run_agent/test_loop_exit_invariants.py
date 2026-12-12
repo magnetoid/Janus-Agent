@@ -16,6 +16,7 @@ they assert the rules, not the exact transcript.
 """
 import copy
 import json
+import time
 from contextlib import ExitStack
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
@@ -298,13 +299,29 @@ def test_provider_keeps_failing(turn):
     assert_rules(t)
 
 
-def test_interrupt_while_waiting_to_retry(turn):
-    def fail(agent):
+def test_interrupt_during_the_model_call(turn):
+    def slow(agent):
         agent.interrupt("stop")
-        return RuntimeError("upstream timed out")
+        time.sleep(1)  # still running when the loop looks for an interrupt
+        return say("too late")
 
-    t = turn(call(command="ls"), fail, *[RuntimeError("x") for _ in range(3)],
-             patches=(patch("agent.conversation_loop.jittered_backoff", return_value=5),))
+    t = turn(call(command="ls"), slow)
     assert t.result["interrupted"] is True
     assert t.result["turn_exit_reason"] == "interrupted_during_api_call"
+    assert_rules(t)
+
+
+def test_interrupt_while_waiting_to_retry(turn):
+    agents = []
+
+    def wait(*args, **kwargs):  # the failed call is over, the wait begins
+        agents[0].interrupt("stop")
+        return 5
+
+    t = turn(call(command="ls"), *[RuntimeError("upstream timed out") for _ in range(4)],
+             prepare=agents.append,
+             patches=(patch("agent.conversation_loop.jittered_backoff", side_effect=wait),))
+    assert t.result["interrupted"] is True
+    assert t.result["turn_exit_reason"] == "interrupted_by_user"
+    assert len(t.sent) == 2  # not retried
     assert_rules(t)

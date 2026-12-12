@@ -1533,7 +1533,7 @@ Pulls the latest `janus-agent` code and reinstalls dependencies in your venv, th
 |--------|-------------|
 | `--gateway` | Internal mode used by the messaging `/update` command. Uses file-based IPC for prompts and progress streaming instead of reading from terminal stdin. Not a gateway restart flag. |
 | `--check` | Check whether an update is available without pulling, installing dependencies, or restarting anything. |
-| `--no-backup` | Skip the pre-update backup for this run, even if `updates.pre_update_backup` is enabled in `config.yaml`. |
+| `--no-backup` | Skip the pre-update backup for this run, even if `updates.pre_update_backup` is enabled in `config.yaml`. If the disk has no room for the copy of the state database that every update makes, go on without that copy instead of stopping. |
 | `--backup` | Create a labeled pre-update snapshot of `JANUS_HOME` (config, auth, sessions, skills, pairing data) before pulling. Default is **off** — the previous always-backup behavior was adding minutes to every update on large homes. Flip it on permanently via `updates.pre_update_backup: true` in `config.yaml`. |
 | `--yes`, `-y` | Assume yes for interactive prompts such as config migration and stash restore. API-key entry is skipped; run `janus config migrate` separately for those. |
 | `--channel main\|stable` | Follow the tip of `main` or the newest published release, and save the choice as `updates.channel`. |
