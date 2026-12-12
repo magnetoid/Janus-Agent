@@ -199,10 +199,15 @@ def _without_prompt(text: str) -> tuple[str, str]:
     if not found:
         return "", text
     kind, heading = ("error", "\n## Error\n") if "(FAILED)\n" in header else ("answer", "\n## Response\n")
-    # The last one: the prompt may have such a heading of its own.
-    _prompt, found, result = body.rpartition(heading)
-    if not found:
-        return "", text
+    length = re.findall(r"^\*\*Prompt Length:\*\* (\d+)", header, re.MULTILINE)
+    rest = body[1 + int(length[-1]):] if length else ""
+    if rest.startswith("\n" + heading):
+        result = rest[1 + len(heading):]
+    else:
+        # Saved before the length was. The last heading, as the prompt may have its own.
+        _prompt, found, result = body.rpartition(heading)
+        if not found:
+            return "", text
     result = result.strip()
     ran_at = next((ln for ln in header.splitlines() if ln.startswith("**Run Time:**")), "")
     if kind == "error":

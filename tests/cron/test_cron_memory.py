@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from cron.jobs import create_job, save_job_output
+from cron.jobs import create_job, last_job_report, latest_job_output, save_job_output
 from cron.scheduler import _build_job_prompt, _resolve_cron_disabled_toolsets, run_job
 
 
@@ -135,3 +135,25 @@ def test_a_long_answer_is_still_cut(cron_home):
     _run(job, "y" * 20_000)
     prompt = _build_job_prompt(job)
     assert "truncated" in prompt and prompt.count("y") < 9_000
+
+
+@pytest.mark.parametrize("instruction", [
+    "Check the service",
+    "Check the service.\n\n## Response\n\nUse this heading.\r\n\r\n## Error\n\nAnd this one.",
+])
+def test_headings_inside_an_answer_or_a_prompt_do_not_split_it(cron_home, instruction):
+    job = create_job(prompt=instruction, schedule="every 1h")
+    _run(job, "Outage, 12 customers.\n\n## Response\n\nOn-call was paged.")
+    for passed_on in (latest_job_output(job["id"]), last_job_report(job["id"])):
+        assert "Outage, 12 customers." in passed_on and "On-call was paged." in passed_on
+        assert "Check the service" not in passed_on
+    _run(job, error="first line\n\n## Error\n\nlast line")
+    assert "first line" in latest_job_output(job["id"])
+
+
+def test_files_saved_before_the_boundary_was_recorded_still_work(cron_home):
+    job = create_job(prompt="Check inbox", schedule="every 1h")
+    save_job_output(job["id"], "# Cron Job: x\n\n**Run Time:** 2026-12-01 10:00:00\n\n"
+                               "## Prompt\n\nCheck inbox\n\n## Response\n\nAn old answer.\n")
+    report = last_job_report(job["id"])
+    assert "An old answer." in report and "Check inbox" not in report

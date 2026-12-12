@@ -1777,6 +1777,9 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     if prompt is None:
         logger.info("Job '%s': script produced no output, skipping AI call.", job_name)
         return True, "", SILENT_MARKER, None
+    # As it will read back from the saved file, whose reader finds the answer
+    # by this text's length: the answer may hold the same headings.
+    saved_prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
     origin = _resolve_origin(job)
     _cron_session_id = f"cron_{job_id}_{_janus_now().strftime('%Y%m%d_%H%M%S')}"
 
@@ -2191,10 +2194,11 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
 **Job ID:** {job_id}
 **Run Time:** {_janus_now().strftime('%Y-%m-%d %H:%M:%S')}
 **Schedule:** {job.get('schedule_display', 'N/A')}
+**Prompt Length:** {len(saved_prompt)} characters
 
 ## Prompt
 
-{prompt}
+{saved_prompt}
 
 ## Response
 
@@ -2213,10 +2217,11 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
 **Job ID:** {job_id}
 **Run Time:** {_janus_now().strftime('%Y-%m-%d %H:%M:%S')}
 **Schedule:** {job.get('schedule_display', 'N/A')}
+**Prompt Length:** {len(saved_prompt)} characters
 
 ## Prompt
 
-{prompt}
+{saved_prompt}
 
 ## Error
 
