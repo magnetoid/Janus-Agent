@@ -207,6 +207,8 @@ function HelpContent({ onClose, title }: { onClose: () => void; title: string })
       <div className="shrink-0 border-t border-border px-4 py-3">
         <Link
           to={`/docs?page=${place.id}${place.anchor ? `#${place.anchor}` : ""}`}
+          // The page shows the same text; a sheet left open would cover it.
+          onClick={onClose}
           className="inline-flex items-center gap-1.5 rounded-md text-sm font-medium text-primary underline-offset-4 outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
         >
           <BookOpen className="size-3.5" />
