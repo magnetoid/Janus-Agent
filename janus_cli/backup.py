@@ -660,6 +660,24 @@ def _quick_snapshot_root(janus_home: Optional[Path] = None) -> Path:
     return home / _QUICK_SNAPSHOTS_DIR
 
 
+def _db_size(path: Path) -> int:
+    """A database's size with the pages that are still in its WAL file.
+
+    The copy includes them, and the file itself grows only at a checkpoint.
+    """
+    size = path.stat().st_size
+    try:
+        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
+        try:
+            pages = conn.execute("PRAGMA page_count").fetchone()[0]
+            return max(size, pages * conn.execute("PRAGMA page_size").fetchone()[0])
+        finally:
+            conn.close()
+    except sqlite3.Error:
+        wal = path.with_name(path.name + "-wal")
+        return size + (wal.stat().st_size if wal.is_file() else 0)
+
+
 def quick_snapshot_size(janus_home: Optional[Path] = None) -> int:
     """Bytes a quick snapshot of the current state would take."""
     home = janus_home or get_janus_home()
@@ -668,7 +686,8 @@ def quick_snapshot_size(janus_home: Optional[Path] = None) -> int:
         src = home / rel
         for path in src.rglob("*") if src.is_dir() else (src,):
             try:
-                total += path.stat().st_size if path.is_file() else 0
+                if path.is_file():
+                    total += _db_size(path) if path.suffix == ".db" else path.stat().st_size
             except OSError:
                 continue
     return total

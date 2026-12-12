@@ -3,6 +3,7 @@
 It copies the state database before it pulls. With no room for the copy, the
 disk filled up, the pull then failed, and the install was left half updated.
 """
+import sqlite3
 import subprocess
 from collections import namedtuple
 from types import SimpleNamespace
@@ -102,3 +103,20 @@ def test_snapshot_size_counts_files_and_folders_of_the_state(tmp_path):
     (tmp_path / "pairing" / "telegram.json").write_bytes(b"x" * 30)
     (tmp_path / "cache.bin").write_bytes(b"x" * 5000)  # not part of a snapshot
     assert quick_snapshot_size(tmp_path) == 1030
+
+
+def test_snapshot_size_counts_database_pages_still_in_the_wal(tmp_path):
+    """The copy holds them, though state.db itself has not grown yet."""
+    db = sqlite3.connect(tmp_path / "state.db")
+    try:
+        db.execute("PRAGMA journal_mode=WAL")
+        db.execute("PRAGMA wal_autocheckpoint=0")
+        db.execute("CREATE TABLE t (b BLOB)")
+        db.execute("INSERT INTO t VALUES (zeroblob(2000000))")
+        db.commit()
+        assert (tmp_path / "state.db").stat().st_size < 100_000
+        estimate = quick_snapshot_size(tmp_path)
+        snap = create_quick_snapshot(janus_home=tmp_path)
+        assert estimate >= (tmp_path / "state-snapshots" / snap / "state.db").stat().st_size
+    finally:
+        db.close()
