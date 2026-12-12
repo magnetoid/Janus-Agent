@@ -147,6 +147,17 @@ def test_missing_file_finds_a_near_name_in_a_large_folder(files, tmp_path):
     assert str(tmp_path / "report.yaml") in result.similar_files
 
 
+@pytest.mark.parametrize("path", ["sub/missing.txt", "sub/nope/missing.txt"])
+def test_looking_for_a_missing_file_leaves_the_working_folder_alone(files, tmp_path, path):
+    """The backend keeps the folder a command ends in; the lookup must not move it."""
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "here.txt").write_text("hello\n", encoding="utf-8")
+    before = files.env.cwd
+    assert files.read_file(path).error
+    assert files.env.cwd == before
+    assert "hello" in files.read_file("here.txt").content
+
+
 def test_a_file_that_is_there_gets_no_hint(files, tmp_path):
     (tmp_path / "a.txt").write_text("hello\n", encoding="utf-8")
     result = files.read_file(str(tmp_path / "a.txt"))

@@ -1099,7 +1099,8 @@ class ShellFileOperations(FileOperations):
             f"d={self._escape_shell_arg(dir_path)}; miss=0; "
             'while [ ! -d "$d" ] && [ "$d" != / ] && [ "$d" != . ]; '
             'do d=$(dirname -- "$d"); miss=1; done; '
-            'echo "$miss"; cd -- "$d" 2>/dev/null && pwd'
+            # In a subshell: the backend keeps the folder a command ends in.
+            'echo "$miss"; (cd -- "$d" 2>/dev/null && pwd)'
         )
         lines = found.stdout.strip().splitlines() if found.exit_code == 0 else []
         again = "Reading it again will fail until something creates it."
