@@ -96,3 +96,24 @@ def test_section_read_file_would_mask_is_included_in_full(skill_md, monkeypatch)
     """Otherwise the job would work with a masked value it used to get."""
     monkeypatch.setattr("agent.redact.redact_sensitive_text", lambda t, **kw: t.replace("About C.", "***"))
     assert "## Part C\n\nAbout C." in _prompt(["file"])
+
+
+def _readable_or_included(prompt, skill_md, title, last_line):
+    """The end of a section is in the prompt, or the advertised read returns it."""
+    if last_line in prompt:
+        return True
+    offset, limit = re.search(rf"{title} \(.*offset=(\d+), limit=(\d+)", prompt).groups()
+    return last_line in read_file_tool(str(skill_md), offset=int(offset), limit=int(limit))
+
+
+def test_section_with_more_lines_than_one_read_returns_is_not_cut(skill_md):
+    body = "step\n" * 2100 + "LAST STEP\n"
+    skill_md.write_text(TEXT + "## Many lines\n\n" + body, encoding="utf-8")
+    assert _readable_or_included(_prompt(["file"]), skill_md, "Many lines", "LAST STEP")
+
+
+def test_section_larger_than_one_read_allows_is_not_cut(skill_md, monkeypatch):
+    monkeypatch.setattr("tools.file_tools._max_read_chars_cached", 8_000)
+    body = "a line of text\n" * 560 + "LAST STEP\n"
+    skill_md.write_text(TEXT + "## Large part\n\n" + body, encoding="utf-8")
+    assert _readable_or_included(_prompt(["file"]), skill_md, "Large part", "LAST STEP")

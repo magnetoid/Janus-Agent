@@ -272,7 +272,7 @@ Users can turn on [outlines](../user-guide/features/skills.md#outlines-for-long-
 
 - **Use at least three `##` sections with clear, different titles.** The agent picks sections by title and first line. A skill without sections always loads in full.
 - **Start each section with a sentence that says what it covers.** The outline shows that line.
-- **Name binding rules as rules.** Sections with "Mandatory", "Required", "Must", "Never", "Always", "Strict", "Critical" or "Safety" in the title go into the outline in full, up to about 8,000 characters together. Longer ones are marked `READ FIRST`.
+- **Name binding rules as rules.** Sections and subsections with "Mandatory", "Required", "Must", "Never", "Always", "Strict", "Critical" or "Safety" in the title go into the outline in full, up to about 8,000 characters together. Where one does not fit, its section is marked `READ FIRST`.
 - **Keep each section usable alone.** The agent may not have read the one before it.
 
 ### Include Helper Scripts

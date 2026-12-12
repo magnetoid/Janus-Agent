@@ -94,7 +94,7 @@ skills:
     min_chars: 20000   # skills shorter than this always load in full
 ```
 
-The agent then gets the skill's intro, its rule sections in full (titles with words such as "mandatory", "never" or "required", up to about 8,000 characters) and a numbered list of the other sections. It opens what it needs with `skill_view(name, section="4,7")`; `section="all"` returns everything. Long linked `.md` files work the same way.
+The agent then gets the skill's intro, its rules in full (sections and subsections with words in the title such as "mandatory", "never" or "required", up to about 8,000 characters) and a numbered list of the other sections. It opens what it needs with `skill_view(name, section="4,7")`; `section="all"` returns everything. Long linked `.md` files work the same way.
 
 - **Cron jobs:** attached skills are outlined too. A job without the `skills` toolset opens sections with `read_file`. A job that has neither tool gets the full skill. The injection scan always checks the full text.
 - **Always in full:** skills you start with a slash command, skill bundles, and skills with fewer than three sections.

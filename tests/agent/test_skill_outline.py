@@ -90,3 +90,33 @@ def test_long_section_offers_its_subsections():
     assert "6.2" in outline and "Part 2" in outline
     found, _ = pick_sections(text, "6.2")
     assert found[0].title == "Part 2" and "### Part 3" not in found[0].text
+
+
+def _with_nested_rule(level, rule_body):
+    nested = (
+        f"## Workflow\n\nStart.\n\n{BODY}\n\n### Steps\n\nsteps\n\n"
+        f"{'#' * level} Required safety gate\n\n{rule_body}\n\n### After\n\nafter the rule\n\n"
+    )
+    return _skill("Intro", "Colours", "Pitfalls") + nested
+
+
+def test_rule_nested_in_a_section_is_included_in_full():
+    for level in (3, 4):
+        outline = build_outline(_with_nested_rule(level, "Never skip the gate."), "x")
+        assert "Never skip the gate." in outline
+        assert "after the rule" not in outline, "only the rule itself is added"
+        line = next(ln for ln in outline.splitlines() if "[4] Workflow" in ln)
+        assert "READ FIRST" not in line
+
+
+def test_nested_rule_too_long_to_include_marks_its_section_required():
+    outline = build_outline(_with_nested_rule(4, BODY * 8), "x")
+    line = next(ln for ln in outline.splitlines() if "[4] Workflow" in ln)
+    assert "READ FIRST" in line
+
+
+def test_rule_inside_an_included_rule_is_not_repeated():
+    text = TEXT.replace(
+        "First line of Mandatory safety gate.", "### Required check\n\nNever skip the check."
+    )
+    assert build_outline(text, "x").count("### Required check") == 1

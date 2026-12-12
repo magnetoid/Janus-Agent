@@ -1357,7 +1357,8 @@ def _outline_cron_skill(job: dict, skill_name: str, loaded: dict, content: str) 
     from toolsets import resolve_multiple_toolsets
     from tools.cronjob_tools import _scan_cron_skill_assembled
     from tools.skills_tool import _get_terminal_backend_name
-    from tools.tool_output_limits import get_max_line_length
+    from tools.file_tools import _get_max_read_chars
+    from tools.tool_output_limits import get_max_line_length, get_max_lines
 
     try:
         from janus_cli.config import load_config
@@ -1385,12 +1386,20 @@ def _outline_cron_skill(job: dict, skill_name: str, loaded: dict, content: str) 
         return None
     if on_disk != loaded.get("content") or _scan_cron_skill_assembled(on_disk)[0] != on_disk:
         return None
-    max_line = get_max_line_length()
+    max_line, max_lines, max_chars = get_max_line_length(), get_max_lines(), _get_max_read_chars()
+    number_width = len(str(on_disk.count("\n") + 1)) + 1  # the "123|" before each line
 
     def read_file_would_change(section: str) -> bool:
-        """read_file cuts long lines and masks secrets; the full skill has both."""
+        """Whether one read_file call would not return the section as it is.
+
+        It cuts long lines, returns so many lines at most, refuses a result
+        that is too large, and masks secrets.
+        """
+        lines = section.split("\n")
         return (
-            any(len(line) > max_line for line in section.split("\n"))
+            len(lines) > max_lines
+            or len(section) + number_width * len(lines) > max_chars
+            or any(len(line) > max_line for line in lines)
             or redact_sensitive_text(section, code_file=True) != section
         )
 

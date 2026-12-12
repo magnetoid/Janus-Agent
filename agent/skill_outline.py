@@ -17,8 +17,9 @@ from typing import Callable
 
 DEFAULT_MIN_CHARS = 20_000
 
-# Sections whose title announces a rule go into the outline in full, up to
-# this many characters together. Any that do not fit are marked instead.
+# Sections and subsections whose title announces a rule go into the outline
+# in full, up to this many characters together. Where one does not fit, its
+# section is marked instead.
 _RULES_BUDGET = 8_000
 _RULE_TITLE = re.compile(
     r"\b(mandatory|must|always|never|required|strict|critical|safety|do not|don't)\b", re.I
@@ -97,6 +98,22 @@ def split_sections(text: str) -> tuple[str, list[Section]]:
     return "".join(lines[: sections[0].line - 1]), sections
 
 
+def _nested_rules(section: Section) -> list[str]:
+    """Text of each rule heading below the section's own, at any depth.
+
+    A rule inside another rule is part of it and is not listed again.
+    """
+    lines = re.findall(r"[^\n]*\n|[^\n]+", section.text)
+    heads = _headings(lines)[1:]
+    rules, covered = [], 0
+    for n, (i, level, title) in enumerate(heads):
+        if i < covered or not _RULE_TITLE.search(title):
+            continue
+        covered = next((j for j, lv, _t in heads[n + 1 :] if lv <= level), len(lines))
+        rules.append("".join(lines[i:covered]))
+    return rules
+
+
 def _hint(section: Section) -> str:
     """The section's first line of prose, shortened."""
     for line in section.text.split("\n")[1:]:
@@ -130,15 +147,25 @@ def build_outline(
         return None
 
     left, inline, required = _RULES_BUDGET, [], set()
+    shown: list[str] = []  # what is included in full, in the skill's order
     for s in sections:
         if keep and keep(s.text):
             inline.append(s)
+            shown.append(s.text)
         elif _RULE_TITLE.search(s.title):
             if len(s.text) <= left:
                 left -= len(s.text)
                 inline.append(s)
+                shown.append(s.text)
             else:
                 required.add(s.id)
+        else:
+            for rule in _nested_rules(s):
+                if len(rule) <= left:
+                    left -= len(rule)
+                    shown.append(f"(from [{s.id}] {s.title})\n{rule}")
+                else:
+                    required.add(s.id)
 
     def note(s: Section) -> str:
         out = ", included below" if s in inline else ""
@@ -161,8 +188,8 @@ def build_outline(
             "the skill from this outline.]",
             "",
             *entries,
-            *(["", "[Sections included in full:]", ""] if inline else []),
-            *(s.text.rstrip() + "\n" for s in inline),
+            *(["", "[Included in full:]", ""] if shown else []),
+            *(text.rstrip() + "\n" for text in shown),
         ]
     )
     return outline if len(outline) < len(text) / 2 else None
