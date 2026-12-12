@@ -82,6 +82,8 @@ Skills use a token-efficient loading pattern. The agent doesn't load everything 
 
 This means skills don't cost tokens until they're actually used.
 
+Once loaded, a skill stays in the conversation and is sent again with every later call. If you use long skills, turn on [outlines](/user-guide/features/skills#outlines-for-long-skills): the agent then gets a list of sections first and opens them with `skill_view(name, section="4")`.
+
 ---
 
 ## Installing from the Hub
@@ -229,6 +231,8 @@ Reference these in your SKILL.md:
 ```markdown
 For API details, load the reference: `skill_view("my-skill", "references/api-docs.md")`
 ```
+
+Keep SKILL.md short and move detail into reference files. If it still grows long, give each `##` section a clear title, so the agent can pick the right one from an [outline](/user-guide/features/skills#outlines-for-long-skills).
 
 ### 4. Test It
 

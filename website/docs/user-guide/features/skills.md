@@ -81,7 +81,7 @@ Level 1: skill_view(name)        → Full content + metadata       (varies)
 Level 2: skill_view(name, path)  → Specific reference file       (varies)
 ```
 
-The agent only loads the full skill content when it actually needs it.
+The agent only loads the full skill content when it actually needs it. With [outlines](#outlines-for-long-skills) on, Level 1 gives an outline of a long skill, and `skill_view(name, section="4")` opens one part of it.
 
 ### Outlines for long skills
 
@@ -98,7 +98,7 @@ The agent then gets the skill's intro, its rule sections in full (titles with wo
 
 - **Cron jobs:** attached skills are outlined too. A job without the `skills` toolset opens sections with `read_file`. A job that has neither tool gets the full skill. The injection scan always checks the full text.
 - **Always in full:** skills you start with a slash command, skill bundles, and skills with fewer than three sections.
-- **When it applies:** start a new session after changing the setting.
+- **When it applies:** start a new session after changing the setting. You can also turn it on with `janus config set skills.outline.enabled true`, or on the dashboard's [Config](../dashboard/config.md) page.
 
 The agent can miss a rule that sits in a section with a vague title. Give sections clear titles, and put "Mandatory" or "Required" in the title of rules it must always see.
 

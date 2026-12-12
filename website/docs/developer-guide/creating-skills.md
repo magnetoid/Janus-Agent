@@ -268,6 +268,13 @@ Prefer stdlib Python, curl, and existing Janus tools (`web_extract`, `terminal`,
 
 Put the most common workflow first. Edge cases and advanced usage go at the bottom. This keeps token usage low for common tasks.
 
+Users can turn on [outlines](../user-guide/features/skills.md#outlines-for-long-skills), which load a skill of 20,000 characters or more section by section. To make a long skill work well that way:
+
+- **Use at least three `##` sections with clear, different titles.** The agent picks sections by title and first line. A skill without sections always loads in full.
+- **Start each section with a sentence that says what it covers.** The outline shows that line.
+- **Name binding rules as rules.** Sections with "Mandatory", "Required", "Must", "Never", "Always", "Strict", "Critical" or "Safety" in the title go into the outline in full, up to about 8,000 characters together. Longer ones are marked `READ FIRST`.
+- **Keep each section usable alone.** The agent may not have read the one before it.
+
 ### Include Helper Scripts
 
 For XML/JSON parsing or complex logic, include helper scripts in `scripts/` — don't expect the LLM to write parsers inline every time.
