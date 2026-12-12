@@ -389,6 +389,566 @@ def _unanswered_reply(agent, completion_gate, messages) -> Optional[str]:
     return reply
 
 
+def _preflight_compress(
+    agent, messages, active_system_prompt, conversation_history, *,
+    system_message, task_id, handoff, compress_turn,
+):
+    """Compress a history that is already too long before the first model call.
+
+    Returns ``(messages, active_system_prompt, conversation_history)``, as they
+    came in when nothing had to be done.
+    """
+    if (
+        agent.compression_enabled
+        and len(messages) > agent.context_compressor.protect_first_n
+                            + agent.context_compressor.protect_last_n + 1
+    ):
+        # Include tool schema tokens — with many tools these can add
+        # 20-30K+ tokens that the old sys+msg estimate missed entirely.
+        _preflight_tokens = estimate_request_tokens_rough(
+            messages,
+            system_prompt=active_system_prompt or "",
+            tools=agent.tools or None,
+        )
+        _compressor = agent.context_compressor
+        _defer_preflight = getattr(
+            _compressor,
+            "should_defer_preflight_to_real_usage",
+            lambda _tokens: False,
+        )
+        _preflight_deferred = _defer_preflight(_preflight_tokens)
+
+        if not _preflight_deferred:
+            # Keep the CLI/ACP context display in sync with what preflight
+            # actually measured.  The status bar reads
+            # ``compressor.last_prompt_tokens``, which otherwise only updates
+            # from a *successful* API response.  When the conversation has grown
+            # since the last successful call — or when compression then fails
+            # (e.g. the auxiliary summary model times out) and no fresh usage
+            # arrives — the bar stays stuck at the old, smaller value while
+            # preflight reports a much larger number, looking out of sync.
+            # Seed it with the fresh estimate (only ever revising upward; a real
+            # ``update_from_response`` will correct it after the next API call).
+            # Skipped when deferring — a deferred estimate is known to over-count
+            # vs the last real provider prompt, so trusting it for the display
+            # would re-introduce the very desync we're avoiding.
+            _last = _compressor.last_prompt_tokens
+            # Do NOT overwrite the -1 sentinel. compress_context() sets
+            # last_prompt_tokens=-1 right after compression to mark "no real API
+            # usage yet". `(x or 0)` evaluates to -1 (truthy) for the sentinel,
+            # so the old comparison was always True and clobbered the sentinel
+            # with a schema-inflated rough estimate — re-triggering compression
+            # on the next turn (#36718). Treat any negative value as "no data".
+            if _last >= 0 and _preflight_tokens > _last:
+                _compressor.last_prompt_tokens = _preflight_tokens
+
+        if _preflight_deferred:
+            logger.info(
+                "Skipping preflight compression: rough estimate ~%s >= %s, "
+                "but last real provider prompt was %s after compression",
+                f"{_preflight_tokens:,}",
+                f"{_compressor.threshold_tokens:,}",
+                f"{_compressor.last_real_prompt_tokens:,}",
+            )
+        elif _compressor.should_compress(_preflight_tokens) or (
+            handoff
+            and _preflight_tokens >= _compressor.threshold_tokens * _HANDOFF_AT
+            # Asked as if full, so compressions that don't help stop these too.
+            and _compressor.should_compress(_compressor.threshold_tokens)
+        ):
+            logger.info(
+                "Preflight compression: ~%s tokens >= %s threshold (model %s, ctx %s)",
+                f"{_preflight_tokens:,}",
+                f"{_compressor.threshold_tokens:,}",
+                agent.model,
+                f"{_compressor.context_length:,}",
+            )
+            agent._emit_status(
+                f"📦 Preflight compression: ~{_preflight_tokens:,} tokens "
+                f">= {_compressor.threshold_tokens:,} threshold. "
+                "This may take a moment."
+                if _preflight_tokens >= _compressor.threshold_tokens or not handoff else
+                f"📦 Handing the goal over to a fresh context (~{_preflight_tokens:,} tokens)."
+            )
+            # May need multiple passes for very large sessions with small
+            # context windows (each pass summarises the middle N turns).
+            for _pass in range(3):
+                _orig_len = len(messages)
+                messages, active_system_prompt = compress_turn(
+                    messages, system_message, approx_tokens=_preflight_tokens,
+                    task_id=task_id,
+                )
+                if len(messages) >= _orig_len:
+                    break  # Cannot compress further
+                # Compression created a new session — clear the history
+                # reference so _flush_messages_to_session_db writes ALL
+                # compressed messages to the new session's SQLite, not
+                # skipping them because conversation_history is still the
+                # pre-compression length.
+                conversation_history = None
+                # Fix: reset retry counters after compression so the model
+                # gets a fresh budget on the compressed context.  Without
+                # this, pre-compression retries carry over and the model
+                # hits "(empty)" immediately after compression-induced
+                # context loss.
+                agent._empty_content_retries = 0
+                agent._thinking_prefill_retries = 0
+                agent._last_content_with_tools = None
+                agent._last_content_tools_all_housekeeping = False
+                agent._mute_post_response = False
+                # Re-estimate after compression
+                _preflight_tokens = estimate_request_tokens_rough(
+                    messages,
+                    system_prompt=active_system_prompt or "",
+                    tools=agent.tools or None,
+                )
+                if not _compressor.should_compress(_preflight_tokens):
+                    break  # Under threshold or anti-thrash guard stopped it
+
+    return messages, active_system_prompt, conversation_history
+
+
+def _place_pending_steer(agent, messages, steer, unsent_check) -> None:
+    """Add a /steer to the last tool result, or keep it for the next one."""
+    # Move 10: a /steer is an implicit mid-task course-correction — a
+    # softer negative signal than an interrupt. Record it as session
+    # friction (best-effort, gated on outcome tracking).
+    try:
+        from agent.feedback_signals import record_signal
+        record_signal(agent.session_id or "", "steer")
+    except Exception:
+        pass
+    _injected = False
+    for _si in range(len(messages) - 1, -1, -1):
+        _sm = messages[_si]
+        # What comes before a completion check has been sent and must
+        # not change; once sent, nor must the check.
+        if is_check_message(_sm) and _sm is not unsent_check:
+            break
+        if isinstance(_sm, dict) and (_sm.get("role") == "tool" or _sm is unsent_check):
+            from agent.prompt_builder import format_steer_marker
+            marker = format_steer_marker(steer)
+            existing = _sm.get("content", "")
+            if isinstance(existing, str):
+                _sm["content"] = existing + marker
+            else:
+                # Multimodal content blocks — append text block
+                try:
+                    blocks = list(existing) if existing else []
+                    blocks.append({"type": "text", "text": marker})
+                    _sm["content"] = blocks
+                except Exception:
+                    pass
+            _injected = True
+            logger.debug(
+                "Pre-API-call steer drain: injected into tool msg at index %d",
+                _si,
+            )
+            break
+    if not _injected:
+        # No tool message to inject into — put it back so
+        # the post-tool-execution drain picks it up later.
+        _lock = getattr(agent, "_pending_steer_lock", None)
+        if _lock is not None:
+            with _lock:
+                if agent._pending_steer:
+                    agent._pending_steer = agent._pending_steer + "\n" + steer
+                else:
+                    agent._pending_steer = steer
+        else:
+            existing = getattr(agent, "_pending_steer", None)
+            agent._pending_steer = (existing + "\n" + steer) if existing else steer
+
+
+def _announce_api_request(
+    agent, api_kwargs, api_messages, messages, *,
+    task_id, turn_id, api_request_id, user_message, api_call_count,
+    approx_tokens, total_chars, started_at, middleware_trace,
+) -> None:
+    """Run the ``pre_api_request`` plugin hook. A failing plugin is ignored."""
+    try:
+        from janus_cli.plugins import (
+            has_hook,
+            invoke_hook as _invoke_hook,
+        )
+        if has_hook("pre_api_request"):
+            request_messages = api_kwargs.get("messages")
+            if not isinstance(request_messages, list):
+                request_messages = api_kwargs.get("input")
+            if not isinstance(request_messages, list):
+                request_messages = api_messages
+            # Shallow-copy the outer list so plugins that retain the
+            # reference for async snapshotting don't observe later
+            # mutations of api_messages.  The inner dicts are not
+            # mutated by the agent loop, so a shallow copy is
+            # sufficient; a deepcopy would walk every tool result
+            # and base64 image on every API call.
+            #
+            # The ``request_messages`` and ``conversation_history``
+            # kwargs below are pre-existing raw passthroughs
+            # consumed by the bundled langfuse plugin
+            # (``plugins/observability/langfuse/__init__.py:_coerce_request_messages``).
+            # They predate ``request`` and are intentionally NOT
+            # sanitised — secrets are not expected here because
+            # ``api_kwargs`` is the same object passed to the
+            # provider client.  New consumers should read the
+            # sanitised view from ``request["body"]["messages"]``.
+            _request_payload = agent._api_request_payload_for_hook(api_kwargs)
+            _invoke_hook(
+                "pre_api_request",
+                task_id=task_id,
+                turn_id=turn_id,
+                api_request_id=api_request_id,
+                session_id=agent.session_id or "",
+                user_message=user_message,
+                conversation_history=list(messages),
+                platform=agent.platform or "",
+                model=agent.model,
+                provider=agent.provider,
+                base_url=agent.base_url,
+                api_mode=agent.api_mode,
+                api_call_count=api_call_count,
+                request_messages=list(request_messages)
+                if isinstance(request_messages, list)
+                else [],
+                message_count=len(api_messages),
+                tool_count=len(agent.tools or []),
+                approx_input_tokens=approx_tokens,
+                request_char_count=total_chars,
+                max_tokens=agent.max_tokens,
+                started_at=started_at,
+                middleware_trace=list(middleware_trace),
+                request=_request_payload,
+            )
+    except Exception:
+        pass
+
+
+def _check_response_shape(agent, response):
+    """Whether the provider's response is unusable, and why.
+
+    Returns ``(response_invalid, error_details)``.
+    """
+    response_invalid = False
+    error_details = []
+    if agent.api_mode == "codex_responses":
+        _ct_v = agent._get_transport()
+        if not _ct_v.validate_response(response):
+            if response is None:
+                response_invalid = True
+                error_details.append("response is None")
+            else:
+                # Provider returned a terminal failure (e.g. quota exhaustion).
+                # Treat as invalid so the fallback chain is triggered instead of
+                # letting the error bubble up outside the retry/fallback loop.
+                _codex_resp_status = str(getattr(response, "status", "") or "").strip().lower()
+                if _codex_resp_status in {"failed", "cancelled"}:
+                    _codex_error_obj = getattr(response, "error", None)
+                    _codex_error_msg = (
+                        _codex_error_obj.get("message") if isinstance(_codex_error_obj, dict)
+                        else str(_codex_error_obj) if _codex_error_obj
+                        else f"Responses API returned status '{_codex_resp_status}'"
+                    )
+                    logger.warning(
+                        "Codex response status='%s' (error=%s). Routing to fallback. %s",
+                        _codex_resp_status, _codex_error_msg,
+                        agent._client_log_context(),
+                    )
+                    response_invalid = True
+                    error_details.append(f"response.status={_codex_resp_status}: {_codex_error_msg}")
+                else:
+                    # output_text fallback: stream backfill may have failed
+                    # but normalize can still recover from output_text
+                    _out_text = getattr(response, "output_text", None)
+                    _out_text_stripped = _out_text.strip() if isinstance(_out_text, str) else ""
+                    if _out_text_stripped:
+                        logger.debug(
+                            "Codex response.output is empty but output_text is present "
+                            "(%d chars); deferring to normalization.",
+                            len(_out_text_stripped),
+                        )
+                    else:
+                        _resp_status = getattr(response, "status", None)
+                        _resp_incomplete = getattr(response, "incomplete_details", None)
+                        logger.warning(
+                            "Codex response.output is empty after stream backfill "
+                            "(status=%s, incomplete_details=%s, model=%s). %s",
+                            _resp_status, _resp_incomplete,
+                            getattr(response, "model", None),
+                            f"api_mode={agent.api_mode} provider={agent.provider}",
+                        )
+                        response_invalid = True
+                        error_details.append("response.output is empty")
+    elif agent.api_mode == "anthropic_messages":
+        _tv = agent._get_transport()
+        if not _tv.validate_response(response):
+            response_invalid = True
+            if response is None:
+                error_details.append("response is None")
+            else:
+                error_details.append("response.content invalid (not a non-empty list)")
+    elif agent.api_mode == "bedrock_converse":
+        _btv = agent._get_transport()
+        if not _btv.validate_response(response):
+            response_invalid = True
+            if response is None:
+                error_details.append("response is None")
+            else:
+                error_details.append("Bedrock response invalid (no output or choices)")
+    else:
+        _ctv = agent._get_transport()
+        if not _ctv.validate_response(response):
+            response_invalid = True
+            if response is None:
+                error_details.append("response is None")
+            elif not hasattr(response, 'choices'):
+                error_details.append("response has no 'choices' attribute")
+            elif response.choices is None:
+                error_details.append("response.choices is None")
+            else:
+                error_details.append("response.choices is empty")
+
+    return response_invalid, error_details
+
+
+def _record_usage(agent, response, api_duration) -> None:
+    """Add one call's tokens and cost to the session, the ledger and the log."""
+    if hasattr(response, 'usage') and response.usage:
+        canonical_usage = normalize_usage(
+            response.usage,
+            provider=agent.provider,
+            api_mode=agent.api_mode,
+        )
+        prompt_tokens = canonical_usage.prompt_tokens
+        completion_tokens = canonical_usage.output_tokens
+        total_tokens = canonical_usage.total_tokens
+        # Forward canonical token + cache buckets so context engines
+        # can make decisions on cache hit ratios / reasoning costs,
+        # not just legacy aggregate tokens. Legacy keys stay for
+        # back-compat with engines that only read prompt/completion/total.
+        usage_dict = {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": total_tokens,
+            "input_tokens": canonical_usage.input_tokens,
+            "output_tokens": canonical_usage.output_tokens,
+            "cache_read_tokens": canonical_usage.cache_read_tokens,
+            "cache_write_tokens": canonical_usage.cache_write_tokens,
+            "reasoning_tokens": canonical_usage.reasoning_tokens,
+        }
+        agent.context_compressor.update_from_response(usage_dict)
+
+        # Cache discovered context length after successful call.
+        # Only persist limits confirmed by the provider (parsed
+        # from the error message), not guessed probe tiers.
+        if getattr(agent.context_compressor, "_context_probed", False):
+            ctx = agent.context_compressor.context_length
+            if getattr(agent.context_compressor, "_context_probe_persistable", False):
+                save_context_length(agent.model, agent.base_url, ctx)
+                agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {ctx:,} tokens for {agent.model}")
+            agent.context_compressor._context_probed = False
+            agent.context_compressor._context_probe_persistable = False
+
+        agent.session_prompt_tokens += prompt_tokens
+        agent.session_completion_tokens += completion_tokens
+        agent.session_total_tokens += total_tokens
+        agent.session_api_calls += 1
+        agent.session_input_tokens += canonical_usage.input_tokens
+        agent.session_output_tokens += canonical_usage.output_tokens
+        agent.session_cache_read_tokens += canonical_usage.cache_read_tokens
+        agent.session_cache_write_tokens += canonical_usage.cache_write_tokens
+        agent.session_reasoning_tokens += canonical_usage.reasoning_tokens
+
+        # Log API call details for debugging/observability
+        _cache_pct = ""
+        if canonical_usage.cache_read_tokens and prompt_tokens:
+            _cache_pct = f" cache={canonical_usage.cache_read_tokens}/{prompt_tokens} ({100*canonical_usage.cache_read_tokens/prompt_tokens:.0f}%)"
+        logger.info(
+            "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs%s",
+            agent.session_api_calls, agent.model, agent.provider or "unknown",
+            prompt_tokens, completion_tokens, total_tokens,
+            api_duration, _cache_pct,
+        )
+
+        cost_result = estimate_usage_cost(
+            agent.model,
+            canonical_usage,
+            provider=agent.provider,
+            base_url=agent.base_url,
+            api_key=getattr(agent, "api_key", ""),
+        )
+        if cost_result.amount_usd is not None:
+            agent.session_estimated_cost_usd += float(cost_result.amount_usd)
+        agent.session_cost_status = cost_result.status
+        agent.session_cost_source = cost_result.source
+        if cost_result.status in ("unknown", "included"):
+            # No dollar price: unknown, or part of a subscription.
+            # The status above is the last call's, so a later
+            # priced call would hide this one; the count doesn't.
+            agent.session_cost_unpriced_calls = (
+                getattr(agent, "session_cost_unpriced_calls", 0) + 1
+            )
+
+        # B-PR2: append this turn to the persistent cost ledger.
+        cost_ledger.record_turn(
+            agent.session_id, agent.model,
+            input_tokens=canonical_usage.input_tokens,
+            output_tokens=canonical_usage.output_tokens,
+            cache_read_tokens=canonical_usage.cache_read_tokens,
+            cost_usd=float(cost_result.amount_usd) if cost_result.amount_usd is not None else 0.0,
+            status=cost_result.status,
+        )
+
+        # Persist token counts to session DB for /insights.
+        # Do this for every platform with a session_id so non-CLI
+        # sessions (gateway, cron, delegated runs) cannot lose
+        # token/accounting data if a higher-level persistence path
+        # is skipped or fails. Gateway/session-store writes use
+        # absolute totals, so they safely overwrite these per-call
+        # deltas instead of double-counting them.
+        if agent._session_db and agent.session_id:
+            try:
+                # Ensure the session row exists before attempting UPDATE.
+                # Under concurrent load (cron/kanban), the initial
+                # _ensure_db_session() may have failed due to SQLite
+                # locking.  Retry here so per-call token deltas are
+                # not silently lost (UPDATE on a non-existent row
+                # affects 0 rows without error).
+                if not agent._session_db_created:
+                    agent._ensure_db_session()
+                agent._session_db.update_token_counts(
+                    agent.session_id,
+                    input_tokens=canonical_usage.input_tokens,
+                    output_tokens=canonical_usage.output_tokens,
+                    cache_read_tokens=canonical_usage.cache_read_tokens,
+                    cache_write_tokens=canonical_usage.cache_write_tokens,
+                    reasoning_tokens=canonical_usage.reasoning_tokens,
+                    estimated_cost_usd=float(cost_result.amount_usd)
+                    if cost_result.amount_usd is not None else None,
+                    cost_status=cost_result.status,
+                    cost_source=cost_result.source,
+                    billing_provider=agent.provider,
+                    billing_base_url=agent.base_url,
+                    billing_mode="subscription_included"
+                    if cost_result.status == "included" else None,
+                    model=agent.model,
+                    api_call_count=1,
+                )
+            except Exception as e:
+                # Log token persistence failures so they're
+                # visible in agent.log — silent loss here is
+                # the root cause of undercounted analytics.
+                logger.debug(
+                    "Token persistence failed (session=%s, tokens=%d): %s",
+                    agent.session_id, total_tokens, e,
+                )
+
+        if agent.verbose_logging:
+            logging.debug(f"Token usage: prompt={usage_dict['prompt_tokens']:,}, completion={usage_dict['completion_tokens']:,}, total={usage_dict['total_tokens']:,}")
+
+        # Surface cache hit stats for any provider that reports
+        # them — not just those where we inject cache_control
+        # markers.  OpenAI/Kimi/DeepSeek/Qwen all do automatic
+        # server-side prefix caching and return
+        # ``prompt_tokens_details.cached_tokens``; users
+        # previously could not see their cache % because this
+        # line was gated on ``_use_prompt_caching``, which is
+        # only True for Anthropic-style marker injection.
+        # ``canonical_usage`` is already normalised from all
+        # three API shapes (Anthropic / Codex / OpenAI-chat)
+        # so we can rely on its values directly.
+        cached = canonical_usage.cache_read_tokens
+        written = canonical_usage.cache_write_tokens
+        prompt = usage_dict["prompt_tokens"]
+        if (cached or written) and not agent.quiet_mode:
+            hit_pct = (cached / prompt * 100) if prompt > 0 else 0
+            agent._vprint(
+                f"{agent.log_prefix}   💾 Cache: "
+                f"{cached:,}/{prompt:,} tokens "
+                f"({hit_pct:.0f}% hit, {written:,} written)"
+            )
+    else:
+        # The provider reported no usage, so this call can't be
+        # priced and the session's cost total misses it.
+        agent.session_cost_unpriced_calls = (
+            getattr(agent, "session_cost_unpriced_calls", 0) + 1
+        )
+
+
+def _summarize_over_budget(agent, messages, api_call_count):
+    """Ask for a closing summary once the iteration budget is used up.
+
+    Also tells the kanban dispatcher, when this is a worker. Returns the reply.
+    """
+    # Budget exhausted — ask the model for a summary via one extra
+    # API call with tools stripped.  _handle_max_iterations injects a
+    # user message and makes a single toolless request.
+    agent._emit_status(
+        f"⚠️ Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+        "— asking model to summarise"
+    )
+    if not agent.quiet_mode:
+        agent._safe_print(
+            f"\n⚠️  Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
+            "— requesting summary..."
+        )
+    final_response = agent._handle_max_iterations(messages, api_call_count)
+
+    # If running as a kanban worker, signal the dispatcher that the
+    # worker could not complete (rather than treating it as a
+    # protocol violation).  The agent loop strips tools before calling
+    # _handle_max_iterations, so the model cannot call kanban_block
+    # itself — we must do it on its behalf.
+    #
+    # We route through ``_record_task_failure(outcome="timed_out")``
+    # rather than ``kanban_block`` so this counts toward the
+    # ``consecutive_failures`` counter and the dispatcher's
+    # ``failure_limit`` circuit breaker (#29747 gap 2).  Without this,
+    # a task whose worker keeps exhausting its budget would block
+    # silently each run, get auto-promoted by the operator (or never
+    # surface), and re-block in an endless loop with no signal.
+    _kanban_task = os.environ.get("JANUS_KANBAN_TASK")
+    if _kanban_task:
+        try:
+            from janus_cli import kanban_db as _kb
+            _conn = _kb.connect()
+            try:
+                _kb._record_task_failure(
+                    _conn,
+                    _kanban_task,
+                    error=(
+                        f"Iteration budget exhausted "
+                        f"({api_call_count}/{agent.max_iterations}) — "
+                        "task could not complete within the allowed "
+                        "iterations"
+                    ),
+                    outcome="timed_out",
+                    release_claim=True,
+                    end_run=True,
+                    event_payload_extra={
+                        "budget_used": api_call_count,
+                        "budget_max": agent.max_iterations,
+                    },
+                )
+                logger.info(
+                    "recorded budget-exhausted failure for task %s (%d/%d)",
+                    _kanban_task, api_call_count, agent.max_iterations,
+                )
+            finally:
+                try:
+                    _conn.close()
+                except Exception:
+                    pass
+        except Exception:
+            logger.warning(
+                "Failed to record budget-exhausted failure for task %s",
+                _kanban_task,
+                exc_info=True,
+            )
+
+    return final_response
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -702,112 +1262,11 @@ def _run_conversation_inner(
     # while having a large existing session — compress proactively rather
     # than waiting for an API error (which might be caught as a non-retryable
     # 4xx and abort the request entirely).
-    if (
-        agent.compression_enabled
-        and len(messages) > agent.context_compressor.protect_first_n
-                            + agent.context_compressor.protect_last_n + 1
-    ):
-        # Include tool schema tokens — with many tools these can add
-        # 20-30K+ tokens that the old sys+msg estimate missed entirely.
-        _preflight_tokens = estimate_request_tokens_rough(
-            messages,
-            system_prompt=active_system_prompt or "",
-            tools=agent.tools or None,
-        )
-        _compressor = agent.context_compressor
-        _defer_preflight = getattr(
-            _compressor,
-            "should_defer_preflight_to_real_usage",
-            lambda _tokens: False,
-        )
-        _preflight_deferred = _defer_preflight(_preflight_tokens)
-
-        if not _preflight_deferred:
-            # Keep the CLI/ACP context display in sync with what preflight
-            # actually measured.  The status bar reads
-            # ``compressor.last_prompt_tokens``, which otherwise only updates
-            # from a *successful* API response.  When the conversation has grown
-            # since the last successful call — or when compression then fails
-            # (e.g. the auxiliary summary model times out) and no fresh usage
-            # arrives — the bar stays stuck at the old, smaller value while
-            # preflight reports a much larger number, looking out of sync.
-            # Seed it with the fresh estimate (only ever revising upward; a real
-            # ``update_from_response`` will correct it after the next API call).
-            # Skipped when deferring — a deferred estimate is known to over-count
-            # vs the last real provider prompt, so trusting it for the display
-            # would re-introduce the very desync we're avoiding.
-            _last = _compressor.last_prompt_tokens
-            # Do NOT overwrite the -1 sentinel. compress_context() sets
-            # last_prompt_tokens=-1 right after compression to mark "no real API
-            # usage yet". `(x or 0)` evaluates to -1 (truthy) for the sentinel,
-            # so the old comparison was always True and clobbered the sentinel
-            # with a schema-inflated rough estimate — re-triggering compression
-            # on the next turn (#36718). Treat any negative value as "no data".
-            if _last >= 0 and _preflight_tokens > _last:
-                _compressor.last_prompt_tokens = _preflight_tokens
-
-        if _preflight_deferred:
-            logger.info(
-                "Skipping preflight compression: rough estimate ~%s >= %s, "
-                "but last real provider prompt was %s after compression",
-                f"{_preflight_tokens:,}",
-                f"{_compressor.threshold_tokens:,}",
-                f"{_compressor.last_real_prompt_tokens:,}",
-            )
-        elif _compressor.should_compress(_preflight_tokens) or (
-            handoff
-            and _preflight_tokens >= _compressor.threshold_tokens * _HANDOFF_AT
-            # Asked as if full, so compressions that don't help stop these too.
-            and _compressor.should_compress(_compressor.threshold_tokens)
-        ):
-            logger.info(
-                "Preflight compression: ~%s tokens >= %s threshold (model %s, ctx %s)",
-                f"{_preflight_tokens:,}",
-                f"{_compressor.threshold_tokens:,}",
-                agent.model,
-                f"{_compressor.context_length:,}",
-            )
-            agent._emit_status(
-                f"📦 Preflight compression: ~{_preflight_tokens:,} tokens "
-                f">= {_compressor.threshold_tokens:,} threshold. "
-                "This may take a moment."
-                if _preflight_tokens >= _compressor.threshold_tokens or not handoff else
-                f"📦 Handing the goal over to a fresh context (~{_preflight_tokens:,} tokens)."
-            )
-            # May need multiple passes for very large sessions with small
-            # context windows (each pass summarises the middle N turns).
-            for _pass in range(3):
-                _orig_len = len(messages)
-                messages, active_system_prompt = _compress_turn(
-                    messages, system_message, approx_tokens=_preflight_tokens,
-                    task_id=effective_task_id,
-                )
-                if len(messages) >= _orig_len:
-                    break  # Cannot compress further
-                # Compression created a new session — clear the history
-                # reference so _flush_messages_to_session_db writes ALL
-                # compressed messages to the new session's SQLite, not
-                # skipping them because conversation_history is still the
-                # pre-compression length.
-                conversation_history = None
-                # Fix: reset retry counters after compression so the model
-                # gets a fresh budget on the compressed context.  Without
-                # this, pre-compression retries carry over and the model
-                # hits "(empty)" immediately after compression-induced
-                # context loss.
-                agent._empty_content_retries = 0
-                agent._thinking_prefill_retries = 0
-                agent._last_content_with_tools = None
-                agent._last_content_tools_all_housekeeping = False
-                agent._mute_post_response = False
-                # Re-estimate after compression
-                _preflight_tokens = estimate_request_tokens_rough(
-                    messages,
-                    system_prompt=active_system_prompt or "",
-                    tools=agent.tools or None,
-                )
-                if not _compressor.should_compress(_preflight_tokens):
-                    break  # Under threshold or anti-thrash guard stopped it
+    messages, active_system_prompt, conversation_history = _preflight_compress(
+        agent, messages, active_system_prompt, conversation_history,
+        system_message=system_message, task_id=effective_task_id,
+        handoff=handoff, compress_turn=_compress_turn,
+    )
 
     # Plugin hook: pre_llm_call
     # Fired once per turn before the tool-calling loop.  Plugins can
@@ -1061,54 +1520,7 @@ def _run_conversation_inner(
         # alternation, and there's no tool output to piggyback on.
         _pre_api_steer = agent._drain_pending_steer()
         if _pre_api_steer:
-            # Move 10: a /steer is an implicit mid-task course-correction — a
-            # softer negative signal than an interrupt. Record it as session
-            # friction (best-effort, gated on outcome tracking).
-            try:
-                from agent.feedback_signals import record_signal
-                record_signal(agent.session_id or "", "steer")
-            except Exception:
-                pass
-            _injected = False
-            for _si in range(len(messages) - 1, -1, -1):
-                _sm = messages[_si]
-                # What comes before a completion check has been sent and must
-                # not change; once sent, nor must the check.
-                if is_check_message(_sm) and _sm is not unsent_check:
-                    break
-                if isinstance(_sm, dict) and (_sm.get("role") == "tool" or _sm is unsent_check):
-                    from agent.prompt_builder import format_steer_marker
-                    marker = format_steer_marker(_pre_api_steer)
-                    existing = _sm.get("content", "")
-                    if isinstance(existing, str):
-                        _sm["content"] = existing + marker
-                    else:
-                        # Multimodal content blocks — append text block
-                        try:
-                            blocks = list(existing) if existing else []
-                            blocks.append({"type": "text", "text": marker})
-                            _sm["content"] = blocks
-                        except Exception:
-                            pass
-                    _injected = True
-                    logger.debug(
-                        "Pre-API-call steer drain: injected into tool msg at index %d",
-                        _si,
-                    )
-                    break
-            if not _injected:
-                # No tool message to inject into — put it back so
-                # the post-tool-execution drain picks it up later.
-                _lock = getattr(agent, "_pending_steer_lock", None)
-                if _lock is not None:
-                    with _lock:
-                        if agent._pending_steer:
-                            agent._pending_steer = agent._pending_steer + "\n" + _pre_api_steer
-                        else:
-                            agent._pending_steer = _pre_api_steer
-                else:
-                    existing = getattr(agent, "_pending_steer", None)
-                    agent._pending_steer = (existing + "\n" + _pre_api_steer) if existing else _pre_api_steer
+            _place_pending_steer(agent, messages, _pre_api_steer, unsent_check)
 
         unsent_check = None  # it goes out with this call
 
@@ -1414,62 +1826,14 @@ def _run_conversation_inner(
                     _original_api_kwargs = dict(api_kwargs)
                     _llm_middleware_trace = []
 
-                try:
-                    from janus_cli.plugins import (
-                        has_hook,
-                        invoke_hook as _invoke_hook,
-                    )
-                    if has_hook("pre_api_request"):
-                        request_messages = api_kwargs.get("messages")
-                        if not isinstance(request_messages, list):
-                            request_messages = api_kwargs.get("input")
-                        if not isinstance(request_messages, list):
-                            request_messages = api_messages
-                        # Shallow-copy the outer list so plugins that retain the
-                        # reference for async snapshotting don't observe later
-                        # mutations of api_messages.  The inner dicts are not
-                        # mutated by the agent loop, so a shallow copy is
-                        # sufficient; a deepcopy would walk every tool result
-                        # and base64 image on every API call.
-                        #
-                        # The ``request_messages`` and ``conversation_history``
-                        # kwargs below are pre-existing raw passthroughs
-                        # consumed by the bundled langfuse plugin
-                        # (``plugins/observability/langfuse/__init__.py:_coerce_request_messages``).
-                        # They predate ``request`` and are intentionally NOT
-                        # sanitised — secrets are not expected here because
-                        # ``api_kwargs`` is the same object passed to the
-                        # provider client.  New consumers should read the
-                        # sanitised view from ``request["body"]["messages"]``.
-                        _request_payload = agent._api_request_payload_for_hook(api_kwargs)
-                        _invoke_hook(
-                            "pre_api_request",
-                            task_id=effective_task_id,
-                            turn_id=turn_id,
-                            api_request_id=api_request_id,
-                            session_id=agent.session_id or "",
-                            user_message=original_user_message,
-                            conversation_history=list(messages),
-                            platform=agent.platform or "",
-                            model=agent.model,
-                            provider=agent.provider,
-                            base_url=agent.base_url,
-                            api_mode=agent.api_mode,
-                            api_call_count=api_call_count,
-                            request_messages=list(request_messages)
-                            if isinstance(request_messages, list)
-                            else [],
-                            message_count=len(api_messages),
-                            tool_count=len(agent.tools or []),
-                            approx_input_tokens=approx_tokens,
-                            request_char_count=total_chars,
-                            max_tokens=agent.max_tokens,
-                            started_at=api_start_time,
-                            middleware_trace=list(_llm_middleware_trace),
-                            request=_request_payload,
-                        )
-                except Exception:
-                    pass
+                _announce_api_request(
+                    agent, api_kwargs, api_messages, messages,
+                    task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, user_message=original_user_message,
+                    api_call_count=api_call_count, approx_tokens=approx_tokens,
+                    total_chars=total_chars, started_at=api_start_time,
+                    middleware_trace=_llm_middleware_trace,
+                )
 
                 if env_var_enabled("JANUS_DUMP_REQUESTS"):
                     agent._dump_api_request_debug(api_kwargs, reason="preflight")
@@ -1562,84 +1926,7 @@ def _run_conversation_inner(
                     logging.debug(f"API Response received - Model: {resp_model}, Usage: {response.usage if hasattr(response, 'usage') else 'N/A'}")
                 
                 # Validate response shape before proceeding
-                response_invalid = False
-                error_details = []
-                if agent.api_mode == "codex_responses":
-                    _ct_v = agent._get_transport()
-                    if not _ct_v.validate_response(response):
-                        if response is None:
-                            response_invalid = True
-                            error_details.append("response is None")
-                        else:
-                            # Provider returned a terminal failure (e.g. quota exhaustion).
-                            # Treat as invalid so the fallback chain is triggered instead of
-                            # letting the error bubble up outside the retry/fallback loop.
-                            _codex_resp_status = str(getattr(response, "status", "") or "").strip().lower()
-                            if _codex_resp_status in {"failed", "cancelled"}:
-                                _codex_error_obj = getattr(response, "error", None)
-                                _codex_error_msg = (
-                                    _codex_error_obj.get("message") if isinstance(_codex_error_obj, dict)
-                                    else str(_codex_error_obj) if _codex_error_obj
-                                    else f"Responses API returned status '{_codex_resp_status}'"
-                                )
-                                logger.warning(
-                                    "Codex response status='%s' (error=%s). Routing to fallback. %s",
-                                    _codex_resp_status, _codex_error_msg,
-                                    agent._client_log_context(),
-                                )
-                                response_invalid = True
-                                error_details.append(f"response.status={_codex_resp_status}: {_codex_error_msg}")
-                            else:
-                                # output_text fallback: stream backfill may have failed
-                                # but normalize can still recover from output_text
-                                _out_text = getattr(response, "output_text", None)
-                                _out_text_stripped = _out_text.strip() if isinstance(_out_text, str) else ""
-                                if _out_text_stripped:
-                                    logger.debug(
-                                        "Codex response.output is empty but output_text is present "
-                                        "(%d chars); deferring to normalization.",
-                                        len(_out_text_stripped),
-                                    )
-                                else:
-                                    _resp_status = getattr(response, "status", None)
-                                    _resp_incomplete = getattr(response, "incomplete_details", None)
-                                    logger.warning(
-                                        "Codex response.output is empty after stream backfill "
-                                        "(status=%s, incomplete_details=%s, model=%s). %s",
-                                        _resp_status, _resp_incomplete,
-                                        getattr(response, "model", None),
-                                        f"api_mode={agent.api_mode} provider={agent.provider}",
-                                    )
-                                    response_invalid = True
-                                    error_details.append("response.output is empty")
-                elif agent.api_mode == "anthropic_messages":
-                    _tv = agent._get_transport()
-                    if not _tv.validate_response(response):
-                        response_invalid = True
-                        if response is None:
-                            error_details.append("response is None")
-                        else:
-                            error_details.append("response.content invalid (not a non-empty list)")
-                elif agent.api_mode == "bedrock_converse":
-                    _btv = agent._get_transport()
-                    if not _btv.validate_response(response):
-                        response_invalid = True
-                        if response is None:
-                            error_details.append("response is None")
-                        else:
-                            error_details.append("Bedrock response invalid (no output or choices)")
-                else:
-                    _ctv = agent._get_transport()
-                    if not _ctv.validate_response(response):
-                        response_invalid = True
-                        if response is None:
-                            error_details.append("response is None")
-                        elif not hasattr(response, 'choices'):
-                            error_details.append("response has no 'choices' attribute")
-                        elif response.choices is None:
-                            error_details.append("response.choices is None")
-                        else:
-                            error_details.append("response.choices is empty")
+                response_invalid, error_details = _check_response_shape(agent, response)
 
                 if response_invalid:
                     agent._invoke_api_request_error_hook(
@@ -2083,166 +2370,7 @@ def _run_conversation_inner(
                         }
                 
                 # Track actual token usage from response for context management
-                if hasattr(response, 'usage') and response.usage:
-                    canonical_usage = normalize_usage(
-                        response.usage,
-                        provider=agent.provider,
-                        api_mode=agent.api_mode,
-                    )
-                    prompt_tokens = canonical_usage.prompt_tokens
-                    completion_tokens = canonical_usage.output_tokens
-                    total_tokens = canonical_usage.total_tokens
-                    # Forward canonical token + cache buckets so context engines
-                    # can make decisions on cache hit ratios / reasoning costs,
-                    # not just legacy aggregate tokens. Legacy keys stay for
-                    # back-compat with engines that only read prompt/completion/total.
-                    usage_dict = {
-                        "prompt_tokens": prompt_tokens,
-                        "completion_tokens": completion_tokens,
-                        "total_tokens": total_tokens,
-                        "input_tokens": canonical_usage.input_tokens,
-                        "output_tokens": canonical_usage.output_tokens,
-                        "cache_read_tokens": canonical_usage.cache_read_tokens,
-                        "cache_write_tokens": canonical_usage.cache_write_tokens,
-                        "reasoning_tokens": canonical_usage.reasoning_tokens,
-                    }
-                    agent.context_compressor.update_from_response(usage_dict)
-
-                    # Cache discovered context length after successful call.
-                    # Only persist limits confirmed by the provider (parsed
-                    # from the error message), not guessed probe tiers.
-                    if getattr(agent.context_compressor, "_context_probed", False):
-                        ctx = agent.context_compressor.context_length
-                        if getattr(agent.context_compressor, "_context_probe_persistable", False):
-                            save_context_length(agent.model, agent.base_url, ctx)
-                            agent._safe_print(f"{agent.log_prefix}💾 Cached context length: {ctx:,} tokens for {agent.model}")
-                        agent.context_compressor._context_probed = False
-                        agent.context_compressor._context_probe_persistable = False
-
-                    agent.session_prompt_tokens += prompt_tokens
-                    agent.session_completion_tokens += completion_tokens
-                    agent.session_total_tokens += total_tokens
-                    agent.session_api_calls += 1
-                    agent.session_input_tokens += canonical_usage.input_tokens
-                    agent.session_output_tokens += canonical_usage.output_tokens
-                    agent.session_cache_read_tokens += canonical_usage.cache_read_tokens
-                    agent.session_cache_write_tokens += canonical_usage.cache_write_tokens
-                    agent.session_reasoning_tokens += canonical_usage.reasoning_tokens
-
-                    # Log API call details for debugging/observability
-                    _cache_pct = ""
-                    if canonical_usage.cache_read_tokens and prompt_tokens:
-                        _cache_pct = f" cache={canonical_usage.cache_read_tokens}/{prompt_tokens} ({100*canonical_usage.cache_read_tokens/prompt_tokens:.0f}%)"
-                    logger.info(
-                        "API call #%d: model=%s provider=%s in=%d out=%d total=%d latency=%.1fs%s",
-                        agent.session_api_calls, agent.model, agent.provider or "unknown",
-                        prompt_tokens, completion_tokens, total_tokens,
-                        api_duration, _cache_pct,
-                    )
-
-                    cost_result = estimate_usage_cost(
-                        agent.model,
-                        canonical_usage,
-                        provider=agent.provider,
-                        base_url=agent.base_url,
-                        api_key=getattr(agent, "api_key", ""),
-                    )
-                    if cost_result.amount_usd is not None:
-                        agent.session_estimated_cost_usd += float(cost_result.amount_usd)
-                    agent.session_cost_status = cost_result.status
-                    agent.session_cost_source = cost_result.source
-                    if cost_result.status in ("unknown", "included"):
-                        # No dollar price: unknown, or part of a subscription.
-                        # The status above is the last call's, so a later
-                        # priced call would hide this one; the count doesn't.
-                        agent.session_cost_unpriced_calls = (
-                            getattr(agent, "session_cost_unpriced_calls", 0) + 1
-                        )
-
-                    # B-PR2: append this turn to the persistent cost ledger.
-                    cost_ledger.record_turn(
-                        agent.session_id, agent.model,
-                        input_tokens=canonical_usage.input_tokens,
-                        output_tokens=canonical_usage.output_tokens,
-                        cache_read_tokens=canonical_usage.cache_read_tokens,
-                        cost_usd=float(cost_result.amount_usd) if cost_result.amount_usd is not None else 0.0,
-                        status=cost_result.status,
-                    )
-
-                    # Persist token counts to session DB for /insights.
-                    # Do this for every platform with a session_id so non-CLI
-                    # sessions (gateway, cron, delegated runs) cannot lose
-                    # token/accounting data if a higher-level persistence path
-                    # is skipped or fails. Gateway/session-store writes use
-                    # absolute totals, so they safely overwrite these per-call
-                    # deltas instead of double-counting them.
-                    if agent._session_db and agent.session_id:
-                        try:
-                            # Ensure the session row exists before attempting UPDATE.
-                            # Under concurrent load (cron/kanban), the initial
-                            # _ensure_db_session() may have failed due to SQLite
-                            # locking.  Retry here so per-call token deltas are
-                            # not silently lost (UPDATE on a non-existent row
-                            # affects 0 rows without error).
-                            if not agent._session_db_created:
-                                agent._ensure_db_session()
-                            agent._session_db.update_token_counts(
-                                agent.session_id,
-                                input_tokens=canonical_usage.input_tokens,
-                                output_tokens=canonical_usage.output_tokens,
-                                cache_read_tokens=canonical_usage.cache_read_tokens,
-                                cache_write_tokens=canonical_usage.cache_write_tokens,
-                                reasoning_tokens=canonical_usage.reasoning_tokens,
-                                estimated_cost_usd=float(cost_result.amount_usd)
-                                if cost_result.amount_usd is not None else None,
-                                cost_status=cost_result.status,
-                                cost_source=cost_result.source,
-                                billing_provider=agent.provider,
-                                billing_base_url=agent.base_url,
-                                billing_mode="subscription_included"
-                                if cost_result.status == "included" else None,
-                                model=agent.model,
-                                api_call_count=1,
-                            )
-                        except Exception as e:
-                            # Log token persistence failures so they're
-                            # visible in agent.log — silent loss here is
-                            # the root cause of undercounted analytics.
-                            logger.debug(
-                                "Token persistence failed (session=%s, tokens=%d): %s",
-                                agent.session_id, total_tokens, e,
-                            )
-                    
-                    if agent.verbose_logging:
-                        logging.debug(f"Token usage: prompt={usage_dict['prompt_tokens']:,}, completion={usage_dict['completion_tokens']:,}, total={usage_dict['total_tokens']:,}")
-                    
-                    # Surface cache hit stats for any provider that reports
-                    # them — not just those where we inject cache_control
-                    # markers.  OpenAI/Kimi/DeepSeek/Qwen all do automatic
-                    # server-side prefix caching and return
-                    # ``prompt_tokens_details.cached_tokens``; users
-                    # previously could not see their cache % because this
-                    # line was gated on ``_use_prompt_caching``, which is
-                    # only True for Anthropic-style marker injection.
-                    # ``canonical_usage`` is already normalised from all
-                    # three API shapes (Anthropic / Codex / OpenAI-chat)
-                    # so we can rely on its values directly.
-                    cached = canonical_usage.cache_read_tokens
-                    written = canonical_usage.cache_write_tokens
-                    prompt = usage_dict["prompt_tokens"]
-                    if (cached or written) and not agent.quiet_mode:
-                        hit_pct = (cached / prompt * 100) if prompt > 0 else 0
-                        agent._vprint(
-                            f"{agent.log_prefix}   💾 Cache: "
-                            f"{cached:,}/{prompt:,} tokens "
-                            f"({hit_pct:.0f}% hit, {written:,} written)"
-                        )
-                else:
-                    # The provider reported no usage, so this call can't be
-                    # priced and the session's cost total misses it.
-                    agent.session_cost_unpriced_calls = (
-                        getattr(agent, "session_cost_unpriced_calls", 0) + 1
-                    )
+                _record_usage(agent, response, api_duration)
                 
                 has_retried_429 = False  # Reset on success
                 # Note: don't clear the retry buffer here — an "API call
@@ -4681,76 +4809,13 @@ def _run_conversation_inner(
         api_call_count >= agent.max_iterations
         or agent.iteration_budget.remaining <= 0
     ):
-        # Budget exhausted — ask the model for a summary via one extra
-        # API call with tools stripped.  _handle_max_iterations injects a
-        # user message and makes a single toolless request.
         _turn_exit_reason = f"max_iterations_reached({api_call_count}/{agent.max_iterations})"
-        agent._emit_status(
-            f"⚠️ Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
-            "— asking model to summarise"
-        )
-        if not agent.quiet_mode:
-            agent._safe_print(
-                f"\n⚠️  Iteration budget exhausted ({api_call_count}/{agent.max_iterations}) "
-                "— requesting summary..."
-            )
-        final_response = agent._handle_max_iterations(messages, api_call_count)
+        final_response = _summarize_over_budget(agent, messages, api_call_count)
         if getattr(agent, "_iteration_summary_failed", False):
             # No summary came back: final_response is the fallback/error
             # text, not an answer.
             failed = True
 
-        # If running as a kanban worker, signal the dispatcher that the
-        # worker could not complete (rather than treating it as a
-        # protocol violation).  The agent loop strips tools before calling
-        # _handle_max_iterations, so the model cannot call kanban_block
-        # itself — we must do it on its behalf.
-        #
-        # We route through ``_record_task_failure(outcome="timed_out")``
-        # rather than ``kanban_block`` so this counts toward the
-        # ``consecutive_failures`` counter and the dispatcher's
-        # ``failure_limit`` circuit breaker (#29747 gap 2).  Without this,
-        # a task whose worker keeps exhausting its budget would block
-        # silently each run, get auto-promoted by the operator (or never
-        # surface), and re-block in an endless loop with no signal.
-        _kanban_task = os.environ.get("JANUS_KANBAN_TASK")
-        if _kanban_task:
-            try:
-                from janus_cli import kanban_db as _kb
-                _conn = _kb.connect()
-                try:
-                    _kb._record_task_failure(
-                        _conn,
-                        _kanban_task,
-                        error=(
-                            f"Iteration budget exhausted "
-                            f"({api_call_count}/{agent.max_iterations}) — "
-                            "task could not complete within the allowed "
-                            "iterations"
-                        ),
-                        outcome="timed_out",
-                        release_claim=True,
-                        end_run=True,
-                        event_payload_extra={
-                            "budget_used": api_call_count,
-                            "budget_max": agent.max_iterations,
-                        },
-                    )
-                    logger.info(
-                        "recorded budget-exhausted failure for task %s (%d/%d)",
-                        _kanban_task, api_call_count, agent.max_iterations,
-                    )
-                finally:
-                    try:
-                        _conn.close()
-                    except Exception:
-                        pass
-            except Exception:
-                logger.warning(
-                    "Failed to record budget-exhausted failure for task %s",
-                    _kanban_task,
-                    exc_info=True,
-                )
 
     # Determine if conversation completed successfully
     completed = (
