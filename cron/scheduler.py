@@ -1341,6 +1341,67 @@ def _parse_wake_gate(script_output: str) -> bool:
     return gate.get("wakeAgent", True) is not False
 
 
+def _outline_cron_skill(job: dict, skill_name: str, loaded: dict, content: str) -> str | None:
+    """Outline of a long attached skill (``skills.outline``), or None to send it whole.
+
+    Attached skills work without the skills toolset, so most jobs do not have
+    skill_view. A job with read_file gets the file and each section's lines.
+    A job that could not open a section gets the full text.
+    """
+    from agent.redact import redact_sensitive_text
+    from agent.skill_outline import build_outline, outline_min_chars
+
+    min_chars = outline_min_chars()
+    if min_chars is None or len(content) < min_chars:
+        return None
+    from toolsets import resolve_multiple_toolsets
+    from tools.cronjob_tools import _scan_cron_skill_assembled
+    from tools.skills_tool import _get_terminal_backend_name
+    from tools.tool_output_limits import get_max_line_length
+
+    try:
+        from janus_cli.config import load_config
+        cfg = load_config() or {}
+    except Exception:
+        cfg = {}
+    enabled = _resolve_cron_enabled_toolsets(job, cfg)
+    tools = set(resolve_multiple_toolsets(enabled if enabled is not None else ["all"]))
+    tools -= set(resolve_multiple_toolsets(_resolve_cron_disabled_toolsets(cfg)))
+    if "skill_view" in tools:
+        return build_outline(
+            content, f'Open sections with skill_view(name="{skill_name}", section="4") or several with section="4,7".'
+        )
+
+    # read_file shows the file on disk, so it must hold the very text that was
+    # checked here: no rendered template and nothing the scan would strip.
+    if "read_file" not in tools or _get_terminal_backend_name() != "local":
+        return None
+    if not loaded.get("skill_dir"):
+        return None
+    path = Path(loaded["skill_dir"]) / "SKILL.md"
+    try:
+        on_disk = path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError):
+        return None
+    if on_disk != loaded.get("content") or _scan_cron_skill_assembled(on_disk)[0] != on_disk:
+        return None
+    max_line = get_max_line_length()
+
+    def read_file_would_change(section: str) -> bool:
+        """read_file cuts long lines and masks secrets; the full skill has both."""
+        return (
+            any(len(line) > max_line for line in section.split("\n"))
+            or redact_sensitive_text(section, code_file=True) != section
+        )
+
+    return build_outline(
+        on_disk,
+        f'Open a section with read_file(path="{path}") and the offset and limit shown beside it.',
+        line_ranges=True,
+        keep=read_file_would_change,
+    )
+
+
 def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
     """Build the effective prompt for a cron job, optionally loading one or more skills first.
 
@@ -1455,6 +1516,7 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
 
     parts = []
     skipped: list[str] = []
+    outlined: list[str] = []
     for skill_name in skill_names:
         # Cron jobs historically accepted only skill names here, but the CLI/gateway
         # slash-command path lets bundles shadow skills with the same slug. Mirror
@@ -1500,11 +1562,23 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
             logger.debug("Cron job: failed to bump skill usage for '%s'", skill_name, exc_info=True)
 
         content = str(loaded.get("content") or "").strip()
+        try:
+            outline = _outline_cron_skill(job, skill_name, loaded, content)
+        except Exception:
+            logger.warning("Cron job '%s': could not outline skill '%s', sending it in full",
+                           job.get("name", job.get("id")), skill_name, exc_info=True)
+            outline = None
+        loaded_note = "The full skill content is loaded below."
+        if outline:
+            # The scan below sees only what is sent; the rest is scanned here.
+            outlined.append(content)
+            content = outline.strip()
+            loaded_note = "Its outline is loaded below; open the sections this job needs."
         if parts:
             parts.append("")
         parts.extend(
             [
-                f'[IMPORTANT: The user has invoked the "{skill_name}" skill, indicating they want you to follow its instructions. The full skill content is loaded below.]',
+                f'[IMPORTANT: The user has invoked the "{skill_name}" skill, indicating they want you to follow its instructions. {loaded_note}]',
                 "",
                 content,
             ]
@@ -1518,6 +1592,9 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
             f"'⚠️ Skill(s) not found and skipped: {', '.join(skipped)}']"
         )
         parts.insert(0, notice)
+
+    for full_text in outlined:
+        _scan_assembled_cron_prompt(full_text, job, has_skills=True)
 
     if prompt:
         parts.extend(["", f"The user has provided the following instruction alongside the skill invocation: {prompt}"])
