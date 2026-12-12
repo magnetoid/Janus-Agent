@@ -286,6 +286,7 @@
   --animate-pop-in: pop-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-fade-in: fade-in 140ms ease-out;
   --animate-slide-in-left: slide-in-left 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
+  --animate-slide-in-right: slide-in-right 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
   --animate-slide-in-up: slide-in-up 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
@@ -297,6 +298,9 @@
 }
 @keyframes slide-in-left {
   from { transform: translateX(-100%); }
+}
+@keyframes slide-in-right {
+  from { transform: translateX(100%); }
 }
 @keyframes slide-in-up {
   from { transform: translateY(100%); }
@@ -469,6 +473,25 @@ body {
   }
   .docs-prose > :first-child {
     margin-top: 0;
+  }
+
+  /* The same page in the help panel, which is a third as wide. */
+  .docs-prose-compact {
+    padding-bottom: 1rem;
+    font-size: 0.875rem;
+    line-height: 1.6;
+  }
+  .docs-prose-compact h1 {
+    margin-bottom: 0.75rem;
+    font-size: 1.5rem;
+  }
+  .docs-prose-compact h2 {
+    margin-top: 1.75rem;
+    font-size: 1.1rem;
+  }
+  .docs-prose-compact h3 {
+    margin-top: 1.25rem;
+    font-size: 0.9375rem;
   }
 
   .docs-prose :is(h1, h2, h3, h4, h5, h6) {

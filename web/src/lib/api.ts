@@ -736,6 +736,8 @@ export const api = {
   getDocsTree: () => fetchJSON<DocsTreeResponse>("/api/docs/tree"),
   getDocsPage: (id: string) =>
     fetchJSON<DocsPageResponse>(`/api/docs/page?id=${encodeURIComponent(id)}`),
+  searchDocs: (query: string) =>
+    fetchJSON<DocsSearchResponse>(`/api/docs/search?q=${encodeURIComponent(query)}`),
   /** An image a docs page shows. `/api/` needs the session, so the page
    *  cannot point an `<img>` at it; it fetches the bytes and shows them. */
   getDocsAsset: async (path: string): Promise<Blob> => {
@@ -1971,6 +1973,21 @@ export interface DocsTocEntry {
   id: string;
   level: number;
   text: string;
+}
+
+export interface DocsSearchResult {
+  id: string;
+  label: string;
+  /** The categories the page sits under, outermost first. */
+  trail: string[];
+  /** The section that matched best, or empty for the page as a whole. */
+  heading: string;
+  anchor: string;
+  snippet: string;
+}
+
+export interface DocsSearchResponse {
+  results: DocsSearchResult[];
 }
 
 export interface DocsPageResponse {

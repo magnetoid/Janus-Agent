@@ -29,7 +29,7 @@ This starts a local web server and opens `http://127.0.0.1:9119` in your browser
 # Custom port
 janus dashboard --port 8080
 
-# Bind to all interfaces (use with caution on shared networks)
+# Bind to all interfaces (requires a login provider, see Authentication)
 janus dashboard --host 0.0.0.0
 
 # Start without opening browser
@@ -52,16 +52,19 @@ The Chat tab is part of every `janus dashboard` launch — the embedded browser 
 
 ## Pages
 
-### Status
+Each page has a guide of its own, with what it shows, the common tasks step by step, and what to do when something fails. Start with [Using the dashboard](../dashboard/index.md), or press `?` inside the dashboard to open the guide to the page you are on.
 
-The landing page shows a live overview of your installation:
+| Group | Pages |
+|-------|-------|
+| Work and history | [Chat](../dashboard/chat.md), [Sessions](../dashboard/sessions.md), [Analytics](../dashboard/analytics.md), [Logs](../dashboard/logs.md) |
+| Automation | [Cron](../dashboard/cron.md), [Skills](../dashboard/skills.md), [Learning](../dashboard/learning.md), [Webhooks](../dashboard/webhooks.md) |
+| Connections | [Channels](../dashboard/channels.md), [Pairing](../dashboard/pairing.md), [MCP](../dashboard/mcp.md), [Plugins](../dashboard/plugins.md) |
+| Setup | [Models](../dashboard/models.md), [Profiles](../dashboard/profiles.md), [Config](../dashboard/config.md), [Keys](../dashboard/env.md), [System](../dashboard/system.md) |
+| Help | [Documentation](../dashboard/docs.md) |
 
-- **Agent version** and release date
-- **Gateway status** — running/stopped, PID, connected platforms and their state
-- **Active sessions** — count of sessions active in the last 5 minutes
-- **Recent sessions** — list of the 20 most recent sessions with model, message count, token usage, and a preview of the conversation
-
-The status page auto-refreshes every 5 seconds.
+:::warning Security
+The web dashboard reads and writes your `.env` file, which contains API keys and secrets. By default it binds to `127.0.0.1`, so only your own computer can reach it, and there is no login. On any other address it requires a login, see [Authentication](#authentication-gated-mode). Never use `--insecure` on a network you do not fully trust.
+:::
 
 ### Chat
 
@@ -75,7 +78,7 @@ The **Chat** tab embeds the full Janus TUI (the same interface you get from `jan
 - xterm.js's WebGL renderer paints each cell to an integer-pixel grid; mouse tracking (SGR 1006), wide characters (Unicode 11), and box-drawing glyphs all render natively
 - Resizing the browser window resizes the TUI via the `@xterm/addon-fit` addon
 
-**Resume an existing session:** from the **Sessions** tab, click the play icon (▶) next to any session. That jumps to `/chat?resume=<id>` and launches the TUI with `--resume`, loading the full history.
+**Resume an existing session:** on the **Sessions** page, click the play icon (▶) next to any session. That jumps to `/chat?resume=<id>` and launches the TUI with `--resume`, loading the full history.
 
 **Prerequisites:**
 
@@ -137,211 +140,9 @@ curl -s http://VM_IP:9119/api/status | jq '.auth_required, .auth_providers'
 
 If `/api/status` shows the gate is on with the `"basic"` provider and Desktop *still* fails to connect after signing in, the issue is past basic setup — grab a fresh `desktop.log` (Settings → Gateway → Open logs) plus the dashboard's logs from the same retry window and look for the `/api/ws` close code (4403 = chat WS rejected by the request guard, e.g. Host/peer mismatch; 4401 = the WS ticket didn't authenticate).
 
-### Config
-
-A form-based editor for `config.yaml`. All 150+ configuration fields are auto-discovered from `DEFAULT_CONFIG` and organized into tabbed categories:
-
-![Config admin page — section filters on the left, auto-discovered fields on the right](/img/dashboard/admin-config.png)
-
-
-- **model** — default model, provider, base URL, reasoning settings
-- **terminal** — backend (local/docker/ssh/modal), timeout, shell preferences
-- **display** — skin, tool progress, resume display, spinner settings
-- **agent** — max iterations, gateway timeout, service tier
-- **delegation** — subagent limits, reasoning effort
-- **memory** — provider selection, context injection settings
-- **approvals** — dangerous command approval mode (ask/yolo/deny)
-- And more — every section of config.yaml has corresponding form fields
-
-Fields with known valid values (terminal backend, skin, approval mode, etc.) render as dropdowns. Booleans render as toggles. Everything else is a text input.
-
-**Actions:**
-
-- **Save** — writes changes to `config.yaml` immediately
-- **Reset to defaults** — reverts all fields to their default values (doesn't save until you click Save)
-- **Export** — downloads the current config as JSON
-- **Import** — uploads a JSON config file to replace the current values
-
-:::tip
-Config changes take effect on the next agent session or gateway restart. The web dashboard edits the same `config.yaml` file that `janus config set` and the gateway read from.
-:::
-
-### API Keys
-
-Manage the `.env` file where API keys and credentials are stored. Keys are grouped by category:
-
-- **LLM Providers** — OpenRouter, Anthropic, OpenAI, DeepSeek, etc.
-- **Tool API Keys** — Browserbase, Firecrawl, Tavily, ElevenLabs, etc.
-- **Messaging Platforms** — Telegram, Discord, Slack bot tokens, etc.
-- **Agent Settings** — non-secret env vars like `API_SERVER_ENABLED`
-
-Each key shows:
-- Whether it's currently set (with a redacted preview of the value)
-- A description of what it's for
-- A link to the provider's signup/key page
-- An input field to set or update the value
-- A delete button to remove it
-
-Advanced/rarely-used keys are hidden by default behind a toggle.
-
-### Sessions
-
-Browse and inspect all agent sessions. Each row shows the session title, source platform icon (CLI, Telegram, Discord, Slack, cron), model name, message count, tool call count, and how long ago it was active. Live sessions are marked with a pulsing badge.
-
-- **Search** — full-text search across all message content using FTS5. Results show highlighted snippets and auto-scroll to the first matching message when expanded.
-- **Stats** — a summary bar shows total sessions, how many are active in the store, archived count, total messages, and a per-source breakdown.
-- **Expand** — click a session to load its full message history. Messages are color-coded by role (user, assistant, system, tool) and rendered as Markdown with syntax highlighting.
-- **Tool calls** — assistant messages with tool calls show collapsible blocks with the function name and JSON arguments.
-- **Rename** — set or clear a session's title inline (pencil icon).
-- **Export** — download a session (metadata + full message history) as JSON (download icon).
-- **Prune** — the header "Prune old sessions" button deletes ended sessions older than N days.
-- **Delete** — remove a session and its message history with the trash icon.
-
-![Sessions admin page — stats bar, prune, and per-row rename / export / delete](/img/dashboard/admin-sessions.png)
-
-### Logs
-
-View agent, gateway, and error log files with filtering and live tailing.
-
-- **File** — switch between `agent`, `errors`, and `gateway` log files
-- **Level** — filter by log level: ALL, DEBUG, INFO, WARNING, or ERROR
-- **Component** — filter by source component: all, gateway, agent, tools, cli, or cron
-- **Lines** — choose how many lines to display (50, 100, 200, or 500)
-- **Auto-refresh** — toggle live tailing that polls for new log lines every 5 seconds
-- **Color-coded** — log lines are colored by severity (red for errors, yellow for warnings, dim for debug)
-
-### Analytics
-
-Usage and cost analytics computed from session history. Select a time period (7, 30, or 90 days) to see:
-
-- **Summary cards** — total tokens (input/output), cache hit percentage, total estimated or actual cost, and total session count with daily average
-- **Daily token chart** — stacked bar chart showing input and output token usage per day, with hover tooltips showing breakdowns and cost
-- **Daily breakdown table** — date, session count, input tokens, output tokens, cache hit rate, and cost for each day
-- **Per-model breakdown** — table showing each model used, its session count, token usage, and estimated cost
-
-### Cron
-
-Create and manage scheduled cron jobs that run agent prompts on a recurring schedule.
-
-- **Create** — fill in a name (optional), prompt, cron expression (e.g. `0 9 * * *`), and delivery target (local, Telegram, Discord, Slack, or email)
-- **Job list** — each job shows its name, prompt preview, schedule expression, state badge (enabled/paused/error), delivery target, last run time, and next run time
-- **Pause / Resume** — toggle a job between active and paused states
-- **Edit** — open a pre-filled modal to change a job's prompt, schedule, name, or delivery target
-- **Trigger now** — immediately execute a job outside its normal schedule
-- **Delete** — permanently remove a cron job
-
-### Skills
-
-Browse, search, and toggle installed skills and toolsets, and install new ones from the hub. Skills are loaded from `~/.janus/skills/` and grouped by category.
-
-- **Search** — filter installed skills and toolsets by name, description, or category
-- **Category filter** — click category pills to narrow the list (e.g. MLOps, MCP, Red Teaming, AI)
-- **Toggle** — enable or disable individual skills with a switch. Changes take effect on the next session.
-- **Toolsets** — a separate view shows built-in toolsets (file operations, web browsing, etc.) with their active/inactive status, setup requirements, and list of included tools
-- **Browse hub** — a third view searches the skill hub across all sources (the same as `janus skills search`), installs any result by identifier with a live install log, and offers an "Update all" button to refresh installed skills.
-
-![Skills admin page — the Browse hub view: search, install, and update](/img/dashboard/admin-skills-hub.png)
-
-### MCP
-
-Manage [MCP](/integrations/mcp) servers without the CLI. The same `mcp_servers`
-block in `config.yaml` that `janus mcp` reads from.
-
-**Your MCP servers:**
-
-- **Add** — register an HTTP/SSE server (URL) or a stdio server (command + args), with optional `KEY=VALUE` environment variables for stdio servers
-- **Enable / disable** — toggle a server on or off without deleting it. A disabled server stays in config so you can re-enable it later. Takes effect on the next gateway restart.
-- **Test** — connect to a server, list its tools, and disconnect — verifies the connection before the agent depends on it
-- **Remove** — delete a server from the config
-- Secret-shaped env values are redacted in the list view
-
-**Catalog:** browse the curated MCP servers (the bundled `optional-mcps/`
-catalog) and install any of them with one click. Entries that need API keys
-prompt for them inline; the values go to `.env`. This is the same catalog
-`janus mcp catalog` / `janus mcp install` use.
-
-![MCP admin page — your servers with enable/disable toggles, plus the install catalog](/img/dashboard/admin-mcp.png)
-
-### Webhooks
-
-Manage dynamic [webhook subscriptions](/user-guide/messaging/webhooks). The
-webhook platform must be enabled in messaging settings first; the page shows a
-hint when it isn't.
-
-- **Create** — name, description, event filter, delivery target, optional direct-delivery mode, and an agent prompt. On creation the page surfaces the route URL and the one-time HMAC secret to copy.
-- **Enable / disable** — toggle a subscription on or off. Disabled routes stay in the subscriptions file but the gateway rejects their incoming events (403). The gateway hot-reloads the file, so the change takes effect on the next event — no restart needed.
-- **List** — each subscription shows its URL, events, and delivery target
-- **Delete** — remove a subscription
-
-![Webhooks admin page — subscriptions with enable/disable toggles](/img/dashboard/admin-webhooks.png)
-
-### Pairing
-
-Approve and revoke messaging users without the CLI — how a remote admin
-onboards Telegram/Discord/etc. users to a paired gateway. Full parity with
-`janus pairing`.
-
-- **Pending requests** — each shows platform, code, user, and age, with an Approve button
-- **Approved users** — each shows platform and user, with a Revoke button
-- **Clear pending** — drop all outstanding pairing codes
-
-![Pairing admin page](/img/dashboard/admin-pairing.png)
-
-### Channels
-
-Connect Janus to any messaging platform from the browser — full parity with
-`janus setup gateway`. The page lists every supported channel (Telegram,
-Discord, Slack, Matrix, Mattermost, WhatsApp, Signal, BlueBubbles/iMessage,
-Email, SMS/Twilio, DingTalk, Feishu/Lark, WeCom, WeChat, QQ Bot, Yuanbao, plus
-the API server and webhook endpoints) with its live connection status.
-
-- **Configure** — open a per-platform form with exactly the fields that channel needs (bot token, app token, server URL, allowlist, etc.). Secrets render as password inputs and are stored redacted; leaving a field blank keeps the existing value. Required fields are marked and validated. A "Setup guide" link points to the platform's credential docs.
-- **Enable / disable** — toggle a channel on or off. The credential stays on disk; only the active state changes.
-- **Test** — check whether the channel is configured, enabled, and reporting a live connection from the gateway.
-- **Restart gateway** — credentials are written to `~/.janus/.env` and the enabled flag to `config.yaml`; the gateway connects each enabled channel on its next restart, which you can trigger right from the page.
-
-![Channels admin page — every messaging platform with status, enable toggles, and per-platform setup forms](/img/dashboard/admin-channels.png)
-
-### System
-
-A consolidated administration panel for installation-wide operations:
-
-- **Host** — live system stats: OS / kernel, architecture, hostname, Python and Janus versions, CPU core count + utilization, memory, disk usage of the Janus home, uptime, and load average. (CPU/memory/disk come from `psutil` when installed; identity fields are always shown.) The Janus version shows an **update-status badge** (up to date / N commits behind) and a **Check for updates** button. When an update is available on a git or pip install, an **Update now** button opens a confirmation dialog — showing how many commits you'll pull — before running `janus update` in the background. On Docker/Nix/Homebrew installs the dashboard can't apply the update in place, so it shows the correct out-of-band command instead.
-- **Skill curator** — the background skill-maintenance status (active / paused, interval, last run) with pause/resume and a run-now button. Mirrors `janus curator`.
-- **Gateway** — start, stop, and restart the messaging gateway, with live status (running/stopped, PID, state)
-- **Memory** — pick the external memory provider (or built-in only), and reset the built-in `MEMORY.md` / `USER.md` stores
-- **Credential pool** — add and remove the rotating API keys the agent round-robins through (per provider). Keys are redacted in the list; the raw value only ever reaches the agent.
-- **Operations** — run `doctor`, a security audit, create a backup, restore from a backup archive, update skills, show the system-prompt size breakdown, generate a support dump, or migrate config for retired settings. Each spawns a background action whose live log streams into the page.
-- **Checkpoints** — see the `/rollback` shadow store size and prune it
-- **Shell hooks** — list configured hooks with their consent + executable status, **create** a hook (event, command, matcher, timeout, with an opt-in consent grant), and remove one. Hooks run arbitrary commands, so the create form carries a security warning and the hook only fires after consent is granted.
-
-![System admin page — host stats](/img/dashboard/admin-system-top.png)
-
-![System admin page — skill curator, gateway, memory, and credential pool](/img/dashboard/admin-system-curator.png)
-
-![System admin page — operations, checkpoints, and shell hooks](/img/dashboard/admin-system-ops.png)
-
-Creating a shell hook (note the consent checkbox and the run-arbitrary-commands warning):
-
-![New shell hook modal](/img/dashboard/admin-hook-create.png)
-
-:::warning Security
-The web dashboard reads and writes your `.env` file, which contains API keys and secrets. It binds to `127.0.0.1` by default — only accessible from your local machine. If you bind to `0.0.0.0`, anyone on your network can view and modify your credentials. The dashboard has no authentication of its own.
-:::
-
-### Documentation
-
-The docs you are reading, shown inside the dashboard. The pages are read from the `website/docs` folder of your Janus checkout, so they open without a network connection and always describe the version that is running.
-
-- **Browse** — the list on the left follows the same sections as the docs site; **Filter pages** narrows it by page name.
-- **Links** between pages open in place; links to other sites open in a new tab.
-- **On this page** (wide screens) jumps to a section. The page and section are part of the address, so a reload or a bookmark comes back to the same place.
-
-An install made from a package rather than a checkout has no `website/` folder. The page says so there, and links to the docs online instead.
-
 ## `/reload` Slash Command
 
-The dashboard PR also adds a `/reload` slash command to the interactive CLI. After changing API keys via the web dashboard (or by editing `.env` directly), use `/reload` in an active CLI session to pick up the changes without restarting:
+After changing API keys via the web dashboard (or by editing `.env` directly), use `/reload` in an active CLI session to pick up the changes without restarting:
 
 ```
 You → /reload
@@ -516,7 +317,7 @@ Operator-owned dashboards bound to loopback are unaffected — no auth, no login
 
 The gate is on if and only if:
 
-1. The bind host is not `127.0.0.1`, `::1`, `localhost`, or `0.0.0.0` AND
+1. The bind host is not `127.0.0.1`, `::1` or `localhost` AND
 2. The `--insecure` flag is **not** set.
 
 :::danger `--insecure` disables auth entirely

@@ -580,6 +580,19 @@ export interface Translations {
     retry: string;
   };
 
+  // ── Help panel (optional: locales fall back to English) ──
+  help?: {
+    /** The button in the top bar, and the panel's name. */
+    title?: string;
+    search?: string;
+    back?: string;
+    forThisPage?: string;
+    openInDocs?: string;
+    unavailable?: string;
+    /** `{query}` is what was typed into the command menu. */
+    searchDocsFor?: string;
+  };
+
   // ── Theme switcher ──
   theme: {
     title: string;

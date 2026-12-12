@@ -1,7 +1,7 @@
 """Documentation routes.
 
 The dashboard's Documentation page reads the docs that ship with the
-checkout, through these three routes, instead of framing a website. The
+checkout, through these routes, instead of framing a website. The
 reading and rendering live in ``janus_cli/dashboard_docs.py``; this file
 only maps them onto HTTP.
 
@@ -58,6 +58,14 @@ def get_docs_page(id: str) -> Dict[str, Any]:
     if page is None:
         raise HTTPException(status_code=404, detail="No such documentation page")
     return page
+
+
+@router.get("/api/docs/search")
+def search_docs(q: str = "") -> Dict[str, Any]:
+    """Pages that hold every word of ``q``: ``{results: [{id, label, trail,
+    heading, anchor, snippet}]}``, best first."""
+    site = _site()
+    return {"results": dashboard_docs.search(site, q[:200]) if site is not None else []}
 
 
 @router.get("/api/docs/asset")

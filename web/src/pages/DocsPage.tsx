@@ -1,20 +1,22 @@
 import {
   useCallback,
   useEffect,
-  useMemo,
   useRef,
   useState,
-  type MouseEvent,
   type ReactNode,
 } from "react";
 import { Link, useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { BookOpen, ChevronRight, ExternalLink, FileQuestion, List, Search, TriangleAlert } from "lucide-react";
 
+import { DocArticle } from "@/components/docs/DocArticle";
+import { DocsSearchResults } from "@/components/docs/DocsSearchResults";
+import { useDocsSearch } from "@/components/docs/use-docs-search";
 import { Button } from "@/components/ui/button";
 import { EmptyState } from "@/components/ui/empty-state";
 import { Input } from "@/components/ui/input";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useBelowBreakpoint } from "@/hooks/use-below-breakpoint";
 import { useI18n } from "@/i18n";
 import { api } from "@/lib/api";
 import type { DocsNavNode, DocsPageResponse, DocsTocEntry, DocsTreeResponse } from "@/lib/api";
@@ -28,21 +30,6 @@ export const JANUS_DOCS_URL = "https://github.com/magnetoid/Janus-Agent";
 type PageState =
   | { id: string; page: DocsPageResponse }
   | { id: string; problem: "missing" | "failed" };
-
-interface FlatDoc {
-  id: string;
-  label: string;
-  /** The categories the page sits under, outermost first. */
-  trail: string[];
-}
-
-function flatten(nodes: DocsNavNode[], trail: string[] = []): FlatDoc[] {
-  return nodes.flatMap((node) =>
-    node.type === "doc"
-      ? [{ id: node.id, label: node.label, trail }]
-      : flatten(node.items, [...trail, node.label]),
-  );
-}
 
 function holds(node: DocsNavNode, id: string | null): boolean {
   if (id === null) return false;
@@ -71,9 +58,20 @@ export default function DocsPage() {
   const [treeFailed, setTreeFailed] = useState(false);
   const [state, setState] = useState<PageState | null>(null);
   const [attempt, setAttempt] = useState(0);
-  const [query, setQuery] = useState("");
+  // `?q=…` is a search handed over by the command menu. A new one replaces
+  // what is in the box; typing changes the box only.
+  const asked = params.get("q") ?? "";
+  const [box, setBox] = useState({ asked, text: asked });
+  const query = box.asked === asked ? box.text : asked;
+  const setQuery = (text: string) => setBox({ asked, text });
+  const search = useDocsSearch(query);
   const [toggled, setToggled] = useState<Record<string, boolean>>({});
-  const [browsing, setBrowsing] = useState(false);
+  // On a narrow window the page list is a sheet. A search that was handed
+  // over opens it, or its results would be out of sight.
+  const isNarrow = useBelowBreakpoint(1024);
+  const [sheet, setSheet] = useState({ asked, isOpen: asked !== "" });
+  const browsing = isNarrow && (sheet.asked === asked ? sheet.isOpen : asked !== "");
+  const setBrowsing = (isOpen: boolean) => setSheet({ asked, isOpen });
 
   const scrollerRef = useRef<HTMLDivElement>(null);
   // Held in state, not a ref: the page text can arrive before the page
@@ -122,38 +120,6 @@ export default function DocsPage() {
   const current = state && state.id === pageId ? state : null;
   const page = current && "page" in current ? current.page : null;
   const html = page?.html ?? null;
-  // One object per page text. React writes `innerHTML` again whenever it
-  // is handed a new object here, even with the same text in it, and that
-  // would throw away the pictures filled in below and the reader's place
-  // on every unrelated re-render.
-  const markup = useMemo(() => (html === null ? undefined : { __html: html }), [html]);
-
-  // Images: `/api/` needs the session, which an <img> cannot send, so each
-  // one is fetched here and shown from memory.
-  useEffect(() => {
-    if (!article || html === null) return;
-    let stale = false;
-    const urls: string[] = [];
-    article.querySelectorAll<HTMLImageElement>("img[data-doc-asset]").forEach((img) => {
-      const path = img.dataset.docAsset;
-      if (!path) return;
-      api
-        .getDocsAsset(path)
-        .then((blob) => {
-          if (stale) return;
-          const url = URL.createObjectURL(blob);
-          urls.push(url);
-          img.src = url;
-        })
-        .catch(() => {
-          // The alt text stays in place of the picture.
-        });
-    });
-    return () => {
-      stale = true;
-      urls.forEach((url) => URL.revokeObjectURL(url));
-    };
-  }, [article, html]);
 
   // A new page starts at its top; a `#section` in the address is shown.
   useEffect(() => {
@@ -169,38 +135,16 @@ export default function DocsPage() {
 
   const open = useCallback(
     (id: string, anchor = "") => {
-      setBrowsing(false);
+      // The address loses its `?q=`; the results stay for the next pick.
+      setBox({ asked: "", text: query });
+      setSheet({ asked: "", isOpen: false });
       navigate({ search: `?page=${id}`, hash: anchor ? `#${anchor}` : "" });
     },
-    [navigate],
+    [navigate, query],
   );
 
-  // Links inside the rendered page: another page opens here, a section
-  // scrolls, anything else is an ordinary link that opens in a new tab.
-  const onArticleClick = (event: MouseEvent<HTMLElement>) => {
-    if (event.defaultPrevented || event.button !== 0) return;
-    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    const link = (event.target as HTMLElement).closest("a");
-    if (!link) return;
-    const docId = link.getAttribute("data-doc-id");
-    if (docId) {
-      event.preventDefault();
-      open(docId, link.getAttribute("data-doc-anchor") ?? "");
-      return;
-    }
-    const href = link.getAttribute("href") ?? "";
-    if (href.startsWith("#")) {
-      event.preventDefault();
-      navigate({ search: location.search, hash: href }, { replace: true });
-    }
-  };
-
-  const docs = useMemo(() => (tree ? flatten(tree.tree) : []), [tree]);
-  const needle = query.trim().toLowerCase();
-  const matches = useMemo(
-    () => (needle ? docs.filter((doc) => doc.label.toLowerCase().includes(needle)).slice(0, 60) : []),
-    [docs, needle],
-  );
+  const onSection = (anchor: string) =>
+    navigate({ search: location.search, hash: `#${anchor}` }, { replace: true });
 
   const outside = (
     <a
@@ -261,13 +205,12 @@ export default function DocsPage() {
       <DocsNav
         activeId={pageId}
         filter={t.docs.filter}
-        matches={matches}
-        noMatches={t.docs.noMatches.replace("{query}", query.trim())}
         nodes={tree.tree}
         onQuery={setQuery}
         onToggle={(key, isOpen) => setToggled((prev) => ({ ...prev, [key]: !isOpen }))}
         query={query}
-        searching={needle !== ""}
+        search={search}
+        onOpen={open}
         toggled={toggled}
         onPick={() => setBrowsing(false)}
       />
@@ -291,14 +234,7 @@ export default function DocsPage() {
           {current === null ? (
             <ArticleSkeleton />
           ) : page ? (
-            <article
-              ref={setArticle}
-              className="docs-prose"
-              onClick={onArticleClick}
-              // Rendered by the server from this install's own docs, with
-              // raw HTML switched off (janus_cli/dashboard_docs.py).
-              dangerouslySetInnerHTML={markup}
-            />
+            <DocArticle html={page.html} onElement={setArticle} onOpenDoc={open} onSection={onSection} />
           ) : "problem" in current && current.problem === "missing" ? (
             <EmptyState
               icon={FileQuestion}
@@ -375,30 +311,28 @@ const ROW =
 interface DocsNavProps {
   activeId: string | null;
   filter: string;
-  matches: FlatDoc[];
-  noMatches: string;
   nodes: DocsNavNode[];
+  onOpen: (id: string, anchor: string) => void;
   onPick: () => void;
   onQuery: (query: string) => void;
   onToggle: (key: string, isOpen: boolean) => void;
   query: string;
-  searching: boolean;
+  search: ReturnType<typeof useDocsSearch>;
   toggled: Record<string, boolean>;
 }
 
-/** The page list: a filter box, then either the sidebar's categories or,
- *  while filtering, the pages whose name matches. */
+/** The page list: a search box, then either the sidebar's categories or,
+ *  while searching, the pages that hold the words. */
 function DocsNav({
   activeId,
   filter,
-  matches,
-  noMatches,
   nodes,
+  onOpen,
   onPick,
   onQuery,
   onToggle,
   query,
-  searching,
+  search,
   toggled,
 }: DocsNavProps) {
   return (
@@ -416,7 +350,7 @@ function DocsNav({
       </div>
 
       <div className="-mx-1 min-h-0 flex-1 overflow-y-auto px-1 pb-4">
-        {!searching ? (
+        {!search.query ? (
           <NavLevel
             activeId={activeId}
             nodes={nodes}
@@ -425,25 +359,8 @@ function DocsNav({
             path=""
             toggled={toggled}
           />
-        ) : matches.length === 0 ? (
-          <p className="px-2 py-3 text-sm text-text-tertiary">{noMatches}</p>
         ) : (
-          <ul className="flex flex-col gap-0.5">
-            {matches.map((doc) => (
-              <li key={doc.id}>
-                <PageLink active={doc.id === activeId} id={doc.id} onPick={onPick}>
-                  <span className="flex min-w-0 flex-col">
-                    <span className="truncate">{doc.label}</span>
-                    {doc.trail.length > 0 && (
-                      <span className="truncate text-xs text-text-tertiary">
-                        {doc.trail.join(" / ")}
-                      </span>
-                    )}
-                  </span>
-                </PageLink>
-              </li>
-            ))}
-          </ul>
+          <DocsSearchResults activeId={activeId} onPick={onOpen} search={search} />
         )}
       </div>
     </>

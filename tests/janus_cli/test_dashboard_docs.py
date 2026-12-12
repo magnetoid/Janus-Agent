@@ -7,6 +7,7 @@ behaviour, and the real ``website/`` only for relationships that must hold
 for every page (the sidebar resolves, pages render).
 """
 
+import re
 from pathlib import Path
 
 import pytest
@@ -498,6 +499,70 @@ def test_asset_lookup_does_not_follow_a_link_out_of_the_site(site, tmp_path):
     assert dd.resolve_asset(site, "img/leak.png") is None
 
 
+# ── Searching the text ─────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def library(site):
+    _write(
+        site / "docs/guide/cli.md",
+        "---\ntitle: CLI\ndescription: The terminal.\n---\n\n# CLI\n\nType a message.\n\n"
+        "## Resume a *session*\n\nUse `janus --resume` to go **back** to [old work](./tui.mdx).\n\n"
+        "```bash\n# not a heading\njanus --resume abc\n```\n\n## Colours\n\nPick a skin.\n",
+    )
+    _write(site / "docs/guide/tui.mdx", "# The TUI\n\nA skin changes colours. You can resume here too.\n")
+    _write(site / "docs/guide/hidden.md", "# Not in the sidebar\n\nresume\n")
+    return site
+
+
+def test_search_finds_words_in_the_text_and_names_the_section(library):
+    (hit,) = dd.search(library, "old work")
+
+    assert (hit["id"], hit["label"], hit["trail"]) == ("guide/cli", "CLI", [])
+    assert (hit["heading"], hit["anchor"]) == ("Resume a session", "resume-a-session")
+    assert "go back to old work" in hit["snippet"]
+
+
+def test_search_wants_every_word_whatever_the_case(library):
+    assert [h["id"] for h in dd.search(library, "SKIN type")] == ["guide/cli"]
+    assert dd.search(library, "skin nowhere") == []
+
+
+def test_search_puts_a_page_named_after_the_words_first(library):
+    assert [h["id"] for h in dd.search(library, "tui")][0] == "guide/tui"
+    # A heading outranks a mention in passing.
+    assert [h["id"] for h in dd.search(library, "colours")] == ["guide/cli", "guide/tui"]
+
+
+def test_search_covers_only_pages_the_navigation_shows(library):
+    assert {h["id"] for h in dd.search(library, "resume")} == {"guide/cli", "guide/tui"}
+
+
+def test_search_carries_the_categories_a_page_sits_under(library):
+    (hit,) = dd.search(library, "going deeper")
+    assert hit["trail"] == ["Getting Started", "Deeper"]
+
+
+def test_a_comment_in_a_code_block_is_not_a_section(library):
+    (hit,) = dd.search(library, "not a heading")
+    assert hit["heading"] == "Resume a session"
+
+
+@pytest.mark.parametrize("query", ["", "   ", "\n"])
+def test_search_for_nothing_finds_nothing(library, query):
+    assert dd.search(library, query) == []
+
+
+def test_search_sees_an_edited_page(library):
+    assert dd.search(library, "zebra") == []
+    _write(library / "docs/guide/tui.mdx", "# The TUI\n\nNow with a zebra in it.\n")
+    assert [h["id"] for h in dd.search(library, "zebra")] == ["guide/tui"]
+
+
+def test_search_returns_no_more_than_asked(library):
+    assert len(dd.search(library, "resume", limit=1)) == 1
+
+
 # ── The docs in this repository ────────────────────────────────────────────
 
 
@@ -524,6 +589,44 @@ def test_the_real_navigation_covers_what_the_sidebar_names():
     shown = {d["id"] for d in dd.iter_docs(dd.build_tree(site))}
 
     assert {doc_id for doc_id in named if dd.resolve_doc(site, doc_id)} == shown
+
+
+_GUIDES = "user-guide/dashboard"
+
+
+def _dashboard_paths():
+    """The built-in pages, as App.tsx routes them (plus the chat)."""
+    source = (_REPO / "web/src/App.tsx").read_text(encoding="utf-8")
+    table = re.search(r"BUILTIN_ROUTES_CORE[^{]*\{(.*?)\n\};", source, re.S).group(1)
+    return [p for p in re.findall(r'"/([a-z]+)":', table)] + ["chat"]
+
+
+def test_every_dashboard_page_has_a_guide_the_navigation_shows():
+    # The help panel opens `user-guide/dashboard/<path>` for the page it is on.
+    site = dd.find_site(_REPO)
+    paths = _dashboard_paths()
+    shown = {d["id"] for d in dd.iter_docs(dd.build_tree(site))}
+
+    assert len(paths) > 10
+    assert [p for p in [*paths, "index"] if f"{_GUIDES}/{p}" not in shown] == []
+
+
+def test_links_in_the_dashboard_guides_lead_somewhere():
+    site = dd.find_site(_REPO)
+    for name in [*_dashboard_paths(), "index"]:
+        page = dd.render_page(site, f"{_GUIDES}/{name}")
+        assert "<a>" not in page["html"], f"{name} links to a page that does not exist"
+        for doc_id, anchor in re.findall(r'data-doc-id="([^"]+)" data-doc-anchor="([^"]+)"', page["html"]):
+            assert f'id="{anchor}"' in dd.render_page(site, doc_id)["html"], f"{name}: {doc_id}#{anchor}"
+
+
+def test_search_anchors_exist_in_the_rendered_page():
+    site = dd.find_site(_REPO)
+    hits = [h for q in ("cron", "gateway restart", "api key") for h in dd.search(site, q) if h["anchor"]]
+
+    assert hits
+    for hit in hits:
+        assert f'id="{hit["anchor"]}"' in dd.render_page(site, hit["id"])["html"], hit
 
 
 # ── The routes the dashboard calls ─────────────────────────────────────────
@@ -578,6 +681,16 @@ class TestDocsRoutes:
 
         assert self.client.get("/api/docs/page", params={"id": "start/quickstart"}).status_code == 404
 
+    def test_search_returns_what_was_found(self):
+        data = self.client.get("/api/docs/search", params={"q": "hello"}).json()
+
+        assert [r["id"] for r in data["results"]] == ["start/quickstart"]
+
+    def test_search_finds_nothing_when_the_install_has_no_docs(self, monkeypatch):
+        monkeypatch.setattr(self.routes, "_site", lambda: None)
+
+        assert self.client.get("/api/docs/search", params={"q": "hello"}).json() == {"results": []}
+
     def test_asset_returns_the_image_as_an_image(self):
         resp = self.client.get("/api/docs/asset", params={"path": "img/shot.png"})
 
@@ -606,6 +719,7 @@ class TestDocsRoutes:
             ("/api/docs/tree", {}),
             ("/api/docs/page", {"id": "start/quickstart"}),
             ("/api/docs/asset", {"path": "img/shot.png"}),
+            ("/api/docs/search", {"q": "hello"}),
         ],
     )
     def test_docs_routes_need_the_session_like_every_other_api_route(self, url, params):
