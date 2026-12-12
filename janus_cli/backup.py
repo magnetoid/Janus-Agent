@@ -660,6 +660,20 @@ def _quick_snapshot_root(janus_home: Optional[Path] = None) -> Path:
     return home / _QUICK_SNAPSHOTS_DIR
 
 
+def quick_snapshot_size(janus_home: Optional[Path] = None) -> int:
+    """Bytes a quick snapshot of the current state would take."""
+    home = janus_home or get_janus_home()
+    total = 0
+    for rel in _QUICK_STATE_FILES:
+        src = home / rel
+        for path in src.rglob("*") if src.is_dir() else (src,):
+            try:
+                total += path.stat().st_size if path.is_file() else 0
+            except OSError:
+                continue
+    return total
+
+
 def create_quick_snapshot(
     label: Optional[str] = None,
     janus_home: Optional[Path] = None,
@@ -671,7 +685,9 @@ def create_quick_snapshot(
     Auto-prunes old snapshots beyond the keep limit.
 
     Returns:
-        Snapshot ID (timestamp-based), or None if no files found.
+        Snapshot ID (timestamp-based), or None if no files were found or a
+        database could not be copied. What was copied is then removed, and
+        older snapshots are kept: one of them may be the last good one.
     """
     home = janus_home or get_janus_home()
     root = _quick_snapshot_root(home)
@@ -714,7 +730,8 @@ def create_quick_snapshot(
         try:
             if src.suffix == ".db":
                 if not _safe_copy_db(src, dst):
-                    continue
+                    shutil.rmtree(snap_dir, ignore_errors=True)
+                    return None
             else:
                 shutil.copy2(src, dst)
             manifest[rel] = dst.stat().st_size
@@ -734,8 +751,13 @@ def create_quick_snapshot(
         "total_size": sum(manifest.values()),
         "files": manifest,
     }
-    with open(snap_dir / "manifest.json", "w", encoding="utf-8") as f:
-        json.dump(meta, f, indent=2)
+    try:
+        with open(snap_dir / "manifest.json", "w", encoding="utf-8") as f:
+            json.dump(meta, f, indent=2)
+    except OSError as exc:
+        logger.error("Could not finish snapshot %s: %s", snap_id, exc)
+        shutil.rmtree(snap_dir, ignore_errors=True)
+        return None
 
     # Auto-prune. Defaults preserve historical manual /snapshot behavior; callers
     # with known high-churn safety snapshots (for example pre-update) can pass a
@@ -960,7 +982,7 @@ def run_quick_backup(args) -> None:
         print(f"  {len(snaps)} snapshot(s) stored in {display_janus_home()}/state-snapshots/")
         print(f"  Restore with: /snapshot restore {snap_id}")
     else:
-        print("No state files found to snapshot.")
+        print("No snapshot made: no state files found, or the database could not be copied (see the log).")
 
 
 # ---------------------------------------------------------------------------
