@@ -149,6 +149,30 @@ def _get_session_platform() -> str:
         return os.getenv("JANUS_SESSION_PLATFORM", "") or ""
 
 
+def _cron_block_message(description: str) -> str:
+    """Why a cron job's command was refused, and what to do instead.
+
+    Only refusals with a safer equivalent name one. The others say no more
+    than that: the text must not teach a way around the check.
+    """
+    if description.startswith("script execution via"):
+        instead = (
+            "To read, search or parse files, use the file tools (read_file, "
+            "search_files) instead of an inline script; they need no approval. "
+        )
+    elif description.startswith("shell command via"):
+        instead = "Send the command itself, without the shell -c wrapper, so it can be checked. "
+    else:
+        instead = "Find an alternative approach that avoids this command. "
+    return (
+        f"BLOCKED: Command flagged as dangerous ({description}) "
+        "but cron jobs run without a user present to approve it. "
+        f"{instead}"
+        "To allow dangerous commands in cron jobs, set "
+        "approvals.cron_mode: approve in config.yaml."
+    )
+
+
 def _is_cron_session() -> bool:
     """True when this call runs inside a cron job.
 
@@ -1216,13 +1240,7 @@ def check_dangerous_command(command: str, env_type: str,
         if _get_cron_approval_mode() == "deny":
             return {
                 "approved": False,
-                "message": (
-                    f"BLOCKED: Command flagged as dangerous ({description}) "
-                    "but cron jobs run without a user present to approve it. "
-                    "Find an alternative approach that avoids this command. "
-                    "To allow dangerous commands in cron jobs, set "
-                    "approvals.cron_mode: approve in config.yaml."
-                ),
+                "message": _cron_block_message(description),
             }
         logger.warning(
             "AUTO-APPROVED dangerous command in cron context "
@@ -1498,13 +1516,7 @@ def check_all_command_guards(command: str, env_type: str,
             if is_dangerous:
                 return {
                     "approved": False,
-                    "message": (
-                        f"BLOCKED: Command flagged as dangerous ({description}) "
-                        "but cron jobs run without a user present to approve it. "
-                        "Find an alternative approach that avoids this command. "
-                        "To allow dangerous commands in cron jobs, set "
-                        "approvals.cron_mode: approve in config.yaml."
-                    ),
+                    "message": _cron_block_message(description),
                 }
         return {"approved": True, "message": None}
 

@@ -1955,6 +1955,11 @@ def terminal_tool(
                         "command": approval.get("command", command),
                         "description": approval.get("description", "command flagged"),
                         "pattern_key": approval.get("pattern_key", ""),
+                        "hint": (
+                            "The command was not run: it needs the user's approval. Do not send "
+                            "it again. Go on without it, or tell the user what you need to run "
+                            "and why."
+                        ),
                     }, ensure_ascii=False)
                 # Command was blocked
                 desc = approval.get("description", "command flagged")
@@ -2243,7 +2248,8 @@ def terminal_tool(
                         return json.dumps({
                             "output": "",
                             "exit_code": 124,
-                            "error": f"Command timed out after {effective_timeout} seconds"
+                            "error": f"Command timed out after {effective_timeout} seconds",
+                            "hint": _timeout_hint(effective_timeout),
                         }, ensure_ascii=False)
                     
                     # Retry on transient errors
@@ -2269,6 +2275,10 @@ def terminal_tool(
             # Extract output
             output = result.get("output", "")
             returncode = result.get("returncode", 0)
+            # A command may exit 124 by itself; only the backend's own marker
+            # means our limit stopped it. Read before plugins can rewrite it.
+            hit_our_timeout = returncode == 124 and output.rstrip().endswith(
+                f"[Command timed out after {effective_timeout}s]")
 
             # Add helpful message for sudo failures in messaging context
             output = _handle_sudo_failure(output, env_type)
@@ -2329,6 +2339,8 @@ def terminal_tool(
                 result_dict["approval"] = approval_note
             if exit_note:
                 result_dict["exit_code_meaning"] = exit_note
+            if hit_our_timeout:
+                result_dict["hint"] = _timeout_hint(effective_timeout)
 
             return json.dumps(result_dict, ensure_ascii=False)
 
@@ -2343,6 +2355,19 @@ def terminal_tool(
             "traceback": tb_str,
             "status": "error"
         }, ensure_ascii=False)
+
+
+def _timeout_hint(limit: int) -> str:
+    """What to do about a foreground command our own limit stopped."""
+    background = "run it with background=true and check on it with the process tool"
+    if limit < FOREGROUND_MAX_TIMEOUT:
+        way = f"pass a higher timeout (up to {FOREGROUND_MAX_TIMEOUT}), or {background}"
+    else:
+        way = background
+    return (
+        f"Stopped at the {limit}s limit; it may have done part of its work, and any "
+        f"output is partial. The same call will stop there again: {way}."
+    )
 
 
 def check_terminal_requirements() -> bool:

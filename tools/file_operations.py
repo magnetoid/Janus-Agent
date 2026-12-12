@@ -1049,7 +1049,7 @@ class ShellFileOperations(FileOperations):
         lower_name = filename.lower()
 
         # List files in the target directory
-        ls_cmd = f"ls -1 {self._escape_shell_arg(dir_path)} 2>/dev/null | head -50"
+        ls_cmd = f"ls -1 {self._escape_shell_arg(dir_path)} 2>/dev/null | head -1000"
         ls_result = self._exec(ls_cmd)
 
         scored: list = []  # (score, filepath) — higher is better
@@ -1089,8 +1089,30 @@ class ShellFileOperations(FileOperations):
 
         return ReadResult(
             error=f"File not found: {path}",
-            similar_files=similar
+            similar_files=similar,
+            hint=self._missing_file_hint(path, dir_path),
         )
+
+    def _missing_file_hint(self, path: str, dir_path: str) -> str:
+        """Where the file was looked for: the folder, or the nearest one that exists."""
+        found = self._exec(
+            f"d={self._escape_shell_arg(dir_path)}; miss=0; "
+            'while [ ! -d "$d" ] && [ "$d" != / ] && [ "$d" != . ]; '
+            'do d=$(dirname -- "$d"); miss=1; done; '
+            # In a subshell: the backend keeps the folder a command ends in.
+            'echo "$miss"; (cd -- "$d" 2>/dev/null && pwd)'
+        )
+        lines = found.stdout.strip().splitlines() if found.exit_code == 0 else []
+        again = "Reading it again will fail until something creates it."
+        if len(lines) < 2:
+            return again
+        missing, nearest = lines[0].strip() == "1", lines[-1]
+        if missing:
+            return (f"The folder {dir_path} does not exist; the nearest one that does is "
+                    f"{nearest}. Look there before trying another path. {again}")
+        if not os.path.isabs(path):
+            return f"Looked in {nearest}. If the file is elsewhere, give its absolute path. {again}"
+        return again
     
     def read_file_raw(self, path: str) -> ReadResult:
         """Read the complete file content as a plain string.
