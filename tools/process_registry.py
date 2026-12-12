@@ -1584,6 +1584,22 @@ PROCESS_SCHEMA = {
 }
 
 
+def _with_known_processes(result: dict, task_id: "str | None") -> dict:
+    """An unknown id gets this task's real ids, so it is not asked for again."""
+    if result.get("status") != "not_found":
+        return result
+    known = [f"{p['session_id']} ({p['status']}: {p['command'][:60]})"
+             for p in process_registry.list_sessions(task_id=task_id)]
+    if known:
+        there = "This task has: " + "; ".join(known[-8:]) + "."
+    else:
+        there = "This task has no background processes."
+    return {**result, "hint": (
+        "It ended a while ago, Janus restarted since, or the id is wrong. "
+        f"Do not ask for this id again. {there}"
+    )}
+
+
 def _handle_process(args, **kw):
     task_id = kw.get("task_id")
     action = args.get("action", "")
@@ -1596,20 +1612,20 @@ def _handle_process(args, **kw):
         if not session_id:
             return tool_error(f"session_id is required for {action}")
         if action == "poll":
-            return json.dumps(process_registry.poll(session_id), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.poll(session_id), task_id), ensure_ascii=False)
         elif action == "log":
-            return json.dumps(process_registry.read_log(
-                session_id, offset=args.get("offset", 0), limit=args.get("limit", 200)), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.read_log(
+                session_id, offset=args.get("offset", 0), limit=args.get("limit", 200)), task_id), ensure_ascii=False)
         elif action == "wait":
-            return json.dumps(process_registry.wait(session_id, timeout=args.get("timeout")), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.wait(session_id, timeout=args.get("timeout")), task_id), ensure_ascii=False)
         elif action == "kill":
-            return json.dumps(process_registry.kill_process(session_id), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.kill_process(session_id), task_id), ensure_ascii=False)
         elif action == "write":
-            return json.dumps(process_registry.write_stdin(session_id, str(args.get("data", ""))), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.write_stdin(session_id, str(args.get("data", ""))), task_id), ensure_ascii=False)
         elif action == "submit":
-            return json.dumps(process_registry.submit_stdin(session_id, str(args.get("data", ""))), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.submit_stdin(session_id, str(args.get("data", ""))), task_id), ensure_ascii=False)
         elif action == "close":
-            return json.dumps(process_registry.close_stdin(session_id), ensure_ascii=False)
+            return json.dumps(_with_known_processes(process_registry.close_stdin(session_id), task_id), ensure_ascii=False)
     return tool_error(f"Unknown process action: {action}. Use: list, poll, log, wait, kill, write, submit, close")
 
 
