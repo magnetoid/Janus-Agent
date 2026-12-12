@@ -2764,3 +2764,23 @@ def test_tick_skipped_cleanly_when_autonomy_blocked(monkeypatch):
     assert sched.tick(verbose=False) == 0
     assert seen["ran"] is False   # nothing ran
     assert seen["due"] is False   # skipped before due-list / advance_next_run
+
+
+class TestApprovalNoticeInPrompt:
+    """A job learns the approval rule up front, not from a refused call."""
+
+    def _prompt(self, monkeypatch, mode):
+        monkeypatch.setattr("tools.approval._get_cron_approval_mode", lambda: mode)
+        return _build_job_prompt({"id": "j", "name": "j", "prompt": "do the work"})
+
+    def test_named_commands_are_the_ones_that_are_refused(self, monkeypatch):
+        from tools.approval import detect_dangerous_command
+
+        prompt = self._prompt(monkeypatch, "deny")
+        for command in ("python -c", "node -e", "bash -c"):
+            assert command in prompt
+            assert detect_dangerous_command(f"{command} 'x'")[0]
+        assert "read_file" in prompt
+
+    def test_no_notice_when_cron_commands_are_approved(self, monkeypatch):
+        assert "python -c" not in self._prompt(monkeypatch, "approve")
