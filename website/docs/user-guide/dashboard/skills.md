@@ -56,7 +56,7 @@ Skills are instruction packs the agent can load for a task. Toolsets are groups 
 2. Type a search and press Enter or click **Search**. Or pick one of the featured skills.
 3. Click **Details** to open the skill. Use **Read SKILL.md** to read it.
 4. Click **Security scan**. The result shows a verdict (**Safe**, **Caution** or **Dangerous**), the findings, and whether install is allowed, needs confirmation or is blocked.
-5. Click **Install**. A log box shows progress and a **running** or **done** badge. Click the X to dismiss it.
+5. Click **Install** and confirm. A log box shows progress and a **running** or **done** badge. Click the X to dismiss it.
 
 ### Update installed hub skills
 
@@ -86,9 +86,7 @@ A hub skill is code and instructions from someone else. A **Safe** verdict lower
 
 **Typing in the search box while on Toolsets shows skills.** Search always lists skills. To find a toolset, scroll the **Toolsets** view with the search box empty.
 
-**Install log says "Installation cancelled", or the skill is not marked installed.** The install runs without a person to confirm it, so the confirmation step is cancelled. Install from a terminal instead: `janus skills install <identifier> --yes`.
-
-**Install blocked.** The scan policy refused the skill. The log gives the reason. Do not force it unless you trust the author.
+**Install blocked, or the skill is not marked installed.** The scan policy refused the skill. This also happens when the scan says it needs confirmation. The log gives the reason. Do not force it unless you trust the author.
 
 **Hub search failed or Preview failed.** The hub could not be reached. Check your connection and try again.
 

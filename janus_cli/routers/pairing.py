@@ -19,8 +19,20 @@ async def approve_pairing(body: web_server_mod.PairingApprove):
     store = web_server_mod._pairing_store()
     platform = (body.platform or "").lower().strip()
     code = (body.code or "").upper().strip()
-    if not platform or not code:
-        raise web_server_mod.HTTPException(status_code=400, detail="platform and code are required")
+    request_id = (body.request_id or "").strip()
+    if not platform or not (code or request_id):
+        raise web_server_mod.HTTPException(
+            status_code=400, detail="platform and a code or request_id are required"
+        )
+
+    if request_id:
+        result = store.approve_request(platform, request_id)
+        if result:
+            return {"ok": True, "user": result}
+        raise web_server_mod.HTTPException(
+            status_code=404,
+            detail="This request has expired or was already handled. Ask the person to message the bot again.",
+        )
 
     result = store.approve_code(platform, code)
     if result:

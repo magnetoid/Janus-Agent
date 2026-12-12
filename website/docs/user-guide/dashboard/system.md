@@ -66,6 +66,12 @@ Click **Run doctor** for a general check, or **Security audit** for a security c
 
 The report is uploaded to a public paste service and deleted after 6 hours.
 
+### Restore a backup
+
+1. Enter the path of the zip in **Restore from backup archive**. The file must be on the machine that runs the dashboard.
+2. Click **Import**.
+3. Read the dialog and click **Replace and restore**. Watch the log.
+
 ### Reset memory files
 
 1. Click **Reset MEMORY.md**, **Reset USER.md** or **Reset all**.
@@ -91,14 +97,14 @@ Click **Prune** and confirm. See the notes below for what it removes.
 - The other buttons start `janus` commands in the background: doctor, security audit, backup, import, skills update, prompt size, support dump and config migrate. They return at once. The log shows the result.
 - **Update skills** updates skills from the hub. **Prompt size** shows how large the prompt is. **Support dump** collects system info. **Migrate config** updates `config.yaml` to the current format.
 - Resetting memory deletes the files for the profile the dashboard runs as. An external memory provider is not touched. This cannot be undone.
-- The dialog for **Prune** says it deletes the rollback shadow store. In fact the command removes entries for folders that no longer exist or that were not used for 7 days, then trims the rest to 500 MB. Newer rollback points are kept.
+- **Prune** on checkpoints removes entries for folders that no longer exist or that were not used for 7 days. Then it trims the rest to 500 MB. Newer rollback points are kept.
 - A new hook is saved in `config.yaml` and takes effect after the next gateway or session restart. Shell hooks run any command on this machine. Only add scripts you trust.
 - A backup holds your whole `~/.janus` folder, including keys in `.env`. Keep the zip safe.
 - Debug share is the only task here that sends data off your machine. Check what **redacted** says on the result.
 - The CPU, memory and disk lines need the `psutil` extra. Without it the page says so.
 
 :::warning Restore can overwrite your setup
-**Import** restores a zip into `~/.janus` and replaces files that exist. The dashboard cannot answer the safety question the command asks, so on an install that already has a `config.yaml` or `.env` the import stops with "Aborted." in the log. To force it, run `janus import --force <file>` in a terminal.
+**Import** restores a zip into `~/.janus`. Files that exist are replaced, including `config.yaml` and the keys in `.env`, and this cannot be undone. Click **Create backup** first if you may want the current ones back. Restart the gateway afterwards.
 :::
 
 ## If something goes wrong

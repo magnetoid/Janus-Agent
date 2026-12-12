@@ -313,24 +313,43 @@ class PairingStore:
                 self._record_failed_attempt(platform)
                 return None
 
-            del pending[matched_key]
-            self._save_json(self._pending_path(platform), pending)
+            return self._accept_pending(platform, pending, matched_key)
 
-            # Add to approved list
-            self._approve_user(platform, matched_entry["user_id"],
-                               matched_entry.get("user_name", ""))
+    def approve_request(self, platform: str, request_id: str) -> Optional[dict]:
+        """Approve the pending request ``list_pending`` gave this id.
 
-            return {
-                "user_id": matched_entry["user_id"],
-                "user_name": matched_entry.get("user_name", ""),
-            }
+        For an admin who picks a request from the list and so has no code to
+        enter. The caller must have authenticated them. Nothing is guessed
+        here, so a request that is gone is not a failed attempt, and a lockout
+        (which guards the codes) does not apply.
+
+        Returns ``{user_id, user_name}``, or ``None`` if there is no such
+        request any more.
+        """
+        with self._lock:
+            if platform not in self._all_platforms("pending"):
+                return None
+            self._cleanup_expired(platform)
+            pending = self._load_json(self._pending_path(platform))
+            entry = pending.get(request_id)
+            if not isinstance(entry, dict) or not entry.get("user_id"):
+                return None
+            return self._accept_pending(platform, pending, request_id)
+
+    def _accept_pending(self, platform: str, pending: dict, entry_id: str) -> dict:
+        """Move one entry of ``pending`` to the approved users. Call under self._lock."""
+        entry = pending.pop(entry_id)
+        self._save_json(self._pending_path(platform), pending)
+        self._approve_user(platform, entry["user_id"], entry.get("user_name", ""))
+        return {"user_id": entry["user_id"], "user_name": entry.get("user_name", "")}
 
     def list_pending(self, platform: str = None) -> list:
         """List pending pairing requests, optionally filtered by platform.
 
         Codes are stored hashed — the ``code`` field is replaced with the
         first 8 hex characters of the hash so admins can distinguish entries
-        without revealing the original code. Legacy plaintext-key entries
+        without revealing the original code. It cannot be approved with; the
+        ``request_id`` can, through ``approve_request``. Legacy plaintext-key entries
         (pre-hash format) are shown with a "legacy" placeholder so admins
         can see them age out without crashing on a missing ``hash`` field.
         """
@@ -351,6 +370,7 @@ class PairingStore:
                     code_display = hash_val[:8] if isinstance(hash_val, str) else "legacy"
                     results.append({
                         "platform": p,
+                        "request_id": entry_id,
                         "code": code_display,
                         "user_id": info.get("user_id", ""),
                         "user_name": info.get("user_name", ""),

@@ -61,6 +61,9 @@ class _FakeSessionDB:
     def get_compression_tip(self, session_id):
         return session_id
 
+    def _get_session_rich_row(self, session_id):
+        return None
+
     def close(self):
         self.closed = True
 
@@ -108,3 +111,23 @@ def test_desktop_session_search_merges_id_matches_before_content_matches(
             },
         ]
     }
+
+
+def test_search_results_carry_the_session_for_the_list(client, monkeypatch, tmp_path):
+    """The Sessions page draws a row per hit; a hit can be on any page of
+    the list, so the result itself has to hold what a row shows."""
+    import janus_state
+
+    monkeypatch.setattr(janus_state, "DEFAULT_DB_PATH", tmp_path / "state.db")
+    db = janus_state.SessionDB()
+    try:
+        db.create_session("s1", source="cli")
+        db.append_message("s1", "user", "where is the zanzibar file")
+    finally:
+        db.close()
+
+    (hit,) = client.get("/api/sessions/search", params={"q": "zanzibar"}).json()["results"]
+    listed = client.get("/api/sessions").json()["sessions"][0]
+
+    assert hit["session_id"] == "s1"
+    assert hit["session"] == listed

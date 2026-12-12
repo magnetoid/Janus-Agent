@@ -168,6 +168,8 @@ export interface Translations {
     searchPlaceholder: string;
     noSessions: string;
     noMatch: string;
+    /** Optional: falls back to English. */
+    firstMatches?: string;
     startConversation: string;
     noMessages: string;
     untitledSession: string;

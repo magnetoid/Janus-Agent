@@ -9,7 +9,7 @@ When someone you have not approved messages your bot, Janus can give them a one-
 ## What you see
 
 - A **Clear pending** button at the top right.
-- **Pending requests (n)**: one card per request with the platform, a short code, the user ID, the name if known, and how many minutes ago it was made. Each has an **Approve** button.
+- **Pending requests (n)**: one card per request with the platform, the user ID, the name if known, and how many minutes ago it was made. Each has an **Approve** button.
 - **Approved users (n)**: one card per approved person with the platform, the user ID, and the name if known. Each has a **Revoke** button (an X).
 - Empty states: "No pending pairing requests" and "No approved users".
 
@@ -18,10 +18,10 @@ When someone you have not approved messages your bot, Janus can give them a one-
 ### Approve a request
 
 1. The person messages your bot and receives a code of 8 letters and digits.
-2. Find their request under **Pending requests**.
+2. Find their request under **Pending requests**. Check the user ID and the name.
 3. Select **Approve**. A message shows `Approved: "<name>"`.
 
-If **Approve** fails, run `janus pairing approve <platform> <code>` with the code the person received. See "If something goes wrong".
+You do not need their code here. If you would rather check it, ask them for it and run `janus pairing approve <platform> <code>` in a terminal.
 
 ### Remove someone's access
 
@@ -39,25 +39,20 @@ If **Approve** fails, run `janus pairing approve <platform> <code>` with the cod
 - Pairing data is stored in `~/.janus/pairing/`. Codes are stored as hashes only.
 - A code expires after 1 hour.
 - Each platform holds at most 3 pending codes. Each person can ask once every 10 minutes.
-- After 5 wrong codes on one platform, approval is blocked on that platform for 1 hour.
+- After 5 wrong codes on one platform, approving by code and new codes are blocked on that platform for 1 hour. **Approve** on this page still works.
 - Revoking cannot be undone. The person must ask for a new code.
 - **Clear pending** removes requests only. Approved users stay.
 - The page loads once. Reload the page to see new requests.
-- The code on a pending card is a short fingerprint (8 characters of a hash), not the code the person received.
 
-:::warning Wrong approvals lock the platform
-Every failed approval counts toward the lockout. Do not press **Approve** again and again if it fails.
+:::warning Names can be faked
+Anyone can pick any display name. If you are not sure who is asking, check the user ID or the code with the person first.
 :::
 
 ## If something goes wrong
 
-**"Code '...' not found or expired for platform '...'".** The code is wrong or older than 1 hour. Ask the person to message the bot again. If **Approve** fails on a card whose request is new, use the CLI command above with the real code.
-
-**"Platform '...' is locked out after too many failed approvals."** Wait 1 hour. Approval is blocked for that platform until then.
+**"This request has expired or was already handled."** It is older than 1 hour, or someone approved it elsewhere. The list reloads by itself. If the person is not under **Approved users**, ask them to message the bot again.
 
 **"Failed to load pairing requests".** The dashboard could not read the pairing files. Reload the page.
-
-**Approve is greyed out.** The request has no code to send. Use the CLI.
 
 **A person never gets a code.** Their platform may be at its limit of 3 pending codes, or they asked less than 10 minutes ago. Use **Clear pending**, then ask them to try again.
 

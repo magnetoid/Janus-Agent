@@ -103,7 +103,9 @@ async def run_import(body: web_server_mod.ImportRequest):
     if not web_server_mod.os.path.isfile(archive):
         raise web_server_mod.HTTPException(status_code=404, detail=f"Archive not found: {archive}")
     try:
-        proc = web_server_mod._spawn_janus_action(["import", archive], "import")
+        proc = web_server_mod._spawn_janus_action(
+            ["import", archive, *(["--force"] if body.overwrite else [])], "import"
+        )
     except Exception as exc:
         web_server_mod._log.exception("Failed to spawn import")
         raise web_server_mod.HTTPException(status_code=500, detail=f"Failed to run import: {exc}")

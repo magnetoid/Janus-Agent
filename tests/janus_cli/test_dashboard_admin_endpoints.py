@@ -188,6 +188,45 @@ class TestPairingEndpoints:
         )
         assert r.status_code == 404
 
+    def _store(self):
+        import janus_cli.web_server as ws
+
+        return ws._pairing_store()
+
+    def test_a_listed_request_can_be_approved_from_the_list(self, monkeypatch, tmp_path):
+        """What the page gets from the list is enough to approve with."""
+        monkeypatch.setattr("gateway.pairing.PAIRING_DIR", tmp_path)
+        self._store().generate_code("telegram", "111", "Alice")
+        self._store().generate_code("telegram", "222", "Bob")
+        bob = next(
+            p for p in self.client.get("/api/pairing").json()["pending"] if p["user_id"] == "222"
+        )
+
+        r = self.client.post(
+            "/api/pairing/approve", json={"platform": "telegram", "request_id": bob["request_id"]}
+        )
+
+        assert r.status_code == 200, r.text
+        data = self.client.get("/api/pairing").json()
+        assert [u["user_id"] for u in data["approved"]] == ["222"]
+        assert [u["user_id"] for u in data["pending"]] == ["111"]
+
+    def test_approving_a_request_that_is_gone_does_not_lock_the_platform(self, monkeypatch, tmp_path):
+        """Picking a row is not guessing a code, so it must not count as one."""
+        from gateway.pairing import MAX_FAILED_ATTEMPTS
+
+        monkeypatch.setattr("gateway.pairing.PAIRING_DIR", tmp_path)
+        for _ in range(MAX_FAILED_ATTEMPTS + 1):
+            r = self.client.post(
+                "/api/pairing/approve", json={"platform": "telegram", "request_id": "gone"}
+            )
+            assert r.status_code == 404
+        assert not self._store()._is_locked_out("telegram")
+
+    def test_approve_needs_a_code_or_a_request(self):
+        r = self.client.post("/api/pairing/approve", json={"platform": "telegram"})
+        assert r.status_code == 400
+
 
 class TestWebhookEndpoints:
     @pytest.fixture(autouse=True)
@@ -260,6 +299,40 @@ class TestOpsEndpoints:
     def test_import_missing_archive_404(self):
         r = self.client.post("/api/ops/import", json={"archive": "/no/such.zip"})
         assert r.status_code == 404
+
+    def test_import_overwrites_only_when_told_to(self, spawned, tmp_path):
+        """The command runs with no one to answer it: without the flag it
+        stops at its overwrite question."""
+        archive = tmp_path / "backup.zip"
+        archive.write_bytes(b"zip")
+        self.client.post("/api/ops/import", json={"archive": str(archive)})
+        self.client.post("/api/ops/import", json={"archive": str(archive), "overwrite": True})
+        assert ["--force" in args for args in spawned] == [False, True]
+
+    def test_hub_install_is_not_left_at_its_question(self, spawned):
+        r = self.client.post("/api/skills/hub/install", json={"identifier": "o/r/skill"})
+        assert r.status_code == 200
+        (args,) = spawned
+        assert "--yes" in args
+        # A blocked security scan still blocks.
+        assert "--force" not in args
+
+    @pytest.fixture()
+    def spawned(self, monkeypatch):
+        """The ``janus`` commands a request started, without starting them."""
+        import janus_cli.web_server as ws
+
+        calls = []
+
+        class _FakeProc:
+            pid = 4321
+
+        def _fake_spawn(subcommand, name):
+            calls.append(subcommand)
+            return _FakeProc()
+
+        monkeypatch.setattr(ws, "_spawn_janus_action", _fake_spawn)
+        return calls
 
 
 class TestSystemStatsEndpoint:
