@@ -1409,18 +1409,17 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
                     f"{prompt}"
                 )
 
-    # Same-job continuity: inject this job's last run unless skip_memory.
+    # Same-job continuity: inject this job's last report unless skip_memory.
     # Isolated JANUS_HOME (Linda / Morpheus subprocess) still works — output
     # lives under that home's cron/output, never the operator ~/.janus.
     if not job.get("skip_memory"):
-        from cron.jobs import latest_job_output as _latest_self
-        this_id = str(job.get("id") or "")
-        prior = _latest_self(this_id) if this_id else None
-        if prior:
+        from cron.jobs import last_job_report
+        prior = last_job_report(str(job.get("id") or ""))
+        if prior and _prior_report_is_safe(prior, job):
             prompt = (
                 "## Previous run of this job\n"
-                "The following is the most recent output from the last time "
-                "this cron job ran. Use it as continuity — do not repeat "
+                "The following is the last report this cron job gave. "
+                "Use it as continuity — do not repeat "
                 "unchanged findings; report only what is new or different.\n\n"
                 f"```\n{prior}\n```\n\n"
                 f"{prompt}"
@@ -1523,6 +1522,25 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
     if prompt:
         parts.extend(["", f"The user has provided the following instruction alongside the skill invocation: {prompt}"])
     return _scan_assembled_cron_prompt("\n".join(parts), job, has_skills=True)
+
+
+def _prior_report_is_safe(prior: str, job: dict) -> bool:
+    """Whether a job's last report may go into its next prompt.
+
+    The assembled prompt is scanned as a whole and a match stops the run. A
+    report that quotes such text would stop this job on every run from then
+    on, so it is left out instead.
+    """
+    from tools.cronjob_tools import _scan_cron_prompt, _scan_cron_skill_assembled
+
+    if job.get("skills") or job.get("skill"):
+        error = _scan_cron_skill_assembled(prior)[1]
+    else:
+        error = _scan_cron_prompt(prior)
+    if error:
+        logger.warning("Cron job '%s': last report left out of the prompt — %s",
+                       job.get("name") or job.get("id"), error)
+    return not error
 
 
 def _scan_assembled_cron_prompt(assembled: str, job: dict, *, has_skills: bool = False) -> str:
@@ -1759,6 +1777,9 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     if prompt is None:
         logger.info("Job '%s': script produced no output, skipping AI call.", job_name)
         return True, "", SILENT_MARKER, None
+    # As it will read back from the saved file, whose reader finds the answer
+    # by this text's length: the answer may hold the same headings.
+    saved_prompt = prompt.replace("\r\n", "\n").replace("\r", "\n")
     origin = _resolve_origin(job)
     _cron_session_id = f"cron_{job_id}_{_janus_now().strftime('%Y%m%d_%H%M%S')}"
 
@@ -2173,10 +2194,11 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
 **Job ID:** {job_id}
 **Run Time:** {_janus_now().strftime('%Y-%m-%d %H:%M:%S')}
 **Schedule:** {job.get('schedule_display', 'N/A')}
+**Prompt Length:** {len(saved_prompt)} characters
 
 ## Prompt
 
-{prompt}
+{saved_prompt}
 
 ## Response
 
@@ -2195,10 +2217,11 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
 **Job ID:** {job_id}
 **Run Time:** {_janus_now().strftime('%Y-%m-%d %H:%M:%S')}
 **Schedule:** {job.get('schedule_display', 'N/A')}
+**Prompt Length:** {len(saved_prompt)} characters
 
 ## Prompt
 
-{prompt}
+{saved_prompt}
 
 ## Error
 
