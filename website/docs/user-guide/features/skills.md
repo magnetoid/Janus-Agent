@@ -83,6 +83,25 @@ Level 2: skill_view(name, path)  → Specific reference file       (varies)
 
 The agent only loads the full skill content when it actually needs it.
 
+### Outlines for long skills
+
+A loaded skill is sent again with every later model call, so a long one costs a lot even when the task needs two of its sections. Turn outlines on to load such a skill in parts:
+
+```yaml
+skills:
+  outline:
+    enabled: true      # default: false
+    min_chars: 20000   # skills shorter than this always load in full
+```
+
+The agent then gets the skill's intro, its rule sections in full (titles with words such as "mandatory", "never" or "required", up to about 8,000 characters) and a numbered list of the other sections. It opens what it needs with `skill_view(name, section="4,7")`; `section="all"` returns everything. Long linked `.md` files work the same way.
+
+- **Cron jobs:** attached skills are outlined too. A job without the `skills` toolset opens sections with `read_file`. A job that has neither tool gets the full skill. The injection scan always checks the full text.
+- **Always in full:** skills you start with a slash command, skill bundles, and skills with fewer than three sections.
+- **When it applies:** start a new session after changing the setting.
+
+The agent can miss a rule that sits in a section with a vague title. Give sections clear titles, and put "Mandatory" or "Required" in the title of rules it must always see.
+
 ## SKILL.md Format
 
 ```markdown
