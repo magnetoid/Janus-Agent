@@ -1181,6 +1181,43 @@ class TestSkillViewCollisionDetection:
         assert "Ambiguous" in result["error"]
         assert len(result["matches"]) == 2
 
+    def test_file_inside_another_skill_is_not_a_skill(self, tmp_path):
+        """A template or reference called notion.md belongs to its skill. It
+        must neither collide with the notion skill nor load in its place."""
+        _make_skill(tmp_path, "notion", category="productivity", body="THE SKILL")
+        for owner, sub in (("web-design", "templates"), ("illustrator", "references/styles")):
+            folder = _make_skill(tmp_path, owner, category="creative") / sub
+            folder.mkdir(parents=True)
+            for name in ("notion", "linear"):
+                (folder / f"{name}.md").write_text("A STYLE", encoding="utf-8")
+
+        p1, p2 = self._patch_dirs(tmp_path, [])
+        with p1, p2:
+            found = json.loads(skill_view("notion"))
+            only_a_file = json.loads(skill_view("linear"))
+
+        assert found["success"] is True
+        assert "THE SKILL" in found["content"]
+        assert only_a_file["success"] is False
+        assert "not found" in only_a_file["error"]
+
+    def test_archived_flat_file_is_not_a_skill(self, tmp_path):
+        _make_skill(tmp_path, "notion", body="THE SKILL")
+        (tmp_path / ".archive").mkdir()
+        (tmp_path / ".archive" / "notion.md").write_text("OLD", encoding="utf-8")
+
+        p1, p2 = self._patch_dirs(tmp_path, [])
+        with p1, p2:
+            assert json.loads(skill_view("notion"))["success"] is True
+
+    def test_flat_file_skill_still_loads_by_name(self, tmp_path):
+        (tmp_path / "notes").mkdir()
+        (tmp_path / "notes" / "my-flat.md").write_text("FLAT SKILL", encoding="utf-8")
+
+        p1, p2 = self._patch_dirs(tmp_path, [])
+        with p1, p2:
+            assert "FLAT SKILL" in json.loads(skill_view("my-flat"))["content"]
+
     def test_collision_resolvable_via_categorized_path(self, tmp_path):
         """User can recover from a collision by passing the full
         categorized path — the bare name is ambiguous, the path is not."""

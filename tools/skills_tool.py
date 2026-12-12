@@ -1045,7 +1045,7 @@ def skill_view(
         # the caller — silent shadowing of a local skill by a same-named
         # external skill is a real bug class (`/skills` shows one, agent
         # loaded the other) so we surface it loudly instead of guessing.
-        from agent.skill_utils import iter_skill_index_files
+        from agent.skill_utils import is_excluded_skill_path, iter_skill_index_files
 
         candidates: List[Tuple[Optional[Path], Path]] = []  # (skill_dir, skill_md)
         seen_md: set = set()
@@ -1086,8 +1086,15 @@ def skill_view(
                     _record(found_skill_md.parent, found_skill_md)
 
             # Strategy 3: legacy flat <name>.md files anywhere under the dir.
+            # A file inside another skill's folder is that skill's template or
+            # reference, not a skill.
             for found_md in search_dir.rglob(f"{name}.md"):
-                if found_md.name != "SKILL.md":
+                inside = found_md.relative_to(search_dir).parents
+                if (
+                    found_md.name != "SKILL.md"
+                    and not is_excluded_skill_path(found_md.relative_to(search_dir))
+                    and not any((search_dir / d / "SKILL.md").exists() for d in inside)
+                ):
                     _record(None, found_md)
 
         if len(candidates) > 1:
