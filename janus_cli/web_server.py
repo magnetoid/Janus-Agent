@@ -3131,7 +3131,10 @@ _ACTION_LOG_FILES.setdefault("mcp-install", "action-mcp-install.log")
 
 class PairingApprove(BaseModel):
     platform: str
-    code: str
+    # One of the two: the code the person was given, or the id of a request
+    # in the list.
+    code: str = ""
+    request_id: str = ""
 
 
 class PairingRevoke(BaseModel):
@@ -3277,6 +3280,9 @@ class BackupRequest(BaseModel):
 
 class ImportRequest(BaseModel):
     archive: str
+    # Replace the files that exist. Without it the command stops at that
+    # question, which nobody is there to answer.
+    overwrite: bool = False
 
 
 class HookCreate(BaseModel):

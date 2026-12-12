@@ -68,7 +68,7 @@ The list reloads by itself every 30 seconds while the tab is visible, and again 
 2. Change **Name (optional)**, **Prompt**, **Schedule (cron expression)** or **Deliver to**.
 3. Click **Save**.
 
-In the edit dialog the schedule is a plain text box. Type any form Janus accepts: `every 30m`, `0 9 * * *`, or a timestamp like `2026-12-31T09:00:00`.
+In the edit dialog the schedule is a plain text box. Type any form Janus accepts: `every 30m`, `0 9 * * *`, or a timestamp like `2026-12-31T09:00:00`. If you leave the schedule as it is, the next run does not move.
 
 ### Delete a job
 
@@ -97,8 +97,6 @@ Deleting a job removes its entry and the output folder `~/.janus/cron/output/<jo
 **Could not load scheduled jobs.** The dashboard could not reach the backend. The message under it says why. Click **Retry**.
 
 **Failed to save with an "Invalid schedule" message.** Janus could not read the schedule text. Use one of the forms shown above.
-
-**Failed to save when editing a one-off job.** The edit box is filled with a display text such as `once at 2026-12-31 09:00`, which Janus cannot read back. Replace it with a timestamp such as `2026-12-31T09:00:00` before saving.
 
 **Failed to save: cron expressions require croniter.** The Python package `croniter` is missing. Cron expressions need it. The simple **Every interval** schedule does not.
 

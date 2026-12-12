@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
 import { H2 } from "@/components/ui/typography/h2";
 import { api } from "@/lib/api";
+import { errorMessage } from "@/lib/utils";
 import type { PairingResponse, PairingUser } from "@/lib/api";
 import { DeleteConfirmDialog } from "@/components/DeleteConfirmDialog";
 import { useToast } from "@/hooks/use-toast";
@@ -15,6 +16,11 @@ import { usePageHeader } from "@/contexts/usePageHeader";
 
 function getUserKey(user: PairingUser): string {
   return `${user.platform}:${user.user_id}`;
+}
+
+/** One person can have asked twice, so a request needs more than their id. */
+function getRequestKey(user: PairingUser): string {
+  return user.request_id ?? getUserKey(user);
 }
 
 function splitUserKey(key: string): { platform: string; user_id: string } {
@@ -52,18 +58,17 @@ export default function PairingPage() {
   }, [loadPairing]);
 
   const handleApprove = async (user: PairingUser) => {
-    if (!user.code) {
-      showToast("Missing pairing code", "error");
-      return;
-    }
-    const key = getUserKey(user);
+    if (!user.request_id) return;
+    const key = getRequestKey(user);
     setApproving(key);
     try {
-      await api.approvePairing(user.platform, user.code);
+      await api.approvePairing(user.platform, user.request_id);
       showToast(`Approved: "${getUserLabel(user)}"`, "success");
       loadPairing();
     } catch (e) {
-      showToast(`Error: ${e}`, "error");
+      showToast(`Error: ${errorMessage(e)}`, "error");
+      // It may have expired, or been approved somewhere else.
+      loadPairing();
     } finally {
       setApproving(null);
     }
@@ -172,16 +177,13 @@ export default function PairingPage() {
         )}
 
         {pending.map((user) => {
-          const key = getUserKey(user);
+          const key = getRequestKey(user);
           return (
             <Card key={key}>
               <CardContent className="flex items-start gap-4 py-4">
                 <div className="flex-1 min-w-0">
                   <div className="flex items-center gap-2 mb-1">
                     <Badge tone="outline">{user.platform}</Badge>
-                    {user.code && (
-                      <span className="font-mono text-sm">{user.code}</span>
-                    )}
                   </div>
                   <div className="flex items-center gap-4 text-xs text-muted-foreground">
                     <span className="truncate">{user.user_id}</span>
@@ -198,7 +200,7 @@ export default function PairingPage() {
                   <Button
                     size="sm"
                     onClick={() => handleApprove(user)}
-                    disabled={approving === key || !user.code}
+                    disabled={approving === key || !user.request_id}
                     prefix={
                       approving === key ? (
                         <Spinner />

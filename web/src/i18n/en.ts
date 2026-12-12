@@ -147,6 +147,7 @@ export const en: Translations = {
     searchPlaceholder: "Search message content...",
     noSessions: "No sessions yet",
     noMatch: "No sessions match your search",
+    firstMatches: "Only the first {count} matches are shown. Add a word to narrow the search.",
     startConversation: "Start a conversation to see it here",
     noMessages: "No messages",
     untitledSession: "Untitled session",

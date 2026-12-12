@@ -25,7 +25,7 @@ This page lists every conversation Janus has stored, from the terminal, the dash
 3. Matches show a highlighted snippet. Words match by their start, so `nimb` finds `nimby`. Pasting a session ID also works.
 4. Click **Clear** (or the X in the box) to leave the search.
 
-Search only lists matches that are on the page you were viewing. See Good to know.
+The search covers your whole history, whichever page you were on.
 
 ### Read a conversation
 
@@ -74,9 +74,9 @@ When there are sessions with no messages, a **Delete empty (N)** button appears 
 
 ## Good to know
 
-- **Prune removes every ended session** that started more than N days ago, from any source. It also removes their saved transcript files from `~/.janus/sessions/`. Sessions that are still running are kept. The dialog text mentions archived sessions only, but the command does not check for that.
-- **Use 1 or more days.** The box accepts 0, but the server refuses it and you see **Failed to prune sessions**.
-- **Search and pages:** the search runs over all messages, but the list only shows matches that are on the current page of 20. While a search is active the page buttons are hidden. To look elsewhere, clear the search, go to that page, and search again.
+- **Prune removes every ended session** that started more than N days ago, from any source. It also removes their saved transcript files from `~/.janus/sessions/`. Sessions that are still running are kept. It does not matter whether they are archived.
+- **Use 1 or more days.** With 0 you see **Enter a valid number of days**.
+- **Search shows at most 50 sessions.** A line under the list says so when there may be more. Add a word to narrow it. Archived sessions are included.
 - **Selections are cleared** when you change page, edit the search or switch between Overview and History.
 - **Titles** must be unique and at most 100 characters. You cannot clear a title by saving an empty box; the edit is simply dropped.
 - **Live** means the session has not ended and was active in the last 5 minutes.
@@ -89,7 +89,7 @@ When there are sessions with no messages, a **Delete empty (N)** button appears 
 There is nothing stored yet, so start a conversation. If you know sessions exist, the list request may have failed quietly. Reload the page.
 
 **No sessions match your search**
-Nothing on this page matched. Try fewer words, or search from another page (see Good to know).
+No session contains all the words. Try fewer words.
 
 **Failed to rename session**
 The title may already be used by another session, or it is longer than 100 characters.

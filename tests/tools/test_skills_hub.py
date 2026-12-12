@@ -2201,3 +2201,36 @@ class TestInstallPathSafety:
 
         assert not (skills_dir / "bad-skill" / "leak.txt").exists()
         assert secret.read_text() == "data exfiltration payload\n"
+
+
+def test_a_source_that_hangs_does_not_hold_up_the_search():
+    """Past the time limit the search returns what it has."""
+    import threading
+
+    from tools.skills_hub import parallel_search_sources
+
+    release = threading.Event()
+
+    class _Source:
+        def __init__(self, name, hangs):
+            self.name, self.hangs = name, hangs
+
+        def source_id(self):
+            return self.name
+
+        def search(self, query, limit=10):
+            if self.hangs:
+                release.wait(20)
+                finished.append(self.name)
+            return []
+
+    finished = []
+    try:
+        _, counts, timed_out = parallel_search_sources(
+            [_Source("quick", False), _Source("stuck", True)], query="x", overall_timeout=0.5
+        )
+        assert finished == [], "it waited for the source that hangs"
+    finally:
+        release.set()
+    assert list(counts) == ["quick"]
+    assert timed_out == ["stuck"]

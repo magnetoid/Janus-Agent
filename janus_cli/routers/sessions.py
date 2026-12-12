@@ -6,6 +6,19 @@ import janus_cli.web_server as web_server_mod
 
 router = APIRouter()
 
+
+def _finish_row(session: Dict[str, Any]) -> Dict[str, Any]:
+    """Add what a session row shows but the store does not hold."""
+    now = web_server_mod.time.time()
+    session["is_active"] = (
+        session.get("ended_at") is None
+        and (now - session.get("last_active", session.get("started_at", 0))) < 300
+    )
+    # SQLite stores the flag as 0/1; expose a real JSON boolean.
+    session["archived"] = bool(session.get("archived"))
+    return session
+
+
 @router.get("/api/sessions")
 def get_sessions(
     limit: int = 20,
@@ -68,14 +81,8 @@ def get_sessions(
                 archived_only=archived_only,
                 exclude_children=True,
             )
-            now = web_server_mod.time.time()
             for s in sessions:
-                s["is_active"] = (
-                    s.get("ended_at") is None
-                    and (now - s.get("last_active", s.get("started_at", 0))) < 300
-                )
-                # SQLite stores the flag as 0/1; expose a real JSON boolean.
-                s["archived"] = bool(s.get("archived"))
+                _finish_row(s)
             return {"sessions": sessions, "total": total, "limit": limit, "offset": offset}
         finally:
             db.close()
@@ -238,6 +245,12 @@ def search_sessions(q: str = "", limit: int = 20):
                         "session_started": m.get("session_started"),
                     },
                 )
+            # The whole row, so a hit can be listed wherever it is in the
+            # history and not only when its page happens to be loaded.
+            for result in seen.values():
+                row = db._get_session_rich_row(result["session_id"])
+                if row:
+                    result["session"] = _finish_row(row)
             return {"results": list(seen.values())}
         finally:
             db.close()

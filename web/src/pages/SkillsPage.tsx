@@ -53,6 +53,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/i18n";
 import { usePageHeader } from "@/contexts/usePageHeader";
@@ -772,8 +773,13 @@ function HubBrowser({
     };
   }, [action]);
 
+  // The skill the person is asked about before it is installed. The install
+  // itself runs with nobody at its prompt.
+  const [confirming, setConfirming] = useState<string | null>(null);
+
   const install = useCallback(
     async (identifier: string) => {
+      setConfirming(null);
       try {
         const res = await api.installSkillFromHub(identifier);
         showToast(`Installing ${identifier}…`, "success");
@@ -848,6 +854,15 @@ function HubBrowser({
         </CardContent>
       </Card>
 
+      <ConfirmDialog
+        open={confirming !== null}
+        onCancel={() => setConfirming(null)}
+        onConfirm={() => confirming && void install(confirming)}
+        title="Install this skill?"
+        description={`${confirming ?? ""} can change how the agent behaves and contain commands and scripts it runs. Read its SKILL.md and scan it first. A skill the security scan blocks is not installed.`}
+        confirmLabel="Install"
+      />
+
       {/* ── Install/update action log ── */}
       {action && (
         <Card className="rounded-none">
@@ -903,7 +918,7 @@ function HubBrowser({
                   result={r}
                   installed={isInstalled(r.identifier)}
                   onOpen={() => setDetail(r)}
-                  onInstall={() => void install(r.identifier)}
+                  onInstall={() => setConfirming(r.identifier)}
                 />
               ))}
             </div>
@@ -947,7 +962,7 @@ function HubBrowser({
                 result={r}
                 installed={isInstalled(r.identifier)}
                 onOpen={() => setDetail(r)}
-                onInstall={() => void install(r.identifier)}
+                onInstall={() => setConfirming(r.identifier)}
               />
             ))
           )}
@@ -960,7 +975,7 @@ function HubBrowser({
           result={detail}
           installed={isInstalled(detail.identifier)}
           onClose={() => setDetail(null)}
-          onInstall={() => void install(detail.identifier)}
+          onInstall={() => setConfirming(detail.identifier)}
           showToast={showToast}
         />
       )}
