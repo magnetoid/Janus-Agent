@@ -648,6 +648,8 @@ export default function SessionsPage() {
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState("");
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  // Raised to run the current search again when its hits may be gone.
+  const [searchRun, setSearchRun] = useState(0);
   const [searchResults, setSearchResults] = useState<
     SessionSearchResult[] | null
   >(null);
@@ -868,7 +870,7 @@ export default function SessionsPage() {
       stale = true;
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
-  }, [search]);
+  }, [search, searchRun]);
 
   const sessionDelete = useConfirmDelete({
     onDelete: useCallback(
@@ -1117,6 +1119,8 @@ export default function SessionsPage() {
         "success",
       );
       setPruneOpen(false);
+      clearSelection();
+      setSearchRun((n) => n + 1);
       loadSessions(0);
       setPage(0);
       loadStats();
@@ -1125,7 +1129,7 @@ export default function SessionsPage() {
     } finally {
       setPruning(false);
     }
-  }, [pruneDays, showToast, loadSessions, loadStats]);
+  }, [pruneDays, showToast, clearSelection, loadSessions, loadStats]);
 
   // Build snippet map from search results (session_id → snippet)
   const snippetMap = new Map<string, string>();
