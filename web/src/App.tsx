@@ -14,6 +14,7 @@ import { Backdrop } from "@/components/Backdrop";
 import { PageErrorBoundary } from "@/components/PageErrorBoundary";
 import { AppSidebar } from "@/components/shell/AppSidebar";
 import { CommandMenu } from "@/components/shell/CommandMenu";
+import { HelpPanel } from "@/components/shell/HelpPanel";
 import {
   BUILTIN_NAV,
   CHAT_NAV_ITEM,
@@ -198,6 +199,9 @@ export default function App() {
     setCommandOpen(true);
   }, []);
 
+  const [helpOpen, setHelpOpen] = useState(false);
+  const toggleHelp = useCallback(() => setHelpOpen((prev) => !prev), []);
+
   const [collapsed, setCollapsed] = useState(() => {
     try {
       return localStorage.getItem(SIDEBAR_COLLAPSED_KEY) === "true";
@@ -206,6 +210,8 @@ export default function App() {
     }
   });
   const isMobile = useBelowBreakpoint(1024);
+  // The help sits beside the page only where both still have room.
+  const isBelowHelp = useBelowBreakpoint(1280);
   // One button drives the navigation at every width: it folds the column
   // to an icon rail on wide screens and opens it as a sheet on narrow ones.
   const toggleSidebar = useCallback(() => {
@@ -372,7 +378,9 @@ export default function App() {
           <PluginSlot name="header-banner" />
 
           <PageHeaderProvider
+            helpOpen={helpOpen}
             onOpenCommand={openCommand}
+            onToggleHelp={toggleHelp}
             onToggleSidebar={toggleSidebar}
             sidebarExpanded={isMobile ? mobileOpen : !collapsed}
             titles={pageTitles}
@@ -440,8 +448,11 @@ export default function App() {
           </PageHeaderProvider>
         </div>
 
+        <HelpPanel narrow={isBelowHelp} onOpenChange={setHelpOpen} open={helpOpen} />
+
         <CommandMenu
           groups={navGroups}
+          onOpenHelp={() => setHelpOpen(true)}
           onOpenChange={setCommandOpen}
           open={commandOpen}
         />

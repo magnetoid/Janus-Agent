@@ -9,6 +9,7 @@ disk instead:
 * :func:`build_tree` turns ``website/sidebars.ts`` into the navigation.
 * :func:`render_page` turns one page into HTML.
 * :func:`resolve_asset` finds an image a page refers to.
+* :func:`search` finds pages by the words in them.
 
 Nothing here imports the web server, so it can be tested and reused on its
 own. Pages are rendered with raw HTML switched off: whatever a page
@@ -26,6 +27,7 @@ import json
 import os
 import posixpath
 import re
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
@@ -722,3 +724,104 @@ def render_page(site: Path, doc_id: Any) -> Optional[Dict[str, Any]]:
         "html": md.renderer.render(tokens, md.options, {}),
         "toc": toc,
     }
+
+
+# ---------------------------------------------------------------------------
+# Searching the text
+# ---------------------------------------------------------------------------
+
+_HEADING_RE = re.compile(r"^#{1,6}[ \t]+(.+?)[ \t]*#*[ \t]*$")
+_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+# Marks that only format: fences, quotes, list bullets, table rules, emphasis.
+_MARKS_RE = re.compile(r"^[ \t]*(?:[`~]{3,}.*|:::\w*|>|[-*+][ \t]|\|?[ \t:|-]+\|[ \t:|-]*$)|[`*|]", re.M)
+
+
+@lru_cache(maxsize=1024)
+def _sections(path: str, _mtime_ns: int) -> Tuple[Tuple[str, str, str], ...]:
+    """A page as ``(heading, anchor, plain text)`` parts, the text before the
+    first heading first. Kept until the file changes."""
+    _, body = _split_frontmatter(Path(path).read_text(encoding="utf-8", errors="replace"))
+    parts: List[Tuple[str, str, List[str]]] = [("", "", [])]
+    taken: Dict[str, int] = {}
+    fence = ""
+    for line in _prepare(body).splitlines():
+        mark = _FENCE_RE.match(line)
+        if mark and not fence:
+            fence = mark.group(1)
+        elif mark and mark.group(1).startswith(fence) and not line.strip(" \t`~"):
+            fence = ""
+        heading = None if fence else _HEADING_RE.match(line)
+        if heading:
+            text = _MD_LINK_RE.sub(r"\1", heading.group(1))
+            custom = _HEADING_ID_RE.search(text)
+            text = re.sub(r"[`*]", "", _HEADING_ID_RE.sub("", text)).strip()
+            parts.append((text, _slug(custom.group(1) if custom else text, taken), []))
+        else:
+            parts[-1][2].append(line)
+    return tuple(
+        (heading, anchor, " ".join(_MARKS_RE.sub("", _MD_LINK_RE.sub(r"\1", "\n".join(lines))).split()))
+        for heading, anchor, lines in parts
+    )
+
+
+def _snippet(text: str, words: List[str], size: int = 160) -> str:
+    """The stretch of ``text`` around the first word found in it."""
+    low = text.lower()
+    found = [at for at in (low.find(word) for word in words) if at >= 0]
+    start = max(0, min(found, default=0) - size // 4)
+    if start:
+        start = text.find(" ", start) + 1
+    end = len(text) if len(text) <= start + size else max(text.rfind(" ", start, start + size), start + size // 2)
+    return ("… " if start else "") + text[start:end] + (" …" if end < len(text) else "")
+
+
+def search(site: Path, query: str, limit: int = 20) -> List[Dict[str, Any]]:
+    """The pages of the navigation that hold every word of ``query``, best
+    first, each with the section to open and a line of its text. A page
+    named after the words comes before one with a section about them, and
+    that before one that only mentions them."""
+    words = query.lower().split()[:8]
+    if not words:
+        return []
+
+    hits: List[Tuple[int, int, Dict[str, Any]]] = []
+
+    def visit(nodes: List[Dict[str, Any]], trail: List[str]) -> None:
+        for node in nodes:
+            if node["type"] != "doc":
+                visit(node["items"], [*trail, node["label"]])
+                continue
+            path = resolve_doc(site, node["id"])
+            if path is None:
+                continue
+            try:
+                parts = _sections(str(path), path.stat().st_mtime_ns)
+            except OSError:
+                continue
+            label = node["label"].lower()
+            everything = " ".join([label, *(f"{h} {text}" for h, _, text in parts)]).lower()
+            if not all(word in everything for word in words):
+                continue
+
+            def weight(part: Tuple[str, str, str]) -> int:
+                heading, text = part[0].lower(), part[2].lower()
+                return sum(5 * (word in heading) + (word in text) for word in words)
+
+            heading, anchor, text = max(parts, key=weight)
+            score = 50 * all(word in label for word in words) + 20 * (label == " ".join(words))
+            score += 10 * any(all(word in h.lower() for word in words) for h, _, _ in parts)
+            score += weight((heading, anchor, text))
+            # Searched from the dashboard: its own guides come up, and the
+            # few hundred generated pages of the skill catalogue go down.
+            score += 15 * node["id"].startswith("user-guide/dashboard/") - 15 * ("/skills/" in node["id"])
+            if all(word in label for word in words):
+                # The page itself is the answer: open it at its top.
+                heading, anchor = "", ""
+                text = next((t for _, _, t in parts if t), "")
+            hits.append((-score, len(hits), {
+                "id": node["id"], "label": node["label"], "trail": trail,
+                "heading": heading, "anchor": anchor, "snippet": _snippet(text, words),
+            }))
+
+    visit(build_tree(site), [])
+    return [hit for _, _, hit in sorted(hits, key=lambda h: h[:2])[:limit]]

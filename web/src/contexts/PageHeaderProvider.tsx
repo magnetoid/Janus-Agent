@@ -1,6 +1,6 @@
 import { useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "react-router-dom";
-import { PanelLeft, Search } from "lucide-react";
+import { CircleHelp, PanelLeft, Search } from "lucide-react";
 
 import { Button } from "@/components/ui/button";
 import { useI18n } from "@/i18n";
@@ -22,7 +22,10 @@ function emptySlots(owner: string): HeaderSlots {
 
 interface PageHeaderProviderProps {
   children: ReactNode;
+  /** Whether the help panel is showing. */
+  helpOpen: boolean;
   onOpenCommand: () => void;
+  onToggleHelp: () => void;
   onToggleSidebar: () => void;
   /** Whether the sidebar is currently showing its labels. */
   sidebarExpanded: boolean;
@@ -37,7 +40,9 @@ interface PageHeaderProviderProps {
  */
 export function PageHeaderProvider({
   children,
+  helpOpen,
   onOpenCommand,
+  onToggleHelp,
   onToggleSidebar,
   sidebarExpanded,
   titles,
@@ -179,6 +184,19 @@ export function PageHeaderProvider({
             className="size-8 shrink-0 text-text-tertiary hover:text-foreground lg:hidden"
           >
             <Search />
+          </Button>
+          <Button
+            ghost
+            size="icon"
+            onClick={onToggleHelp}
+            aria-label={t.help?.title ?? "Help"}
+            aria-controls="help-panel"
+            aria-expanded={helpOpen}
+            aria-keyshortcuts="?"
+            title={`${t.help?.title ?? "Help"} (?)`}
+            className="size-8 shrink-0 text-text-tertiary hover:text-foreground aria-expanded:bg-accent aria-expanded:text-foreground"
+          >
+            <CircleHelp />
           </Button>
         </header>
 

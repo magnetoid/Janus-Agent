@@ -1,14 +1,14 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { Check, Download, Monitor, Moon, Palette, RotateCw, Sun } from "lucide-react";
+import { BookOpen, Check, CircleHelp, Download, Monitor, Moon, Palette, RotateCw, Sun } from "lucide-react";
 
 import {
   CommandDialog,
-  CommandEmpty,
   CommandGroup,
   CommandInput,
   CommandItem,
   CommandList,
+  CommandShortcut,
 } from "@/components/ui/command";
 import type { SystemAction } from "@/contexts/system-actions-context";
 import { useSystemActions } from "@/contexts/useSystemActions";
@@ -28,15 +28,16 @@ const MODE_ITEMS = [
 interface CommandMenuProps {
   groups: NavGroup[];
   onOpenChange: (open: boolean) => void;
+  onOpenHelp: () => void;
   open: boolean;
 }
 
 /**
- * Search-and-jump palette: every page, the system actions, light or dark
- * and the theme list, filtered as you type. Opens with Cmd+K (Ctrl+K
+ * Search-and-jump palette: every page, the docs, the system actions, light
+ * or dark and the theme list, filtered as you type. Opens with Cmd+K (Ctrl+K
  * elsewhere).
  */
-export function CommandMenu({ groups, onOpenChange, open }: CommandMenuProps) {
+export function CommandMenu({ groups, onOpenChange, onOpenHelp, open }: CommandMenuProps) {
   const { t } = useI18n();
   const navigate = useNavigate();
   const { isBusy, runAction } = useSystemActions();
@@ -57,6 +58,9 @@ export function CommandMenu({ groups, onOpenChange, open }: CommandMenuProps) {
     return () => document.removeEventListener("keydown", onKey);
   }, [onOpenChange, open]);
 
+  const [typed, setTyped] = useState("");
+  const query = typed.trim();
+
   const go = (path: string) => {
     onOpenChange(false);
     navigate(path);
@@ -75,10 +79,8 @@ export function CommandMenu({ groups, onOpenChange, open }: CommandMenuProps) {
 
   return (
     <CommandDialog open={open} onOpenChange={onOpenChange} title={t.app.commandMenu.open}>
-      <CommandInput placeholder={t.app.commandMenu.placeholder} />
+      <CommandInput placeholder={t.app.commandMenu.placeholder} value={typed} onValueChange={setTyped} />
       <CommandList>
-        <CommandEmpty>{t.app.commandMenu.noResults}</CommandEmpty>
-
         <CommandGroup heading={t.app.commandMenu.goTo}>
           {pages.map(({ item, section }) => {
             const label = navLabel(item, t);
@@ -100,6 +102,30 @@ export function CommandMenu({ groups, onOpenChange, open }: CommandMenuProps) {
               </CommandItem>
             );
           })}
+        </CommandGroup>
+
+        {/* Always offered, so a search never comes up empty: what matches no
+            page or action can still be looked up in the docs. */}
+        <CommandGroup heading={t.help?.title ?? "Help"} forceMount>
+          {query && (
+            <CommandItem forceMount value="docs search" onSelect={() => go(`/docs?q=${encodeURIComponent(query)}`)}>
+              <BookOpen className="text-text-tertiary" />
+              <span className="truncate text-foreground">
+                {(t.help?.searchDocsFor ?? "Search the docs for “{query}”").replace("{query}", query)}
+              </span>
+            </CommandItem>
+          )}
+          <CommandItem
+            value="help guide ?"
+            onSelect={() => {
+              onOpenChange(false);
+              onOpenHelp();
+            }}
+          >
+            <CircleHelp className="text-text-tertiary" />
+            <span className="text-foreground">{t.help?.forThisPage ?? "Help with this page"}</span>
+            <CommandShortcut>?</CommandShortcut>
+          </CommandItem>
         </CommandGroup>
 
         <CommandGroup heading={t.app.commandMenu.actions}>

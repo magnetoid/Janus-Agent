@@ -540,7 +540,7 @@ export const en: Translations = {
   },
 
   docs: {
-    filter: "Filter pages",
+    filter: "Search the docs",
     browse: "Browse the docs",
     onThisPage: "On this page",
     noMatches: "No page matches “{query}”",
@@ -551,6 +551,16 @@ export const en: Translations = {
     openFirst: "Open the first page",
     failedTitle: "The page could not be loaded",
     retry: "Try again",
+  },
+
+  help: {
+    title: "Help",
+    search: "Search the documentation",
+    back: "Back to this page's guide",
+    forThisPage: "Help with this page",
+    openInDocs: "Open in Documentation",
+    unavailable: "There is no guide to show here",
+    searchDocsFor: "Search the docs for “{query}”",
   },
 
   theme: {
