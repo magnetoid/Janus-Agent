@@ -109,6 +109,10 @@ Keep context files focused and concise. Every character counts against your toke
 
 **Memory** is for facts: your environment, preferences, project locations, and things the agent has learned about you. **Skills** are for procedures: multi-step workflows, tool-specific instructions, and reusable recipes. Use memory for "what," skills for "how."
 
+### Load Long Skills in Parts
+
+A loaded skill is sent again with every later call. If you have skills of 20,000 characters or more, run `janus config set skills.outline.enabled true` and start a new session. The agent then gets an outline and opens only the sections it needs. See [Outlines for long skills](/user-guide/features/skills#outlines-for-long-skills).
+
 ### When to Create Skills
 
 If you find a task that takes 5+ steps and you'll do it again, ask the agent to create a skill for it. Say "save what you just did as a skill called `deploy-staging`." Next time, just type `/deploy-staging` and the agent loads the full procedure.

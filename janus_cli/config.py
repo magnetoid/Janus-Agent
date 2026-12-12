@@ -2389,6 +2389,12 @@ DEFAULT_CONFIG = {
         # skills/.versions/<name>/ and moves older ones to .archive (never
         # deleted). Off by default.
         "versions": {"enabled": False, "max_versions": 10},
+        # Long skills: load an outline first (intro, rule sections in full, a
+        # numbered list of the rest), then only the sections the task needs.
+        # Applies to skill_view and to skills attached to cron jobs, for
+        # skills of at least min_chars. Takes effect in new sessions: it
+        # changes the skill_view tool definition. Off by default.
+        "outline": {"enabled": False, "min_chars": 20000},
         "external_dirs": [],   # e.g. ["~/.agents/skills", "/shared/team-skills"]
         # Substitute ${JANUS_SKILL_DIR} and ${JANUS_SESSION_ID} in SKILL.md
         # content with the absolute skill directory and the active session id

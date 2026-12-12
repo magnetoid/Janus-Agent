@@ -164,6 +164,8 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`JANUS
 | `skill_view` | Skills allow for loading information about specific tasks and workflows, as well as scripts and templates. Load a skill's full content or access its linked files (references, templates, scripts). First call returns SKILL.md content plus a… | — |
 | `skills_list` | List available skills (name + description). Use skill_view(name) to load full content. | — |
 
+With [`skills.outline`](../user-guide/features/skills.md#outlines-for-long-skills) on, `skill_view` also takes `section`: a section id (`"4"`), several (`"4,7.2"`), a title, or `"all"`.
+
 ## `terminal` toolset
 
 | Tool | Description | Requires environment |

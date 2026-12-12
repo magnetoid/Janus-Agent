@@ -120,7 +120,7 @@ Each cron job runs in a completely fresh agent session:
 A cron job can attach one or more skills via the `skills` field. At execution time:
 
 1. Skills are loaded in the specified order
-2. Each skill's SKILL.md content is injected as context
+2. Each skill's SKILL.md content is injected as context. With `skills.outline.enabled`, a long skill is injected as an outline if the job can open its sections, through `skill_view` or `read_file` on the local backend. The injection scan still runs on the full text (`_outline_cron_skill` in `cron/scheduler.py`)
 3. The job's prompt is appended as the task instruction
 4. The agent processes the combined skill context + prompt
 

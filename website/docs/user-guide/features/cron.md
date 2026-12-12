@@ -61,6 +61,8 @@ Janus will use the unified `cronjob` tool internally.
 
 A cron job can load one or more skills before it runs the prompt.
 
+Long skills can be attached as an outline to save tokens. See [Outlines for long skills](./skills.md#outlines-for-long-skills).
+
 ### Single skill
 
 ```python

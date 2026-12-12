@@ -1614,13 +1614,89 @@ registry.register(
     check_fn=check_skills_requirements,
     emoji="📚",
 )
+_SECTION_PARAM = {
+    "type": "string",
+    "description": "OPTIONAL: Open part of a long skill or linked .md file whose outline you were given: a section id ('4'), several ('4,7.2') or a title. 'all' returns the full text.",
+}
+
+
+def _skill_view_schema_overrides() -> dict:
+    """Offer ``section`` only while skills.outline is on."""
+    from agent.skill_outline import outline_min_chars
+
+    if outline_min_chars() is None:
+        return {}
+    params = SKILL_VIEW_SCHEMA["parameters"]
+    return {
+        "description": SKILL_VIEW_SCHEMA["description"]
+        + " A long skill comes back as an outline: open the sections you need with the section parameter.",
+        "parameters": {**params, "properties": {**params["properties"], "section": _SECTION_PARAM}},
+    }
+
+
+def _outline_or_section(result: str, name: str, section: str) -> str:
+    """Shorten a long skill_view result to its outline, or to one section."""
+    from agent.skill_outline import (
+        build_outline, outline_min_chars, pick_sections, section_names,
+    )
+
+    min_chars = outline_min_chars()
+    if min_chars is None or section.lower() == "all":
+        return result
+    data = json.loads(result)
+    text, file = data.get("content"), data.get("file")
+    if not data.get("success") or not isinstance(text, str) or data.get("is_binary"):
+        return result
+    if file and not str(file).lower().endswith(".md"):
+        return result
+
+    if section:
+        found, missing = pick_sections(text, section)
+        if not found:
+            return json.dumps(
+                {
+                    "success": False,
+                    "error": f"No section '{section}' in '{file or data.get('name')}'.",
+                    "available_sections": section_names(text),
+                },
+                ensure_ascii=False,
+            )
+        out = {"success": True, "name": data.get("name")}
+        if file:
+            out["file"] = file
+        out["content"] = "\n".join(s.text.rstrip() + "\n" for s in found)
+        if missing:
+            out["sections_not_found"] = missing
+        return json.dumps(out, ensure_ascii=False)
+
+    if len(text) < min_chars:
+        return result
+    target = f'name="{name}"' + (f', file_path="{file}"' if file else "")
+    outline = build_outline(
+        text, f'Open sections with skill_view({target}, section="4") or several with section="4,7".'
+    )
+    if outline is None:
+        return result
+    data["content"], data["outline"] = outline, True
+    return json.dumps(data, ensure_ascii=False)
+
+
 def _skill_view_with_bump(args, **kw):
     """Invoke skill_view, then bump view_count on success. Best-effort: a
     telemetry failure never breaks the tool call."""
     name = args.get("name", "")
+    section = str(args.get("section") or "").strip()
     result = skill_view(
         name, file_path=args.get("file_path"), task_id=kw.get("task_id")
     )
+    try:
+        shown = _outline_or_section(result, name, section)
+    except Exception:
+        logger.warning("Could not outline skill %s; sending it in full", name, exc_info=True)
+        shown = result
+    if section:
+        # The skill was counted when its outline was loaded.
+        return shown
     try:
         parsed = json.loads(result)
         if isinstance(parsed, dict) and parsed.get("success"):
@@ -1636,7 +1712,7 @@ def _skill_view_with_bump(args, **kw):
                 bump_use(str(resolved))
     except Exception:
         pass
-    return result
+    return shown
 
 
 registry.register(
@@ -1646,4 +1722,5 @@ registry.register(
     handler=_skill_view_with_bump,
     check_fn=check_skills_requirements,
     emoji="📚",
+    dynamic_schema_overrides=_skill_view_schema_overrides,
 )

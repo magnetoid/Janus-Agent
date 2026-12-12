@@ -585,6 +585,13 @@ skills:
   # Set to 0 to disable.
   creation_nudge_interval: 15
 
+  # Load long skills as an outline, then only the sections the task needs.
+  # Saves tokens: a loaded skill is sent again with every later call.
+  # Also applies to skills attached to cron jobs. Default: off.
+  # outline:
+  #   enabled: true
+  #   min_chars: 20000   # shorter skills always load in full
+
   # External skill directories — share skills across tools/agents without
   # copying them into ~/.janus/skills/.  Each path is expanded (~ and ${VAR})
   # and resolved to an absolute path.  External dirs are read-only: skill

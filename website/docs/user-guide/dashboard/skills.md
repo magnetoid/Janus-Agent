@@ -65,6 +65,7 @@ Skills are instruction packs the agent can load for a task. Toolsets are groups 
 ## Good to know
 
 - The switch on a skill writes `skills.disabled` in `~/.janus/config.yaml`. Sessions that are already running keep the skills they started with. Start a new session to see the change.
+- Long skills can load in parts to save tokens. Turn on `skills.outline.enabled` on the [Config](./config.md) page, then start a new session. See [Outlines for long skills](../features/skills.md#outlines-for-long-skills).
 - The toolset switch changes the toolsets for the CLI and desktop app only (`platform_toolsets.cli`). It does not change messaging platforms. The text **Disabled for CLI** refers to this.
 - API keys are saved in `~/.janus/.env`. You can only save keys that belong to that toolset.
 - **Setup needed** on a card means the toolset is on but has no key yet.

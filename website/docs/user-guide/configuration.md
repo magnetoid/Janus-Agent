@@ -521,6 +521,19 @@ janus config set skills.config.myplugin.path ~/myplugin-data
 
 For details on declaring config settings in your own skills, see [Creating Skills — Config Settings](/developer-guide/creating-skills#config-settings-configyaml).
 
+### Outlines for long skills
+
+A loaded skill is sent again with every later model call. With outlines on, a long skill loads as an outline and the agent opens only the sections it needs:
+
+```yaml
+skills:
+  outline:
+    enabled: true      # default: false
+    min_chars: 20000   # shorter skills always load in full
+```
+
+This covers skills the agent loads itself and skills attached to cron jobs. Start a new session after changing it. See [Outlines for long skills](./features/skills.md#outlines-for-long-skills) for what the outline contains and what always loads in full.
+
 ### Guard on agent-created skill writes
 
 When the agent uses `skill_manage` to create, edit, patch, or delete a skill, Janus can optionally scan the new/updated content for dangerous keyword patterns (credential harvesting, obvious prompt injection, exfil instructions).

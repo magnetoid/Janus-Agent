@@ -217,7 +217,7 @@ The curator maintains a sidecar at `~/.janus/skills/.usage.json` with one entry 
 
 Counters increment when:
 
-- `view_count`: the agent calls `skill_view` on the skill.
+- `view_count`: the agent calls `skill_view` on the skill. Opening sections of an outlined skill does not count again.
 - `use_count`: the skill is loaded into a conversation's prompt.
 - `patch_count`: `skill_manage patch/edit/write_file/remove_file` runs on the skill.
 
