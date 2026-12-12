@@ -168,38 +168,78 @@ def _job_output_dir(job_id: str) -> Path:
     return _output_dir() / text
 
 
-def latest_job_output(job_id: str, max_chars: int = 8000) -> Optional[str]:
-    """Return the most recent markdown output for a job, truncated.
+# How far back to look for a run that reported something.
+_ANSWER_SCAN_RUNS = 20
 
-    Used for ``context_from`` chaining and same-job continuity. Returns
-    ``None`` when the id is unsafe, the directory is missing, or the
-    latest file is empty/unreadable.
+
+def _saved_outputs(job_id: str) -> List[Path]:
+    """A job's saved output files, newest first."""
+    try:
+        files = list(_job_output_dir(job_id).glob("*.md"))
+        return sorted(files, key=lambda f: f.stat().st_mtime, reverse=True)
+    except (ValueError, OSError):
+        return []
+
+
+def _read_output(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def _without_prompt(text: str) -> tuple[str, str]:
+    """``(kind, text)`` of a saved agent run, less the prompt saved with it.
+
+    The prompt comes first in the file and, with skills, is often 100,000
+    characters, so cutting the file to size used to leave nothing else. Kind is
+    "answer", "silent", "error", or "" for a file that holds no agent run.
     """
-    try:
-        job_output_dir = _job_output_dir(job_id)
-    except ValueError:
-        return None
-    if not job_output_dir.exists():
-        return None
-    try:
-        output_files = sorted(
-            job_output_dir.glob("*.md"),
-            key=lambda f: f.stat().st_mtime,
-            reverse=True,
-        )
-    except OSError:
-        return None
-    if not output_files:
-        return None
-    try:
-        text = output_files[0].read_text(encoding="utf-8").strip()
-    except OSError:
-        return None
-    if not text:
-        return None
+    header, found, body = text.partition("\n## Prompt\n")
+    if not found:
+        return "", text
+    kind, heading = ("error", "\n## Error\n") if "(FAILED)\n" in header else ("answer", "\n## Response\n")
+    # The last one: the prompt may have such a heading of its own.
+    _prompt, found, result = body.rpartition(heading)
+    if not found:
+        return "", text
+    result = result.strip()
+    ran_at = next((ln for ln in header.splitlines() if ln.startswith("**Run Time:**")), "")
+    if kind == "error":
+        result = f"This run failed.\n\n{result}"
+    elif not result or result == "(No response generated)" or "[SILENT]" in result.upper():
+        kind = "silent"
+    return kind, f"{ran_at}\n\n{result}".strip()
+
+
+def _cut(text: str, max_chars: int) -> Optional[str]:
     if len(text) > max_chars:
         return text[:max_chars] + "\n\n[... output truncated ...]"
-    return text
+    return text or None
+
+
+def latest_job_output(job_id: str, max_chars: int = 8000) -> Optional[str]:
+    """What a job's most recent run came to, truncated: its answer or its error.
+
+    Used for ``context_from`` chaining. Returns ``None`` when the id is
+    unsafe, nothing was saved, or the latest file is empty/unreadable.
+    """
+    files = _saved_outputs(job_id)
+    return _cut(_without_prompt(_read_output(files[0]))[1], max_chars) if files else None
+
+
+def last_job_report(job_id: str, max_chars: int = 8000) -> Optional[str]:
+    """The last thing a job reported, truncated, for the job's own next run.
+
+    Silent and failed runs are passed over. Told only "[SILENT]", a job would
+    report again what it had already reported before that.
+    """
+    for path in _saved_outputs(job_id)[:_ANSWER_SCAN_RUNS]:
+        text = _read_output(path)
+        kind, result = _without_prompt(text)
+        if kind == "answer" or (not kind and text and not text.startswith("# Cron Job:")):
+            return _cut(result, max_chars)
+    return None
 
 
 def _normalize_skill_list(skill: Optional[str] = None, skills: Optional[Any] = None) -> List[str]:

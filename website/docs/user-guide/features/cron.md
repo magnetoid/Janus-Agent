@@ -392,7 +392,7 @@ See the [Script-Only Cron Jobs guide](/guides/cron-script-only) for worked examp
 
 ## Chaining jobs with `context_from`
 
-Cron jobs run in isolated sessions with no memory of previous runs. But sometimes one job's output is exactly what the next job needs. The `context_from` parameter wires that connection automatically — Job B's prompt gets Job A's most recent output prepended as context at runtime.
+Each cron run is a new session. A job is told its own last report, so it does not repeat itself (silent and failed runs are passed over; `skip_memory` turns this off), but it knows nothing of other jobs. Sometimes one job's output is exactly what the next job needs. The `context_from` parameter wires that connection automatically — Job B's prompt gets Job A's most recent output prepended as context at runtime.
 
 ```python
 # Job 1: Collect raw data
@@ -426,7 +426,7 @@ cronjob(
 **How it works:**
 
 - When Job 2 fires, Janus reads Job 1's most recent output from `~/.janus/cron/output/{job1_id}/*.md`
-- That output is prepended to Job 2's prompt automatically
+- Job 1's final response (or its error, if the run failed) is prepended to Job 2's prompt automatically, up to 8,000 characters
 - Job 2 doesn't need to hardcode "read this file" — it receives the content as context
 - The chain can be any length: Job 1 → Job 2 → Job 3 → ...
 
