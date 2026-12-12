@@ -37,7 +37,11 @@ async def install_skill_hub(body: web_server_mod.SkillInstallRequest):
     if not identifier:
         raise web_server_mod.HTTPException(status_code=400, detail="identifier is required")
     try:
-        proc = web_server_mod._spawn_janus_action(["skills", "install", identifier], "skills-install")
+        # --yes: the page has asked. It answers the "at your own risk"
+        # question only; a blocked security scan still blocks.
+        proc = web_server_mod._spawn_janus_action(
+            ["skills", "install", identifier, "--yes"], "skills-install"
+        )
     except Exception as exc:
         web_server_mod._log.exception("Failed to spawn skills install")
         raise web_server_mod.HTTPException(status_code=500, detail=f"Failed to install skill: {exc}")

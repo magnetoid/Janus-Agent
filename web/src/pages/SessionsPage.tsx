@@ -588,6 +588,8 @@ function SessionRow({
 type SessionsView = "list" | "overview";
 
 const PAGE_SIZE = 20;
+/** How many hits a search lists; the server's own ceiling is 100. */
+const SEARCH_LIMIT = 50;
 
 function SessionsPagination({
   className,
@@ -839,6 +841,7 @@ export default function SessionsPage() {
   // Debounced FTS search
   useEffect(() => {
     if (debounceRef.current) clearTimeout(debounceRef.current);
+    let stale = false;
 
     if (!search.trim()) {
       setSearchResults(null);
@@ -849,13 +852,20 @@ export default function SessionsPage() {
     setSearching(true);
     debounceRef.current = setTimeout(() => {
       api
-        .searchSessions(search.trim())
-        .then((resp) => setSearchResults(resp.results))
-        .catch(() => setSearchResults(null))
-        .finally(() => setSearching(false));
+        .searchSessions(search.trim(), SEARCH_LIMIT)
+        .then((resp) => {
+          if (!stale) setSearchResults(resp.results);
+        })
+        .catch(() => {
+          if (!stale) setSearchResults(null);
+        })
+        .finally(() => {
+          if (!stale) setSearching(false);
+        });
     }, 300);
 
     return () => {
+      stale = true;
       if (debounceRef.current) clearTimeout(debounceRef.current);
     };
   }, [search]);
@@ -866,6 +876,7 @@ export default function SessionsPage() {
         try {
           await api.deleteSession(id);
           setSessions((prev) => prev.filter((s) => s.id !== id));
+          setSearchResults((prev) => prev && prev.filter((r) => r.session_id !== id));
           setTotal((prev) => prev - 1);
           if (expandedId === id) setExpandedId(null);
           setJumpId((prev) => (prev === id ? null : prev));
@@ -977,6 +988,7 @@ export default function SessionsPage() {
       // from later pages render in place.
       const deletedSet = new Set(ids);
       setSessions((prev) => prev.filter((s) => !deletedSet.has(s.id)));
+      setSearchResults((prev) => prev && prev.filter((r) => !deletedSet.has(r.session_id)));
       setTotal((prev) => Math.max(0, prev - resp.deleted));
       if (expandedId && deletedSet.has(expandedId)) setExpandedId(null);
       clearSelection();
@@ -1047,6 +1059,13 @@ export default function SessionsPage() {
         setOverviewSessions((prev) =>
           prev.map((s) => (s.id === id ? { ...s, title } : s)),
         );
+        setSearchResults(
+          (prev) =>
+            prev &&
+            prev.map((r) =>
+              r.session?.id === id ? { ...r, session: { ...r.session, title } } : r,
+            ),
+        );
         showToast("Session renamed", "success");
         loadStats();
       } catch {
@@ -1084,7 +1103,7 @@ export default function SessionsPage() {
 
   const handlePrune = useCallback(async () => {
     const days = parseInt(pruneDays, 10);
-    if (!Number.isFinite(days) || days < 0) {
+    if (!Number.isFinite(days) || days < 1) {
       showToast("Enter a valid number of days", "error");
       return;
     }
@@ -1108,10 +1127,6 @@ export default function SessionsPage() {
     }
   }, [pruneDays, showToast, loadSessions, loadStats]);
 
-  const pendingSession = sessionDelete.pendingId
-    ? sessions.find((s) => s.id === sessionDelete.pendingId)
-    : null;
-
   // Build snippet map from search results (session_id → snippet)
   const snippetMap = new Map<string, string>();
   if (searchResults) {
@@ -1120,10 +1135,9 @@ export default function SessionsPage() {
     }
   }
 
-  // When searching, filter sessions to those with FTS matches;
-  // when not searching, show all sessions
+  // A search lists its own hits, wherever they are in the history.
   const filtered = searchResults
-    ? sessions.filter((s) => snippetMap.has(s.id))
+    ? searchResults.flatMap((r) => r.session ?? [])
     : sessions;
 
   // The rows History shows: the current page, with the session opened
@@ -1137,6 +1151,10 @@ export default function SessionsPage() {
     jumpSession && !filtered.some((s) => s.id === jumpSession.id)
       ? [jumpSession, ...filtered]
       : filtered;
+
+  const pendingSession = sessionDelete.pendingId
+    ? visible.find((s) => s.id === sessionDelete.pendingId)
+    : null;
 
   const platformEntries = status
     ? Object.entries(status.gateway_platforms ?? {})
@@ -1257,8 +1275,9 @@ export default function SessionsPage() {
           <DialogHeader>
             <DialogTitle>Prune old sessions</DialogTitle>
             <DialogDescription>
-              Permanently remove archived sessions whose last activity is older
-              than the given number of days. Active sessions are never pruned.
+              Permanently remove every ended session that started more than this
+              many days ago, with all its messages. This includes sessions you
+              did not archive. Sessions that have not ended are kept.
             </DialogDescription>
           </DialogHeader>
           <div className="mt-4 flex flex-col gap-1.5">
@@ -1606,6 +1625,15 @@ export default function SessionsPage() {
                 />
               ))}
             </div>
+
+            {searchResults && searchResults.length >= SEARCH_LIMIT && (
+              <p className="text-center text-sm text-text-tertiary">
+                {(
+                  t.sessions.firstMatches ??
+                  "Only the first {count} matches are shown. Add a word to narrow the search."
+                ).replace("{count}", String(SEARCH_LIMIT))}
+              </p>
+            )}
 
             {showPagination && (
               <SessionsPagination

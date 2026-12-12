@@ -46,6 +46,7 @@ import type { CronDeliveryTarget, CronJob, ProfileInfo } from "@/lib/api";
 import {
   buildScheduleString,
   describeSchedule,
+  editableSchedule,
   englishOrdinal,
   type ScheduleBuilderState,
   type ScheduleDescribeStrings,
@@ -67,6 +68,10 @@ const LOCAL_ONLY: CronDeliveryTarget[] = [
 
 function asText(value: unknown): string {
   return typeof value === "string" ? value : "";
+}
+
+function scheduleToEdit(job: CronJob): string {
+  return editableSchedule(job.schedule) || asText(job.schedule_display);
 }
 
 function truncateText(value: string, maxLength: number): string {
@@ -484,9 +489,7 @@ export default function CronPage() {
     setEditJob(job);
     setEditName(getJobName(job));
     setEditPrompt(getJobPrompt(job));
-    setEditSchedule(
-      asText(job.schedule?.expr) || asText(job.schedule_display) || "",
-    );
+    setEditSchedule(scheduleToEdit(job));
     setEditDeliver(asText(job.deliver) || "local");
   };
 
@@ -576,7 +579,11 @@ export default function CronPage() {
         editJob.id,
         {
           prompt: editPrompt.trim(),
-          schedule: editSchedule.trim(),
+          // Sent only when changed: saving a schedule counts its next run
+          // from now, and refuses a one-off time that has passed.
+          ...(editSchedule.trim() !== scheduleToEdit(editJob) && {
+            schedule: editSchedule.trim(),
+          }),
           name: editName.trim(),
           deliver: editDeliver,
         },

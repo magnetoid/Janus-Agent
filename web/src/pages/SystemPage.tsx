@@ -166,6 +166,7 @@ export default function SystemPage() {
   const [addingCred, setAddingCred] = useState(false);
 
   const [importPath, setImportPath] = useState("");
+  const [importConfirmOpen, setImportConfirmOpen] = useState(false);
 
   // Create-hook modal.
   const [hookModalOpen, setHookModalOpen] = useState(false);
@@ -513,6 +514,19 @@ export default function SystemPage() {
         confirmLabel="Update now"
       />
 
+      <ConfirmDialog
+        open={importConfirmOpen}
+        onCancel={() => setImportConfirmOpen(false)}
+        onConfirm={() => {
+          setImportConfirmOpen(false);
+          void runOp(() => api.runImport(importPath.trim(), true), "Import");
+        }}
+        destructive
+        title="Restore from backup?"
+        description="Files in this install that are also in the archive are replaced, including config.yaml and the keys in .env. This cannot be undone. Create a backup first if you may want the current ones back."
+        confirmLabel="Replace and restore"
+      />
+
       <DeleteConfirmDialog
         open={memoryReset.isOpen}
         onCancel={memoryReset.cancel}
@@ -534,7 +548,7 @@ export default function SystemPage() {
         onCancel={checkpointsPrune.cancel}
         onConfirm={checkpointsPrune.confirm}
         title="Prune checkpoints"
-        description="Delete the rollback checkpoint shadow store? Existing /rollback points will be lost."
+        description="Delete /rollback points of folders that no longer exist or were not used for 7 days, then the oldest ones until the store is under 500 MB? Newer points are kept."
         loading={checkpointsPrune.isDeleting}
       />
       <DeleteConfirmDialog
@@ -1127,8 +1141,7 @@ export default function SystemPage() {
               ghost
               disabled={!importPath.trim()}
               onClick={() => {
-                if (!importPath.trim()) return;
-                runOp(() => api.runImport(importPath.trim()), "Import");
+                if (importPath.trim()) setImportConfirmOpen(true);
               }}
             >
               Import

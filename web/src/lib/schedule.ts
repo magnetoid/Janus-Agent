@@ -199,6 +199,12 @@ export interface ScheduleLike {
   display?: string;
 }
 
+/** The stored schedule as text the backend can read back, for an edit box.
+ *  A one-off job's `display` ("once at …") is a sentence it cannot parse. */
+export function editableSchedule(schedule: ScheduleLike | undefined): string {
+  return schedule?.expr || schedule?.run_at || schedule?.display || "";
+}
+
 /** Human-readable description of a stored schedule.
  *
  * Prefers a structured render over the raw ``display`` string so cron
