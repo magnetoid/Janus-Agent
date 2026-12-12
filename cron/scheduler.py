@@ -1497,12 +1497,20 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
 
     # Always prepend cron execution guidance so the agent knows how
     # delivery works and can suppress delivery when appropriate.
+    from tools.approval import _get_cron_approval_mode
+    approvals = (
+        "APPROVALS: Commands that need approval are refused, because nobody is "
+        "here to approve them. That includes inline scripts (python -c, node -e, "
+        "bash -c). To read, search or parse files, use read_file and search_files. "
+        if _get_cron_approval_mode() == "deny" else ""
+    )
     cron_hint = (
         "[IMPORTANT: You are running as a scheduled cron job. "
         "DELIVERY: Your final response will be automatically delivered "
         "to the user — do NOT use send_message or try to deliver "
         "the output yourself. Just produce your report/output as your "
         "final response and the system handles the rest. "
+        f"{approvals}"
         "SILENT: If there is genuinely nothing new to report, respond "
         "with exactly \"[SILENT]\" (nothing else) to suppress delivery. "
         "Never combine [SILENT] with content — either report your "
