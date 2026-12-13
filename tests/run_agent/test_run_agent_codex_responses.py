@@ -2280,3 +2280,46 @@ def test_run_conversation_codex_invalid_encrypted_content_without_replay_state_d
     assert all(not any(item.get("type") == "reasoning" for item in payload["input"]) for payload in request_payloads)
     assert agent._codex_reasoning_replay_enabled is True
     assert result["messages"][0].get("codex_reasoning_items") is None
+
+
+def _codex_cut_off_response():
+    response = _codex_message_response("half an ans")
+    response.status = "incomplete"
+    response.incomplete_details = SimpleNamespace(reason="max_output_tokens")
+    return response
+
+
+def test_codex_gives_up_after_three_incomplete_responses(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    sent = []
+    monkeypatch.setattr(agent, "_interruptible_api_call", lambda kw: (
+        sent.append(kw), _codex_incomplete_message_response(f"part {len(sent)}"))[1])
+
+    result = agent.run_conversation("long task")
+
+    assert len(sent) == 3
+    assert result["completed"] is False and result["partial"] is True
+    assert "incomplete" in result["error"]
+    kept = [m["content"] for m in result["messages"] if m["role"] == "assistant"]
+    assert kept == ["part 1", "part 2", "part 3"]
+
+
+def test_codex_cut_off_first_answer_fails(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    monkeypatch.setattr(agent, "_interruptible_api_call", lambda kw: _codex_cut_off_response())
+
+    result = agent.run_conversation("long task")
+
+    assert result["failed"] is True
+    assert "truncated" in result["error"]
+
+
+def test_codex_cut_off_later_answer_rolls_back_to_the_last_whole_turn(monkeypatch):
+    agent = _build_agent(monkeypatch)
+    monkeypatch.setattr(agent, "_interruptible_api_call", lambda kw: _codex_cut_off_response())
+    earlier = [{"role": "user", "content": "hi"}, {"role": "assistant", "content": "hello"}]
+
+    result = agent.run_conversation("long task", conversation_history=earlier)
+
+    assert result["partial"] is True and not result.get("failed")
+    assert "half an ans" not in str(result["messages"])

@@ -325,3 +325,54 @@ def test_interrupt_while_waiting_to_retry(turn):
     assert t.result["turn_exit_reason"] == "interrupted_by_user"
     assert len(t.sent) == 2  # not retried
     assert_rules(t)
+
+
+# ---------------------------------------------------------------------------
+# Replies the loop has to repair before it can go on
+# ---------------------------------------------------------------------------
+
+def _encode_error(codec, text, reason):
+    return UnicodeEncodeError(codec, text, 0, 1, reason)
+
+
+def test_ascii_only_system_gets_an_ascii_request(turn):
+    accented = json.dumps({"output": "café", "exit_code": 0, "error": None}, ensure_ascii=False)
+    t = turn(call(command="ls"), _encode_error("ascii", "é", "ordinal not in range(128)"),
+             say("Done."), tool=lambda *a: accented)
+    assert t.result["final_response"] == "Done."
+    before, after = (json.dumps(request, ensure_ascii=False) for request in t.sent[1:])
+    assert "café" in before
+    assert after.isascii() and "caf" in after
+    assert_well_formed(t.sent[-1])
+
+
+def test_surrogate_error_is_retried(turn):
+    t = turn(call(command="ls"), _encode_error("utf-8", "\ud800", "surrogates not allowed"), say("Done."))
+    assert t.result["final_response"] == "Done."
+    assert len(t.sent) == 3
+    assert_rules(t)
+
+
+def test_other_encode_error_is_not_retried_as_text_damage(turn):
+    t = turn(call(command="ls"), *[_encode_error("latin-1", "€", "ordinal not in range(256)")] * 6,
+             patches=(patch("agent.conversation_loop.jittered_backoff", return_value=0),))
+    assert t.result["failed"] is True
+    assert getattr(t.agent, "_unicode_sanitization_passes", 0) == 0
+    assert_rules(t)
+
+
+def test_broken_tool_arguments_are_answered_after_three_tries(turn):
+    def broken():
+        reply = calls(("terminal", {}), ("web_search", {"query": "b"}))
+        reply.choices[0].message.tool_calls[0].function.arguments = '{"command": ls}'
+        return reply
+
+    ran = []
+    t = turn(broken(), broken(), broken(), say("Done."),
+             tool=lambda agent, name, args: ran.append(name) or OK)
+    assert t.result["final_response"] == "Done."
+    assert not ran, "nothing in a reply with broken arguments may run"
+    answers = [m["content"] for m in t.result["messages"] if m["role"] == "tool"]
+    assert len(answers) == 2 and "Invalid JSON" in answers[0]
+    assert t.sent[0] == t.sent[1] == t.sent[2], "a retry sends the same request"
+    assert_rules(t)
