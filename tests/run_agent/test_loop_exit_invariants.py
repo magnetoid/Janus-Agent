@@ -479,3 +479,79 @@ def test_refused_tool_schema_loses_its_patterns(turn):
     assert t.result["final_response"] == "Done."
     assert "pattern" not in json.dumps(t.agent.tools)
     assert_rules(t)
+
+
+# ---------------------------------------------------------------------------
+# Requests the provider finds too large
+# ---------------------------------------------------------------------------
+
+TIER = _Refused("Extra usage is required for long context requests", 429)
+PAYLOAD = _Refused("Request entity too large", 413)
+CONTEXT = _Refused("This model's maximum context length is exceeded: prompt is too long")
+OUTPUT_CAP = _Refused("max_tokens: 32768 > context_window: 200000 - input_tokens: 190000"
+                      " = available_tokens: 10000")
+STEPS = [call(command=f"step {i}") for i in range(4)]
+
+
+def _compressing(compress, window=200_000):
+    """Turn compaction on, with ``compress`` as the compressor."""
+    def prepare(agent):
+        agent.compression_enabled = True
+        agent.context_compressor.context_length = window
+        agent._compress_context = MagicMock(side_effect=lambda msgs, *a, **kw: (compress(msgs), "You are helpful."))
+
+    return {"prepare": prepare, "patches": (
+        patch("agent.conversation_loop.time.sleep"),
+        patch("agent.context_compressor.ContextCompressor.should_compress", return_value=False))}
+
+
+def _drop_last_step(messages):
+    return messages[:-2]
+
+
+def _cannot(messages):
+    return list(messages)
+
+
+def test_long_context_tier_goes_on_with_a_smaller_window(turn):
+    t = turn(STEPS[0], TIER, say("Done."), **_compressing(_drop_last_step, window=1_000_000))
+    assert t.result["final_response"] == "Done."
+    assert t.agent.context_compressor.context_length == 200_000
+    assert t.agent._compress_context.call_count == 1
+    assert len(t.sent[-1]) < len(t.sent[-2])
+    assert_well_formed(t.sent[-1])
+
+
+def test_long_context_tier_is_an_ordinary_failure_when_nothing_shrinks(turn):
+    t = turn(STEPS[0], TIER, say("Done."), **_compressing(_cannot))
+    assert t.result["final_response"] == "Done."  # by the plain retry
+    assert t.agent._compress_context.call_count == 1
+    assert_rules(t)
+
+
+def test_output_cap_too_large_is_lowered_without_compressing(turn):
+    t = turn(STEPS[0], OUTPUT_CAP, say("Done."), **_compressing(_drop_last_step))
+    assert t.result["final_response"] == "Done."
+    last = t.agent.client.chat.completions.create.call_args.kwargs
+    cap = last.get("max_tokens") or last.get("max_completion_tokens")
+    assert 0 < cap < 10_000
+    assert t.agent._compress_context.call_count == 0
+    assert t.agent.context_compressor.context_length == 200_000
+    assert_rules(t)
+
+
+@pytest.mark.parametrize("error, compress, compressions, requests", [
+    (PAYLOAD, _drop_last_step, 3, 8),
+    (CONTEXT, _drop_last_step, 3, 8),
+    (PAYLOAD, _cannot, 1, 5),
+    (CONTEXT, _cannot, 1, 5),
+    (OUTPUT_CAP, _cannot, 0, 8),
+])
+def test_gives_up_when_the_request_stays_too_large(turn, error, compress, compressions, requests):
+    t = turn(*STEPS, *[error] * 8, **_compressing(compress))
+    assert t.result["failed"] is True and t.result["completed"] is False
+    assert t.result["compression_exhausted"] is True
+    assert t.agent._compress_context.call_count == compressions
+    assert len(t.sent) == requests
+    assert_well_formed(t.result["messages"])
+    assert_reports_why_and_where(t.result)
