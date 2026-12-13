@@ -384,7 +384,7 @@ async def test_approval_buttons_are_used_and_text_is_the_fallback(turn, buttons_
 
 @pytest.mark.asyncio
 async def test_notices_go_to_the_chat(turn):
-    from agent.credits_tracker import AgentNotice
+    from agent.notices import AgentNotice
 
     def work(agent):
         agent.notice_callback(AgentNotice(text="credits are low", level="warn"))
