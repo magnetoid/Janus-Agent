@@ -1,4 +1,5 @@
 """A/B on any config key: each arm runs every spec in a fresh home of its own."""
+import json
 from pathlib import Path
 
 import pytest
@@ -121,7 +122,6 @@ def test_arm_reports_false_done_and_cost(base_config, worker):
     ("terminal", {"backend": "docker"}),
     # Read only by the interactive CLI; the eval agent's budget is the spec's.
     ("agent.max_turns", 40),
-    ("agent.reasoning_effort", "high"),
     # Applied through the environment by the parent's startup.
     ("security.redact_secrets", False),
     ("network.force_ipv4", True),
@@ -337,3 +337,70 @@ def test_a_spec_model_and_provider_get_that_providers_runtime(monkeypatch):
     assert _CapturingAgent.seen["model"] == "anthropic/claude-sonnet-5.5"
     assert _CapturingAgent.seen["provider"] == "openrouter"
     assert "openrouter.ai" in _CapturingAgent.seen["base_url"]
+
+
+def test_reasoning_effort_can_be_compared(base_config, worker, monkeypatch):
+    seen = []
+    fake = eval_worker.run_spec_isolated
+
+    def run(spec, *, home, **kw):
+        seen.append((_home_config(home).get("agent") or {}).get("reasoning_effort"))
+        return fake(spec, home=home, **kw)
+
+    monkeypatch.setattr(eval_worker, "run_spec_isolated", run)
+    et.compare_config({"agent.reasoning_effort": "high"}, specs=_specs()[:1])
+    assert seen == [None, "high"]
+
+
+@pytest.mark.parametrize("value", ["hihg", False, 3])
+def test_a_misspelt_reasoning_effort_is_refused(base_config, worker, value):
+    # It would be ignored, and both arms would run at the default.
+    with pytest.raises(ValueError, match="reasoning_effort"):
+        et.compare_config({"agent.reasoning_effort": value}, specs=_specs())
+    assert worker == []
+
+
+def _saved():
+    from agent.evals import results_dir
+
+    return [json.loads(p.read_text(encoding="utf-8")) for p in sorted((results_dir() / "ab").glob("*.json"))]
+
+
+def test_a_saved_comparison_keeps_the_summary_and_every_run(base_config, worker):
+    out = et.compare_config({"learning.reflexion": True}, specs=_specs(), trials=2, save=True)
+
+    [record] = _saved()
+    assert record["finished"] is True
+    for key in ("overrides", "base", "variant", "delta", "per_eval", "suite_hash"):
+        assert record[key] == out[key]
+    runs = [(r["arm"], r["trial"], r["name"], r["passed"]) for r in record["runs"]]
+    assert len(set(runs)) == len(runs) == 8
+    assert sum(passed for *_, passed in runs) == out["base"]["passing_runs"] + out["variant"]["passing_runs"] == 6
+    assert Path(out["results_path"]).is_file()
+
+
+def test_an_interrupted_comparison_keeps_the_runs_it_paid_for(base_config, worker, monkeypatch):
+    fake = eval_worker.run_spec_isolated
+
+    def run(spec, **kw):
+        if len(worker) == 3:
+            raise KeyboardInterrupt
+        return fake(spec, **kw)
+
+    monkeypatch.setattr(eval_worker, "run_spec_isolated", run)
+    with pytest.raises(KeyboardInterrupt):
+        et.compare_config({"learning.reflexion": True}, specs=_specs(), save=True)
+
+    [record] = _saved()
+    assert record["finished"] is False
+    assert [(r["arm"], r["name"]) for r in record["runs"]] == [("base", "a"), ("base", "b"), ("variant", "a")]
+
+
+def test_a_comparison_that_cannot_be_saved_still_reports(base_config, worker):
+    from agent.evals import results_dir
+
+    results_dir().parent.mkdir(parents=True, exist_ok=True)
+    results_dir().write_text("in the way", encoding="utf-8")
+    out = et.compare_config({"learning.reflexion": True}, specs=_specs(), save=True)
+    assert out["delta"] == 0.5
+    assert "results_path" not in out

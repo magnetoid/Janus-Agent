@@ -144,3 +144,22 @@ def test_errors_and_unknown_costs_are_shown(monkeypatch, capsys):
 def test_bundled_is_accepted():
     ns = _parser().parse_args(["ab", "--bundled", "--set", "agent.max_turns=7"])
     assert ns.bundled is True
+
+
+def test_ab_saves_the_comparison_and_says_where(monkeypatch, capsys):
+    _setup_specs()
+    seen = {}
+
+    def fake(overrides, **kwargs):
+        seen.update(kwargs)
+        out = _fake_result(overrides)
+        out["base"]["passing_runs"] = 1
+        return dict(out, results_path="/somewhere/ab.json")
+
+    monkeypatch.setattr(et, "compare_config", fake)
+    ns = _parser().parse_args(["ab", "--set", "learning.reflexion=true"])
+    assert ns.func(ns) == 0
+    assert seen["save"] is True
+    shown = capsys.readouterr().out
+    assert "/somewhere/ab.json" in shown
+    assert "1/2" in shown  # runs passed, beside pass^k

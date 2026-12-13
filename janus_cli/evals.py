@@ -308,17 +308,18 @@ def _cmd_ab(args) -> int:
           f"{len(specs)} spec(s) x {trials} trial(s) x 2 arms = "
           f"{len(specs) * trials * 2} agent runs, each in a fresh home")
     try:
-        out = et.compare_config(overrides, specs=specs, trials=trials, on_progress=print)
+        out = et.compare_config(overrides, specs=specs, trials=trials, on_progress=print, save=True)
     except ValueError as exc:
         print(f"evals: ab failed — {exc}", file=sys.stderr)
         return 1
     for key in out.get("unknown_keys") or []:
         print(f"evals: warning — {key} is not a known setting; check the spelling",
               file=sys.stderr)
-    print(f"{'':10}{'pass^k':>8}{'false-done':>12}{'cost $':>10}{'$/pass':>10}{'horizon':>9}")
+    print(f"{'':10}{'pass^k':>8}{'runs':>8}{'false-done':>12}{'cost $':>10}{'$/pass':>10}{'horizon':>9}")
     for arm in ("base", "variant"):
         a = out[arm]
-        print(f"{arm:10}{_fmt(a['pass_rate'], '.2f'):>8}{_fmt(a['false_done_rate'], '.2f'):>12}"
+        runs = f"{a.get('passing_runs', '?')}/{a['runs']}"
+        print(f"{arm:10}{_fmt(a['pass_rate'], '.2f'):>8}{runs:>8}{_fmt(a['false_done_rate'], '.2f'):>12}"
               f"{_fmt(a['cost_usd'], '.4f'):>10}{_fmt(a['cost_per_pass'], '.4f'):>10}"
               f"{_fmt(a['horizon_minutes'], '.0f'):>9}")
     for arm in ("base", "variant"):
@@ -332,6 +333,8 @@ def _cmd_ab(args) -> int:
     flips = {n: v for n, v in out["per_eval"].items() if v["base"] != v["variant"]}
     for name, v in sorted(flips.items()):
         print(f"  {name}: {v['base']:.2f} -> {v['variant']:.2f}")
+    if out.get("results_path"):
+        print(f"saved: {out['results_path']}")
     return 0
 
 
