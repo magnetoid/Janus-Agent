@@ -29,11 +29,11 @@
 # continue-on-error. A gate people are allowed to ignore is not a gate, and
 # re-softening it silently restores the baseline this replaced.
 #
-#   * typecheck     — INFORMATIONAL: `ty check` over shipped code (tests/ and
-#                     optional-skills/ excluded in pyproject). ~4.1k
-#                     diagnostics today, so it reports the count in the job
-#                     summary instead of failing; make it a hard gate once
-#                     the count is driven to zero, not before.
+#   * typecheck     — HARD gate per file: `ty check` over shipped code (tests/
+#                     and optional-skills/ excluded in pyproject). A file that
+#                     passed must keep passing; the ones that had errors before
+#                     the rule are in scripts/type_errors.txt, which only gets
+#                     shorter. The total count goes to the job summary.
 # Deliberately NOT here yet: `janus evals gate --fail-closed` (needs
 # execution-based checks + a persistent trend store).
 
@@ -74,9 +74,6 @@ jobs:
   typecheck:
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Visibility, not a gate (see header): green while ty runs cleanly, with
-    # the count in the step summary; red only if ty itself crashes.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
       - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
@@ -84,10 +81,9 @@ jobs:
           python-version: "3.11"
       - name: Install (full extras + dev)
         # Full extras so optional imports resolve instead of inflating the
-        # count with unresolved-import noise.
-        run: |
-          uv venv .venv --python 3.11
-          uv pip install -e ".[all,dev]" --python .venv/bin/python
+        # count with unresolved-import noise. From the lock file: a new release
+        # of some package must not change the types under an unrelated PR.
+        run: uv sync --locked --python 3.11 --extra all --extra dev
       - name: ty check
         run: |
           set +e
@@ -103,12 +99,13 @@ jobs:
             grep -oE '(error|warning)\[[a-z-]+\]' ty.txt | sort | uniq -c | sort -rn | head -15 \
               | awk '{print "| `" $2 "` | " $1 " |"}'
           } >> "$GITHUB_STEP_SUMMARY"
-          echo "::notice::ty check: ${total} diagnostics (informational, see the job summary)"
           # ty exits 1 when it finds diagnostics: expected until the count is
-          # zero, so it must not turn the check red. Fail only when ty itself
-          # broke (exit >= 2, or a panic that leaves the count incomplete).
+          # zero, the next step decides about those. Fail here only when ty
+          # itself broke (exit >= 2, or a panic that leaves the count incomplete).
           if grep -q 'panic' ty.txt; then echo "::error::ty panicked; the count is incomplete"; exit 1; fi
           if [ "$status" -ge 2 ]; then cat ty.txt | tail -20; exit "$status"; fi
+      - name: No new file with type errors (the list of older ones only shrinks)
+        run: .venv/bin/python scripts/check_type_errors.py ty.txt
 
   tests-changed:
     runs-on: ubuntu-latest
