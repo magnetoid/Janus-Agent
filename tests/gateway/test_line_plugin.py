@@ -674,3 +674,23 @@ class TestMessageTypeMapping:
     def test_unknown_type_falls_back_to_text(self):
         MessageType = _line.MessageType
         assert _line._LINE_MESSAGE_TYPES.get("flex", MessageType.TEXT) == MessageType.TEXT
+
+
+def test_setup_saves_the_answers_and_keeps_what_was_left_empty(monkeypatch):
+    from janus_cli.config import load_env, save_env_value
+
+    save_env_value("LINE_CHANNEL_SECRET", "old-secret")
+    for var in ("LINE_CHANNEL_ACCESS_TOKEN", "LINE_PUBLIC_URL", "LINE_ALLOWED_USERS"):
+        monkeypatch.delenv(var, raising=False)
+    secrets = iter(["new-token", ""])
+    answers = iter(["https://example.test", "U1,U2"])
+    monkeypatch.setattr("janus_cli.secret_prompt.masked_secret_prompt", lambda prompt: next(secrets))
+    monkeypatch.setattr("builtins.input", lambda prompt: next(answers))
+
+    _line.interactive_setup()
+
+    saved = load_env()
+    assert saved["LINE_CHANNEL_ACCESS_TOKEN"] == "new-token"
+    assert saved["LINE_CHANNEL_SECRET"] == "old-secret"
+    assert saved["LINE_PUBLIC_URL"] == "https://example.test"
+    assert saved["LINE_ALLOWED_USERS"] == "U1,U2"

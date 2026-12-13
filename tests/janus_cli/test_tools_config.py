@@ -1317,3 +1317,18 @@ def test_every_session_that_can_delegate_can_also_manage_its_subagents(builtin_t
         tools = set(resolve_toolset(name))
         if "delegate_task" in tools:
             assert controls <= tools, name
+
+
+@pytest.mark.parametrize("key, package", [("kittentts", "kittentts"), ("piper", "piper"), ("ddgs", "ddgs")])
+def test_install_that_takes_too_long_tells_how_to_do_it_by_hand(key, package, monkeypatch, capsys):
+    import subprocess
+    import sys
+
+    def too_slow(args, timeout):
+        raise subprocess.TimeoutExpired(args, timeout)
+
+    monkeypatch.setitem(sys.modules, package, None)  # not installed
+    monkeypatch.setattr("janus_cli.tools_config._pip_install", too_slow)
+    _run_post_setup(key)
+    out = capsys.readouterr().out
+    assert "timed out" in out and "Run manually" in out
