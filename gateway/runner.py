@@ -16929,6 +16929,799 @@ class GatewayRunner:
 
         return voice_ack_callback, _voice_ack_guild
 
+    def _title_session_after_turn(
+        self, source: SessionSource, agent: Any, effective_session_id: str, message: str,
+        final_response: str, result_holder: list,
+    ) -> None:
+        """Give the session a title after its first exchange, without blocking."""
+        # Auto-generate session title after first exchange (non-blocking)
+        if final_response and self._session_db:
+            try:
+                from agent.title_generator import maybe_auto_title
+                all_msgs = result_holder[0].get("messages", []) if result_holder[0] else []
+                # In Gateway mode, auto-title failures must NOT be
+                # surfaced as user-visible messages (fixes #23246).
+                # Log them at debug level only — they are not actionable
+                # to the end user. CLI mode keeps the existing behaviour
+                # via the agent's _emit_auxiliary_failure path.
+                def _title_failure_cb(task: str, exc: BaseException) -> None:
+                    logger.debug(
+                        "Gateway auto-title failure suppressed (not user-visible): %s: %s",
+                        task, exc,
+                    )
+                maybe_auto_title_kwargs = {
+                    "failure_callback": _title_failure_cb,
+                    "main_runtime": {
+                        "model": getattr(agent, "model", None),
+                        "provider": getattr(agent, "provider", None),
+                        "base_url": getattr(agent, "base_url", None),
+                        "api_key": getattr(agent, "api_key", None),
+                        "api_mode": getattr(agent, "api_mode", None),
+                    } if agent else None,
+                }
+                if self._is_telegram_topic_lane(source):
+                    maybe_auto_title_kwargs["title_callback"] = lambda title: self._schedule_telegram_topic_title_rename(
+                        source,
+                        effective_session_id,
+                        title,
+                    )
+                maybe_auto_title(
+                    self._session_db,
+                    effective_session_id,
+                    message,
+                    final_response,
+                    all_msgs,
+                    **maybe_auto_title_kwargs,
+                )
+            except Exception:
+                pass
+
+    def _follow_session_split(
+        self, source: SessionSource, agent: Any, session_id: str, session_key: str,
+    ) -> bool:
+        """Point the session at the one that compression created; True if it did."""
+        _session_was_split = False
+        if agent and session_key and hasattr(agent, 'session_id') and agent.session_id != session_id:
+            _session_was_split = True
+            logger.info(
+                "Session split detected: %s → %s (compression)",
+                session_id, agent.session_id,
+            )
+            entry = self.session_store._entries.get(session_key)
+            if entry:
+                entry.session_id = agent.session_id
+                self.session_store._save()
+
+            # If this is a Telegram DM and source.thread_id was lost during
+            # the session split (synthetic / recovered event), restore it
+            # from the binding so _thread_metadata_for_source produces the
+            # correct message_thread_id instead of routing to the General
+            # thread.  Failure here is non-fatal — we log and continue;
+            # worst case the message lands in General, which is the
+            # pre-fix behaviour.
+            if (
+                getattr(source, "platform", None) == Platform.TELEGRAM
+                and getattr(source, "chat_type", None) == "dm"
+                and getattr(source, "thread_id", None) is None
+                and self._session_db is not None
+            ):
+                try:
+                    _binding = self._session_db.get_telegram_topic_binding_by_session(
+                        session_id=agent.session_id,
+                    )
+                    if _binding and _binding.get("thread_id"):
+                        source.thread_id = str(_binding["thread_id"])
+                        logger.debug(
+                            "Restored source.thread_id=%s from binding after session split %s → %s",
+                            source.thread_id,
+                            session_id,
+                            agent.session_id,
+                        )
+                except Exception:
+                    logger.debug(
+                        "Failed to restore thread_id from binding after session split",
+                        exc_info=True,
+                    )
+
+        return _session_was_split
+
+    @staticmethod
+    def _append_media_tags(
+        final_response: str, result: dict, agent_history: list, _history_media_paths: set,
+    ) -> str:
+        """Add files that this turn's tools made and the answer does not mention."""
+        # Scan tool results for MEDIA:<path> tags that need to be delivered
+        # as native audio/file attachments.  The TTS tool embeds MEDIA: tags
+        # in its JSON response, but the model's final text reply usually
+        # doesn't include them.  We collect unique tags from tool results and
+        # append any that aren't already present in the final response, so the
+        # adapter's extract_media() can find and deliver the files exactly once.
+        #
+        # Scope the scan to THIS turn's tool results only. ``agent_history``
+        # was passed into run_conversation as ``conversation_history``, so the
+        # agent's returned ``messages`` list is ``agent_history`` followed by
+        # the messages produced this turn. Slicing at ``len(agent_history)``
+        # isolates the current turn precisely, so a stale MEDIA: path emitted
+        # by a tool several turns earlier (still present in the full message
+        # list) can never leak onto a later text-only reply. (Fixes #34608)
+        #
+        # Path-based deduplication against _history_media_paths (collected
+        # before run_conversation) is retained as a secondary guard. It is
+        # also the sole guard on the fallback branch taken when mid-run
+        # context compression shrinks the message list below the original
+        # history length, preserving the compression-safe behaviour of #160.
+        if "MEDIA:" not in final_response:
+            media_tags, has_voice_directive = _collect_auto_append_media_tags(
+                result.get("messages", []),
+                history_offset=len(agent_history),
+                history_media_paths=_history_media_paths,
+            )
+
+            if media_tags:
+                seen = set()
+                unique_tags = []
+                for tag in media_tags:
+                    if tag not in seen:
+                        seen.add(tag)
+                        unique_tags.append(tag)
+                if has_voice_directive:
+                    unique_tags.insert(0, "[[audio_as_voice]]")
+                final_response = final_response + "\n" + "\n".join(unique_tags)
+
+        return final_response
+
+    def _run_marked_turn(
+        self, agent: Any, session_key: str, _api_run_message: Any, _conversation_kwargs: dict,
+    ) -> dict:
+        """Run the agent while the session is marked as having a turn running."""
+        # Durable "turn running" marker: if the process dies before
+        # it is cleared, startup auto-resume continues this turn.
+        _turn_token = None
+        _turn_heartbeat_stop = threading.Event()
+        if session_key:
+            try:
+                _turn_token = self.session_store.mark_turn_in_flight(session_key)
+            except Exception as _e:
+                logger.debug("mark_turn_in_flight failed for %s: %s", session_key, _e)
+        if _turn_token:
+            _store, _key, _tok = self.session_store, session_key, _turn_token
+
+            def _turn_heartbeat():
+                while not _turn_heartbeat_stop.wait(TURN_IN_FLIGHT_HEARTBEAT_S):
+                    try:
+                        if not _store.touch_turn_in_flight(_key, _tok):
+                            return
+                    except Exception:
+                        return
+
+            threading.Thread(target=_turn_heartbeat, daemon=True,
+                             name="turn-in-flight-heartbeat").start()
+        try:
+            result = agent.run_conversation(_api_run_message, **_conversation_kwargs)
+        finally:
+            _turn_heartbeat_stop.set()
+            if _turn_token:
+                try:
+                    self.session_store.end_turn_in_flight(session_key, _turn_token)
+                except Exception as _e:
+                    logger.debug("end_turn_in_flight failed for %s: %s", session_key, _e)
+
+        return result
+
+    def _attach_native_images(
+        self, session_key: str, message: str,
+    ) -> Any:
+        """The user's message, with the images waiting for this session (if any)."""
+        # If _prepare_inbound_message_text buffered image paths for native
+        # attachment, wrap the user turn as an OpenAI-style multimodal
+        # content list. Consume-and-clear so subsequent turns on the same
+        # runner instance don't re-attach stale images.
+        _native_imgs = self._consume_pending_native_image_paths(session_key)
+        if _native_imgs:
+            try:
+                from agent.image_routing import build_native_content_parts
+                _parts, _skipped = build_native_content_parts(
+                    message,
+                    _native_imgs,
+                )
+                if _skipped:
+                    logger.warning(
+                        "Native image attachment: skipped %d unreadable path(s): %s",
+                        len(_skipped), _skipped,
+                    )
+                if any(p.get("type") == "image_url" for p in _parts):
+                    _run_message: Any = _parts
+                else:
+                    # All images failed to read — fall back to plain text.
+                    _run_message = message
+            except Exception as _img_exc:
+                logger.warning(
+                    "Native image attachment failed, falling back to text: %s",
+                    _img_exc,
+                )
+                _run_message = message
+        else:
+            _run_message = message
+
+        return _run_message
+
+    def _prepend_turn_notes(
+        self, message: str, session_key: str, history: List[Dict[str, Any]], agent_history: list,
+    ) -> str:
+        """Put system notes before the message: model switch, interrupted turn, skills reload."""
+        # Prepend pending model switch note so the model knows about the switch
+        _pending_notes = getattr(self, '_pending_model_notes', {})
+        _msn = _pending_notes.pop(session_key, None) if session_key else None
+        if _msn:
+            message = _msn + "\n\n" + message
+
+        # Auto-continue: if the loaded history ends with a tool result,
+        # the previous agent turn was interrupted mid-work (gateway
+        # restart, crash, SIGTERM).  Prepend a system note so the model
+        # finishes processing the pending tool results before addressing
+        # the user's new message.  (#4493)
+        #
+        # Session-level resume_pending (set on drain-timeout shutdown)
+        # escalates the wording — the transcript's last role may be
+        # anything (tool, assistant with unfinished work, etc.), so we
+        # give a stronger, reason-aware instruction that subsumes the
+        # tool-tail case.
+        #
+        # Freshness gate (#16802): both branches are gated on the age
+        # of the last persisted transcript row.  That is the correct
+        # "when did we last do anything here" signal for both the
+        # resume_pending path (restart watchdog) and the tool-tail
+        # path (in-flight tool loop killed).  We read ``history[-1]``
+        # here because ``agent_history`` has already stripped the
+        # ``timestamp`` field off tool/tool_call rows for API purity
+        # (see the `k != "timestamp"` filter above).  Rows without a
+        # timestamp (legacy transcripts) are treated as fresh so the
+        # historical auto-continue behaviour is preserved.
+        _freshness_window = _auto_continue_freshness_window()
+        _interruption_is_fresh = _is_fresh_gateway_interruption(
+            _last_transcript_timestamp(history),
+            window_secs=_freshness_window,
+        )
+
+        _resume_entry = None
+        if session_key:
+            try:
+                _resume_entry = self.session_store._entries.get(session_key)
+            except Exception:
+                _resume_entry = None
+        _is_resume_pending = bool(
+            _resume_entry is not None
+            and getattr(_resume_entry, "resume_pending", False)
+            and _interruption_is_fresh
+        )
+        _has_fresh_tool_tail = bool(
+            agent_history
+            and agent_history[-1].get("role") == "tool"
+            and _interruption_is_fresh
+        )
+
+        if _is_resume_pending:
+            _reason_phrase = resume_reason_phrase(getattr(_resume_entry, "resume_reason", None))
+            message = (
+                f"[System note: Your previous turn in this session was interrupted "
+                f"by {_reason_phrase}. The conversation history below is intact. "
+                f"If it contains unfinished tool result(s), process them first and "
+                f"summarize what was accomplished, then address the user's new "
+                f"message below.]\n\n"
+                + message
+            )
+        elif _has_fresh_tool_tail:
+            message = (
+                "[System note: Your previous turn was interrupted before you could "
+                "process the last tool result(s). The conversation history contains "
+                "tool outputs you haven't responded to yet. Please finish processing "
+                "those results and summarize what was accomplished, then address the "
+                "user's new message below.]\n\n"
+                + message
+            )
+
+        # Consume one-shot /reload-skills note (if the user ran
+        # /reload-skills since their last turn in this session). Same
+        # queue pattern as CLI: prepend to the NEXT user message, then
+        # clear. Nothing was written to the transcript out-of-band, so
+        # message alternation stays intact.
+        _pending_notes = getattr(self, "_pending_skills_reload_notes", None)
+        if _pending_notes and session_key and session_key in _pending_notes:
+            _srn = _pending_notes.pop(session_key, None)
+            if _srn:
+                message = _srn + "\n\n" + message
+
+        return message
+
+    @staticmethod
+    def _make_approval_callback(
+        _status_adapter: Any, _status_chat_id: str, _status_thread_metadata: Any,
+        _loop_for_step: asyncio.AbstractEventLoop, _approval_session_key: str,
+    ) -> Callable:
+        """Asks the user to approve a command; called from the agent's thread."""
+        def _approval_notify_sync(approval_data: dict) -> None:
+            """Send the approval request to the user from the agent thread.
+
+                If the adapter supports interactive button-based approvals
+                (e.g. Discord's ``send_exec_approval``), use that for a richer
+                UX.  Otherwise fall back to a plain text message with
+                ``/approve`` instructions.
+                """
+            # Pause the typing indicator while the agent waits for
+            # user approval.  Critical for Slack's Assistant API where
+            # assistant_threads_setStatus disables the compose box — the
+            # user literally cannot type /approve while "is thinking..."
+            # is active.  The approval message send auto-clears the Slack
+            # status; pausing prevents _keep_typing from re-setting it.
+            # Typing resumes in _handle_approve_command/_handle_deny_command.
+            _status_adapter.pause_typing_for_chat(_status_chat_id)
+
+            cmd = approval_data.get("command", "")
+            desc = approval_data.get("description", "dangerous command")
+
+            # Prefer button-based approval when the adapter supports it.
+            # Check the *class* for the method, not the instance — avoids
+            # false positives from MagicMock auto-attribute creation in tests.
+            if getattr(type(_status_adapter), "send_exec_approval", None) is not None:
+                try:
+                    _approval_fut = safe_schedule_threadsafe(
+                        _status_adapter.send_exec_approval(
+                            chat_id=_status_chat_id,
+                            command=cmd,
+                            session_key=_approval_session_key,
+                            description=desc,
+                            # The request id lets a button resolve exactly
+                            # this prompt (tools.approval scoping).
+                            metadata={**(_status_thread_metadata or {}),
+                                      "approval_request_id": approval_data.get("request_id")},
+                        ),
+                        _loop_for_step,
+                        logger=logger,
+                        log_message="send_exec_approval scheduling error",
+                    )
+                    if _approval_fut is None:
+                        raise RuntimeError("send_exec_approval: loop unavailable")
+                    _approval_result = _approval_fut.result(timeout=15)
+                    if _approval_result.success:
+                        return
+                    logger.warning(
+                        "Button-based approval failed (send returned error), falling back to text: %s",
+                        _approval_result.error,
+                    )
+                except Exception as _e:
+                    logger.warning(
+                        "Button-based approval failed, falling back to text: %s", _e
+                    )
+
+            # Fallback: plain text approval prompt
+            cmd_preview = cmd[:200] + "..." if len(cmd) > 200 else cmd
+            msg = (
+                f"⚠️ **Dangerous command requires approval:**\n"
+                f"```\n{cmd_preview}\n```\n"
+                f"Reason: {desc}\n\n"
+                f"Reply `/approve` to execute, `/approve session` to approve this pattern "
+                f"for the session, `/approve always` to approve permanently, or `/deny` to cancel."
+            )
+            try:
+                _approval_send_fut = safe_schedule_threadsafe(
+                    _status_adapter.send(
+                        _status_chat_id,
+                        msg,
+                        metadata=_status_thread_metadata,
+                    ),
+                    _loop_for_step,
+                    logger=logger,
+                    log_message="Approval text-send scheduling error",
+                )
+                if _approval_send_fut is not None:
+                    _approval_send_fut.result(timeout=15)
+            except Exception as _e:
+                logger.error("Failed to send approval request: %s", _e)
+
+        return _approval_notify_sync
+
+    @staticmethod
+    def _media_paths_in_history(
+        agent_history: list,
+    ) -> set:
+        """Paths of files that earlier turns have already delivered."""
+        # Collect MEDIA paths already in history so we can exclude them
+        # from the current turn's extraction. This is compression-safe:
+        # even if the message list shrinks, we know which paths are old.
+        _history_media_paths: set = set()
+        for _hm in agent_history:
+            if _hm.get("role") in {"tool", "function"}:
+                _hc = _hm.get("content", "")
+                if "MEDIA:" in _hc:
+                    _TOOL_MEDIA_RE = re.compile(
+                        r'MEDIA:((?:[A-Za-z]:[/\\]|/|~\/)\S+\.(?:png|jpe?g|gif|webp|'
+                        r'mp4|mov|avi|mkv|webm|ogg|opus|mp3|wav|m4a|'
+                        r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
+                        r'txt|csv|apk|ipa))',
+                        re.IGNORECASE
+                    )
+                    for _match in _TOOL_MEDIA_RE.finditer(_hc):
+                        _p = _match.group(1).strip().rstrip('",}')
+                        if _p:
+                            _history_media_paths.add(_p)
+
+        return _history_media_paths
+
+    @staticmethod
+    def _make_clarify_callback(
+        _status_adapter: Any, _status_chat_id: str, _status_thread_metadata: Any,
+        _loop_for_step: asyncio.AbstractEventLoop, session_key: str,
+    ) -> Callable:
+        """The agent's clarify_callback: asks the user and waits for the answer."""
+        # ------------------------------------------------------------------
+        # Clarify callback: present a clarify prompt and block on a response.
+        #
+        # Runs on the agent's worker thread (see clarify_tool's synchronous
+        # callback contract).  Bridges sync→async by scheduling the
+        # adapter's send_clarify on the gateway event loop, then blocks on
+        # the clarify primitive's threading.Event with a configurable
+        # timeout.  Returns the user's response string, or a sentinel
+        # explaining that no response arrived (so the agent can adapt
+        # rather than hang forever).
+        # ------------------------------------------------------------------
+        def _clarify_callback_sync(question: str, choices) -> str:
+            from tools import clarify_gateway as _clarify_mod
+            import uuid as _uuid
+
+            if not _status_adapter:
+                return ""
+
+            clarify_id = _uuid.uuid4().hex[:10]
+            _clarify_mod.register(
+                clarify_id=clarify_id,
+                session_key=session_key or "",
+                question=question,
+                choices=list(choices) if choices else None,
+            )
+
+            # Pause typing — like approval, we don't want a "thinking..."
+            # status to obscure the prompt or block the user from typing
+            # an "Other" response on platforms that disable input while
+            # typing is active (Slack Assistant API).
+            try:
+                _status_adapter.pause_typing_for_chat(_status_chat_id)
+            except Exception:
+                pass
+
+            send_ok = False
+            fut = safe_schedule_threadsafe(
+                _status_adapter.send_clarify(
+                    chat_id=_status_chat_id,
+                    question=question,
+                    choices=list(choices) if choices else None,
+                    clarify_id=clarify_id,
+                    session_key=session_key or "",
+                    metadata=_status_thread_metadata,
+                ),
+                _loop_for_step,
+                logger=logger,
+                log_message="Clarify send failed to schedule",
+            )
+            if fut is None:
+                send_ok = False
+            else:
+                try:
+                    result = fut.result(timeout=15)
+                    send_ok = bool(getattr(result, "success", False))
+                except Exception as exc:
+                    logger.warning("Clarify send failed: %s", exc)
+                    send_ok = False
+
+            if not send_ok:
+                # Couldn't deliver the prompt — clean up and return
+                # sentinel so the agent can fall back to a sensible
+                # default rather than hanging.
+                _clarify_mod.clear_session(session_key or "")
+                return "[clarify prompt could not be delivered]"
+
+            timeout = _clarify_mod.get_clarify_timeout()
+            response = _clarify_mod.wait_for_response(clarify_id, timeout=float(timeout))
+            if response is None or response == "":
+                # Timeout or session-boundary cancellation
+                return f"[user did not respond within {int(timeout / 60)}m]"
+            return response
+
+        return _clarify_callback_sync
+
+    @staticmethod
+    def _attach_background_review(
+        agent: Any, _status_adapter: Any, _status_chat_id: str, _status_thread_metadata: Any,
+        _loop_for_step: asyncio.AbstractEventLoop, session_key: str, run_generation: Optional[int],
+        _run_still_current: Callable[[], bool],
+    ) -> None:
+        """Send background-review messages to the chat, but only after the answer."""
+        _bg_review_release = threading.Event()
+        _bg_review_pending: list[str] = []
+        _bg_review_pending_lock = threading.Lock()
+
+        def _deliver_bg_review_message(message: str) -> None:
+            if not _status_adapter or not _run_still_current():
+                return
+            safe_schedule_threadsafe(
+                _status_adapter.send(
+                    _status_chat_id,
+                    message,
+                    metadata=_status_thread_metadata,
+                ),
+                _loop_for_step,
+                logger=logger,
+                log_message="background_review_callback scheduling error",
+            )
+
+        def _release_bg_review_messages() -> None:
+            _bg_review_release.set()
+            with _bg_review_pending_lock:
+                pending = list(_bg_review_pending)
+                _bg_review_pending.clear()
+            for queued in pending:
+                _deliver_bg_review_message(queued)
+
+        # Background review delivery — send "💾 Memory updated" etc. to user
+        def _bg_review_send(message: str) -> None:
+            if not _status_adapter or not _run_still_current():
+                return
+            if not _bg_review_release.is_set():
+                with _bg_review_pending_lock:
+                    if not _bg_review_release.is_set():
+                        _bg_review_pending.append(message)
+                        return
+            _deliver_bg_review_message(message)
+
+        agent.background_review_callback = _bg_review_send
+        # Register the release hook on the adapter so base.py's finally
+        # block can fire it after delivering the main response.
+        if _status_adapter and session_key:
+            if getattr(type(_status_adapter), "register_post_delivery_callback", None) is not None:
+                _status_adapter.register_post_delivery_callback(
+                    session_key,
+                    _release_bg_review_messages,
+                    generation=run_generation,
+                )
+            else:
+                _pdc = getattr(_status_adapter, "_post_delivery_callbacks", None)
+                if _pdc is not None:
+                    _pdc[session_key] = _release_bg_review_messages
+
+    def _make_notice_callback(
+        self, source: SessionSource, _status_adapter: Any,
+        _loop_for_step: asyncio.AbstractEventLoop, _run_still_current: Callable[[], bool],
+    ) -> Callable:
+        """The agent's notice_callback: sends a notice as its own message."""
+        # Out-of-band agent notices. Messaging has no persistent status
+        # bar, so each notice is a standalone push: render to a single
+        # plaintext line and deliver via the shared _deliver_platform_notice
+        # rail (honors private/public + thread metadata). Fires from the
+        # agent's sync worker thread, so we hop onto the gateway loop with
+        # safe_schedule_threadsafe — same pattern as _status_callback_sync.
+        # The clear callback is a no-op: a sent platform message can't be
+        # cleanly retracted.
+        def _notice_callback_sync(notice) -> None:
+            if not _status_adapter or not _run_still_current():
+                return
+            try:
+                line = render_notice_line(notice)
+            except Exception:
+                logger.debug("render_notice_line failed", exc_info=True)
+                return
+            if not line:
+                return
+            safe_schedule_threadsafe(
+                self._deliver_platform_notice(source, line),
+                _loop_for_step,
+                logger=logger,
+                log_message="notice_callback delivery scheduling error",
+            )
+
+        return _notice_callback_sync
+
+    def _agent_for_turn(
+        self, turn_route: dict, source: SessionSource, session_id: str, session_key: str,
+        user_config: dict, platform_key: str, enabled_toolsets: list, disabled_toolsets: Any,
+        combined_ephemeral: str, max_iterations: int, reasoning_config: Any, pr: dict,
+        _interrupt_depth: int,
+    ) -> Any:
+        """The session's cached agent if its settings still match, else a new one."""
+        from run_agent import AIAgent
+        # Check agent cache — reuse the AIAgent from the previous message
+        # in this session to preserve the frozen system prompt and tool
+        # schemas for prompt cache hits.
+        _sig = self._agent_config_signature(
+            turn_route["model"],
+            turn_route["runtime"],
+            enabled_toolsets,
+            combined_ephemeral,
+            cache_keys=self._extract_cache_busting_config(user_config),
+            user_id=getattr(source, "user_id", None),
+            user_id_alt=getattr(source, "user_id_alt", None),
+        )
+        agent = None
+        _cache_lock = getattr(self, "_agent_cache_lock", None)
+        _cache = getattr(self, "_agent_cache", None)
+        if _cache_lock and _cache is not None:
+            with _cache_lock:
+                cached = _cache.get(session_key)
+                if cached and self._cached_agent_matches_turn(
+                    cached,
+                    _sig,
+                    turn_route["model"],
+                    turn_route["runtime"].get("provider") or "",
+                ):
+                    agent = cached[0]
+                    # Promote a post-/model switched: marker to the real
+                    # config hash so later turns hit the normal path.
+                    if cached[1] != _sig:
+                        _cache[session_key] = (agent, _sig)
+                    # Refresh LRU order so the cap enforcement evicts
+                    # truly-oldest entries, not the one we just used.
+                    if hasattr(_cache, "move_to_end"):
+                        try:
+                            _cache.move_to_end(session_key)
+                        except KeyError:
+                            pass
+                    self._init_cached_agent_for_turn(agent, _interrupt_depth)
+                    logger.debug("Reusing cached agent for session %s", session_key)
+
+        if agent is None:
+            # Config changed or first message — create fresh agent
+            agent = AIAgent(
+                model=turn_route["model"],
+                **turn_route["runtime"],
+                max_iterations=max_iterations,
+                quiet_mode=True,
+                verbose_logging=False,
+                enabled_toolsets=enabled_toolsets,
+                disabled_toolsets=disabled_toolsets,
+                ephemeral_system_prompt=combined_ephemeral or None,
+                prefill_messages=self._prefill_messages or None,
+                reasoning_config=reasoning_config,
+                service_tier=self._service_tier,
+                request_overrides=turn_route.get("request_overrides"),
+                providers_allowed=pr.get("only"),
+                providers_ignored=pr.get("ignore"),
+                providers_order=pr.get("order"),
+                provider_sort=pr.get("sort"),
+                provider_require_parameters=pr.get("require_parameters", False),
+                provider_data_collection=pr.get("data_collection"),
+                session_id=session_id,
+                platform=platform_key,
+                user_id=source.user_id,
+                user_id_alt=source.user_id_alt,
+                user_name=source.user_name,
+                chat_id=source.chat_id,
+                chat_name=source.chat_name,
+                chat_type=source.chat_type,
+                thread_id=source.thread_id,
+                gateway_session_key=session_key,
+                session_db=self._session_db,
+                fallback_model=self._fallback_model,
+            )
+            if _cache_lock and _cache is not None:
+                with _cache_lock:
+                    _cache[session_key] = (agent, _sig)
+                    self._enforce_agent_cache_cap()
+            logger.debug("Created new agent for session %s (sig=%s)", session_key, _sig)
+
+        return agent
+
+    def _set_up_streaming(
+        self, source: SessionSource, user_config: dict, platform_key: str,
+        interim_assistant_messages_enabled: bool, stream_consumer_holder: list, progress_queue: Any,
+        event_message_id: Optional[str], _status_adapter: Any, _status_chat_id: str, _status_thread_metadata: Any,
+        _loop_for_step: asyncio.AbstractEventLoop, _run_still_current: Callable[[], bool],
+    ) -> tuple:
+        """Create the stream consumer if wanted, and the two callbacks that feed it."""
+        from gateway.display_config import resolve_display_setting
+        # Set up stream consumer for token streaming or interim commentary.
+        _stream_consumer = None
+        _stream_delta_cb = None
+        _scfg = getattr(getattr(self, 'config', None), 'streaming', None)
+        if _scfg is None:
+            from gateway.config import StreamingConfig
+            _scfg = StreamingConfig()
+
+        # Per-platform streaming gate: display.platforms.<plat>.streaming
+        # can disable streaming for specific platforms even when the global
+        # streaming config is enabled.
+        _plat_streaming = resolve_display_setting(
+            user_config, platform_key, "streaming"
+        )
+        # None = no per-platform override → follow global config
+        _streaming_enabled = (
+            _scfg.enabled and _scfg.transport != "off"
+            if _plat_streaming is None
+            else bool(_plat_streaming)
+        )
+        _want_stream_deltas = _streaming_enabled
+        _want_interim_messages = interim_assistant_messages_enabled
+        _want_interim_consumer = _want_interim_messages
+        if _want_stream_deltas or _want_interim_consumer:
+            try:
+                from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
+                _adapter = self.adapters.get(source.platform)
+                if _adapter:
+                    # Platforms that don't support editing sent messages
+                    # (e.g. QQ, WeChat) should skip streaming entirely —
+                    # without edit support, the consumer sends a partial
+                    # first message that can never be updated, resulting in
+                    # duplicate messages (partial + final).
+                    _adapter_supports_edit = getattr(_adapter, "SUPPORTS_MESSAGE_EDITING", True)
+                    if not _adapter_supports_edit:
+                        raise RuntimeError("skip streaming for non-editable platform")
+                    _effective_cursor = _scfg.cursor
+                    # Some Matrix clients render the streaming cursor
+                    # as a visible tofu/white-box artifact.  Keep
+                    # streaming text on Matrix, but suppress the cursor.
+                    _buffer_only = False
+                    if source.platform == Platform.MATRIX:
+                        _effective_cursor = ""
+                        _buffer_only = True
+                    # Fresh-final applies to Telegram only — other
+                    # platforms either edit in place cheaply or don't
+                    # have the edit-timestamp-stays-stale problem.
+                    # (Ported from openclaw/openclaw#72038.)
+                    _fresh_final_secs = (
+                        float(getattr(_scfg, "fresh_final_after_seconds", 0.0) or 0.0)
+                        if source.platform == Platform.TELEGRAM
+                        else 0.0
+                    )
+                    _consumer_cfg = StreamConsumerConfig(
+                        edit_interval=_scfg.edit_interval,
+                        buffer_threshold=_scfg.buffer_threshold,
+                        cursor=_effective_cursor,
+                        buffer_only=_buffer_only,
+                        fresh_final_after_seconds=_fresh_final_secs,
+                        transport=_scfg.transport or "edit",
+                        chat_type=getattr(source, "chat_type", "") or "",
+                    )
+                    _stream_consumer = GatewayStreamConsumer(
+                        adapter=_adapter,
+                        chat_id=source.chat_id,
+                        config=_consumer_cfg,
+                        metadata=_status_thread_metadata,
+                        on_new_message=(
+                            (lambda: progress_queue.put(("__reset__",)))
+                            if progress_queue is not None
+                            else None
+                        ),
+                        initial_reply_to_id=event_message_id,
+                    )
+                    if _want_stream_deltas:
+                        def _stream_delta_cb(text: str) -> None:
+                            if _run_still_current():
+                                _stream_consumer.on_delta(text)
+                    stream_consumer_holder[0] = _stream_consumer
+            except Exception as _sc_err:
+                logger.debug("Could not set up stream consumer: %s", _sc_err)
+
+        def _interim_assistant_cb(text: str, *, already_streamed: bool = False) -> None:
+            if not _run_still_current():
+                return
+            if _stream_consumer is not None:
+                if already_streamed:
+                    _stream_consumer.on_segment_break()
+                else:
+                    _stream_consumer.on_commentary(text)
+                return
+            if already_streamed or not _status_adapter or not str(text or "").strip():
+                return
+            safe_schedule_threadsafe(
+                _status_adapter.send(
+                    _status_chat_id,
+                    text,
+                    metadata=_status_thread_metadata,
+                ),
+                _loop_for_step,
+                logger=logger,
+                log_message="interim_assistant_callback scheduling error",
+            )
+
+        return _stream_consumer, _stream_delta_cb, _interim_assistant_cb
+
     async def _run_agent(
         self,
         message: str,
@@ -16967,7 +17760,6 @@ class GatewayRunner:
                 event_message_id=event_message_id,
             )
 
-        from run_agent import AIAgent
         import queue
 
         def _run_still_current() -> bool:
@@ -17171,190 +17963,19 @@ class GatewayRunner:
             )
             self._reasoning_config = reasoning_config
             self._service_tier = self._load_service_tier()
-            # Set up stream consumer for token streaming or interim commentary.
-            _stream_consumer = None
-            _stream_delta_cb = None
-            _scfg = getattr(getattr(self, 'config', None), 'streaming', None)
-            if _scfg is None:
-                from gateway.config import StreamingConfig
-                _scfg = StreamingConfig()
-
-            # Per-platform streaming gate: display.platforms.<plat>.streaming
-            # can disable streaming for specific platforms even when the global
-            # streaming config is enabled.
-            _plat_streaming = resolve_display_setting(
-                user_config, platform_key, "streaming"
+            _stream_consumer, _stream_delta_cb, _interim_assistant_cb = self._set_up_streaming(
+                source, user_config, platform_key, interim_assistant_messages_enabled,
+                stream_consumer_holder, progress_queue, event_message_id, _status_adapter,
+                _status_chat_id, _status_thread_metadata, _loop_for_step, _run_still_current,
             )
-            # None = no per-platform override → follow global config
-            _streaming_enabled = (
-                _scfg.enabled and _scfg.transport != "off"
-                if _plat_streaming is None
-                else bool(_plat_streaming)
-            )
-            _want_stream_deltas = _streaming_enabled
-            _want_interim_messages = interim_assistant_messages_enabled
-            _want_interim_consumer = _want_interim_messages
-            if _want_stream_deltas or _want_interim_consumer:
-                try:
-                    from gateway.stream_consumer import GatewayStreamConsumer, StreamConsumerConfig
-                    _adapter = self.adapters.get(source.platform)
-                    if _adapter:
-                        # Platforms that don't support editing sent messages
-                        # (e.g. QQ, WeChat) should skip streaming entirely —
-                        # without edit support, the consumer sends a partial
-                        # first message that can never be updated, resulting in
-                        # duplicate messages (partial + final).
-                        _adapter_supports_edit = getattr(_adapter, "SUPPORTS_MESSAGE_EDITING", True)
-                        if not _adapter_supports_edit:
-                            raise RuntimeError("skip streaming for non-editable platform")
-                        _effective_cursor = _scfg.cursor
-                        # Some Matrix clients render the streaming cursor
-                        # as a visible tofu/white-box artifact.  Keep
-                        # streaming text on Matrix, but suppress the cursor.
-                        _buffer_only = False
-                        if source.platform == Platform.MATRIX:
-                            _effective_cursor = ""
-                            _buffer_only = True
-                        # Fresh-final applies to Telegram only — other
-                        # platforms either edit in place cheaply or don't
-                        # have the edit-timestamp-stays-stale problem.
-                        # (Ported from openclaw/openclaw#72038.)
-                        _fresh_final_secs = (
-                            float(getattr(_scfg, "fresh_final_after_seconds", 0.0) or 0.0)
-                            if source.platform == Platform.TELEGRAM
-                            else 0.0
-                        )
-                        _consumer_cfg = StreamConsumerConfig(
-                            edit_interval=_scfg.edit_interval,
-                            buffer_threshold=_scfg.buffer_threshold,
-                            cursor=_effective_cursor,
-                            buffer_only=_buffer_only,
-                            fresh_final_after_seconds=_fresh_final_secs,
-                            transport=_scfg.transport or "edit",
-                            chat_type=getattr(source, "chat_type", "") or "",
-                        )
-                        _stream_consumer = GatewayStreamConsumer(
-                            adapter=_adapter,
-                            chat_id=source.chat_id,
-                            config=_consumer_cfg,
-                            metadata=_status_thread_metadata,
-                            on_new_message=(
-                                (lambda: progress_queue.put(("__reset__",)))
-                                if progress_queue is not None
-                                else None
-                            ),
-                            initial_reply_to_id=event_message_id,
-                        )
-                        if _want_stream_deltas:
-                            def _stream_delta_cb(text: str) -> None:
-                                if _run_still_current():
-                                    _stream_consumer.on_delta(text)
-                        stream_consumer_holder[0] = _stream_consumer
-                except Exception as _sc_err:
-                    logger.debug("Could not set up stream consumer: %s", _sc_err)
-
-            def _interim_assistant_cb(text: str, *, already_streamed: bool = False) -> None:
-                if not _run_still_current():
-                    return
-                if _stream_consumer is not None:
-                    if already_streamed:
-                        _stream_consumer.on_segment_break()
-                    else:
-                        _stream_consumer.on_commentary(text)
-                    return
-                if already_streamed or not _status_adapter or not str(text or "").strip():
-                    return
-                safe_schedule_threadsafe(
-                    _status_adapter.send(
-                        _status_chat_id,
-                        text,
-                        metadata=_status_thread_metadata,
-                    ),
-                    _loop_for_step,
-                    logger=logger,
-                    log_message="interim_assistant_callback scheduling error",
-                )
 
             turn_route = self._resolve_turn_agent_config(message, model, runtime_kwargs)
 
-            # Check agent cache — reuse the AIAgent from the previous message
-            # in this session to preserve the frozen system prompt and tool
-            # schemas for prompt cache hits.
-            _sig = self._agent_config_signature(
-                turn_route["model"],
-                turn_route["runtime"],
-                enabled_toolsets,
-                combined_ephemeral,
-                cache_keys=self._extract_cache_busting_config(user_config),
-                user_id=getattr(source, "user_id", None),
-                user_id_alt=getattr(source, "user_id_alt", None),
+            agent = self._agent_for_turn(
+                turn_route, source, session_id, session_key, user_config, platform_key,
+                enabled_toolsets, disabled_toolsets, combined_ephemeral, max_iterations,
+                reasoning_config, pr, _interrupt_depth,
             )
-            agent = None
-            _cache_lock = getattr(self, "_agent_cache_lock", None)
-            _cache = getattr(self, "_agent_cache", None)
-            if _cache_lock and _cache is not None:
-                with _cache_lock:
-                    cached = _cache.get(session_key)
-                    if cached and self._cached_agent_matches_turn(
-                        cached,
-                        _sig,
-                        turn_route["model"],
-                        turn_route["runtime"].get("provider") or "",
-                    ):
-                        agent = cached[0]
-                        # Promote a post-/model switched: marker to the real
-                        # config hash so later turns hit the normal path.
-                        if cached[1] != _sig:
-                            _cache[session_key] = (agent, _sig)
-                        # Refresh LRU order so the cap enforcement evicts
-                        # truly-oldest entries, not the one we just used.
-                        if hasattr(_cache, "move_to_end"):
-                            try:
-                                _cache.move_to_end(session_key)
-                            except KeyError:
-                                pass
-                        self._init_cached_agent_for_turn(agent, _interrupt_depth)
-                        logger.debug("Reusing cached agent for session %s", session_key)
-
-            if agent is None:
-                # Config changed or first message — create fresh agent
-                agent = AIAgent(
-                    model=turn_route["model"],
-                    **turn_route["runtime"],
-                    max_iterations=max_iterations,
-                    quiet_mode=True,
-                    verbose_logging=False,
-                    enabled_toolsets=enabled_toolsets,
-                    disabled_toolsets=disabled_toolsets,
-                    ephemeral_system_prompt=combined_ephemeral or None,
-                    prefill_messages=self._prefill_messages or None,
-                    reasoning_config=reasoning_config,
-                    service_tier=self._service_tier,
-                    request_overrides=turn_route.get("request_overrides"),
-                    providers_allowed=pr.get("only"),
-                    providers_ignored=pr.get("ignore"),
-                    providers_order=pr.get("order"),
-                    provider_sort=pr.get("sort"),
-                    provider_require_parameters=pr.get("require_parameters", False),
-                    provider_data_collection=pr.get("data_collection"),
-                    session_id=session_id,
-                    platform=platform_key,
-                    user_id=source.user_id,
-                    user_id_alt=source.user_id_alt,
-                    user_name=source.user_name,
-                    chat_id=source.chat_id,
-                    chat_name=source.chat_name,
-                    chat_type=source.chat_type,
-                    thread_id=source.thread_id,
-                    gateway_session_key=session_key,
-                    session_db=self._session_db,
-                    fallback_model=self._fallback_model,
-                )
-                if _cache_lock and _cache is not None:
-                    with _cache_lock:
-                        _cache[session_key] = (agent, _sig)
-                        self._enforce_agent_cache_cap()
-                logger.debug("Created new agent for session %s (sig=%s)", session_key, _sig)
 
             # Per-message state — callbacks and reasoning config change every
             # turn and must not be baked into the cached agent constructor.
@@ -17366,33 +17987,14 @@ class GatewayRunner:
             )
             agent.step_callback = _step_callback_sync if _hooks_ref.loaded_hooks else None
             agent.stream_delta_callback = _stream_delta_cb
-            agent.interim_assistant_callback = _interim_assistant_cb if _want_interim_messages else None
+            agent.interim_assistant_callback = (
+                _interim_assistant_cb if interim_assistant_messages_enabled else None
+            )
             agent.status_callback = _status_callback_sync
 
-            # Out-of-band agent notices. Messaging has no persistent status
-            # bar, so each notice is a standalone push: render to a single
-            # plaintext line and deliver via the shared _deliver_platform_notice
-            # rail (honors private/public + thread metadata). Fires from the
-            # agent's sync worker thread, so we hop onto the gateway loop with
-            # safe_schedule_threadsafe — same pattern as _status_callback_sync.
-            # The clear callback is a no-op: a sent platform message can't be
-            # cleanly retracted.
-            def _notice_callback_sync(notice) -> None:
-                if not _status_adapter or not _run_still_current():
-                    return
-                try:
-                    line = render_notice_line(notice)
-                except Exception:
-                    logger.debug("render_notice_line failed", exc_info=True)
-                    return
-                if not line:
-                    return
-                safe_schedule_threadsafe(
-                    self._deliver_platform_notice(source, line),
-                    _loop_for_step,
-                    logger=logger,
-                    log_message="notice_callback delivery scheduling error",
-                )
+            _notice_callback_sync = self._make_notice_callback(
+                source, _status_adapter, _loop_for_step, _run_still_current
+            )
 
             agent.notice_callback = _notice_callback_sync
             agent.notice_clear_callback = None
@@ -17400,130 +18002,14 @@ class GatewayRunner:
             agent.service_tier = self._service_tier
             agent.request_overrides = turn_route.get("request_overrides") or {}
 
-            _bg_review_release = threading.Event()
-            _bg_review_pending: list[str] = []
-            _bg_review_pending_lock = threading.Lock()
+            self._attach_background_review(
+                agent, _status_adapter, _status_chat_id, _status_thread_metadata, _loop_for_step,
+                session_key, run_generation, _run_still_current,
+            )
 
-            def _deliver_bg_review_message(message: str) -> None:
-                if not _status_adapter or not _run_still_current():
-                    return
-                safe_schedule_threadsafe(
-                    _status_adapter.send(
-                        _status_chat_id,
-                        message,
-                        metadata=_status_thread_metadata,
-                    ),
-                    _loop_for_step,
-                    logger=logger,
-                    log_message="background_review_callback scheduling error",
-                )
-
-            def _release_bg_review_messages() -> None:
-                _bg_review_release.set()
-                with _bg_review_pending_lock:
-                    pending = list(_bg_review_pending)
-                    _bg_review_pending.clear()
-                for queued in pending:
-                    _deliver_bg_review_message(queued)
-
-            # Background review delivery — send "💾 Memory updated" etc. to user
-            def _bg_review_send(message: str) -> None:
-                if not _status_adapter or not _run_still_current():
-                    return
-                if not _bg_review_release.is_set():
-                    with _bg_review_pending_lock:
-                        if not _bg_review_release.is_set():
-                            _bg_review_pending.append(message)
-                            return
-                _deliver_bg_review_message(message)
-
-            agent.background_review_callback = _bg_review_send
-            # Register the release hook on the adapter so base.py's finally
-            # block can fire it after delivering the main response.
-            if _status_adapter and session_key:
-                if getattr(type(_status_adapter), "register_post_delivery_callback", None) is not None:
-                    _status_adapter.register_post_delivery_callback(
-                        session_key,
-                        _release_bg_review_messages,
-                        generation=run_generation,
-                    )
-                else:
-                    _pdc = getattr(_status_adapter, "_post_delivery_callbacks", None)
-                    if _pdc is not None:
-                        _pdc[session_key] = _release_bg_review_messages
-
-            # ------------------------------------------------------------------
-            # Clarify callback: present a clarify prompt and block on a response.
-            #
-            # Runs on the agent's worker thread (see clarify_tool's synchronous
-            # callback contract).  Bridges sync→async by scheduling the
-            # adapter's send_clarify on the gateway event loop, then blocks on
-            # the clarify primitive's threading.Event with a configurable
-            # timeout.  Returns the user's response string, or a sentinel
-            # explaining that no response arrived (so the agent can adapt
-            # rather than hang forever).
-            # ------------------------------------------------------------------
-            def _clarify_callback_sync(question: str, choices) -> str:
-                from tools import clarify_gateway as _clarify_mod
-                import uuid as _uuid
-
-                if not _status_adapter:
-                    return ""
-
-                clarify_id = _uuid.uuid4().hex[:10]
-                _clarify_mod.register(
-                    clarify_id=clarify_id,
-                    session_key=session_key or "",
-                    question=question,
-                    choices=list(choices) if choices else None,
-                )
-
-                # Pause typing — like approval, we don't want a "thinking..."
-                # status to obscure the prompt or block the user from typing
-                # an "Other" response on platforms that disable input while
-                # typing is active (Slack Assistant API).
-                try:
-                    _status_adapter.pause_typing_for_chat(_status_chat_id)
-                except Exception:
-                    pass
-
-                send_ok = False
-                fut = safe_schedule_threadsafe(
-                    _status_adapter.send_clarify(
-                        chat_id=_status_chat_id,
-                        question=question,
-                        choices=list(choices) if choices else None,
-                        clarify_id=clarify_id,
-                        session_key=session_key or "",
-                        metadata=_status_thread_metadata,
-                    ),
-                    _loop_for_step,
-                    logger=logger,
-                    log_message="Clarify send failed to schedule",
-                )
-                if fut is None:
-                    send_ok = False
-                else:
-                    try:
-                        result = fut.result(timeout=15)
-                        send_ok = bool(getattr(result, "success", False))
-                    except Exception as exc:
-                        logger.warning("Clarify send failed: %s", exc)
-                        send_ok = False
-
-                if not send_ok:
-                    # Couldn't deliver the prompt — clean up and return
-                    # sentinel so the agent can fall back to a sensible
-                    # default rather than hanging.
-                    _clarify_mod.clear_session(session_key or "")
-                    return "[clarify prompt could not be delivered]"
-
-                timeout = _clarify_mod.get_clarify_timeout()
-                response = _clarify_mod.wait_for_response(clarify_id, timeout=float(timeout))
-                if response is None or response == "":
-                    # Timeout or session-boundary cancellation
-                    return f"[user did not respond within {int(timeout / 60)}m]"
-                return response
+            _clarify_callback_sync = self._make_clarify_callback(
+                _status_adapter, _status_chat_id, _status_thread_metadata, _loop_for_step, session_key
+            )
 
             agent.clarify_callback = _clarify_callback_sync
 
@@ -17551,26 +18037,9 @@ class GatewayRunner:
                 channel_prompt=channel_prompt,
             )
             
-            # Collect MEDIA paths already in history so we can exclude them
-            # from the current turn's extraction. This is compression-safe:
-            # even if the message list shrinks, we know which paths are old.
-            _history_media_paths: set = set()
-            for _hm in agent_history:
-                if _hm.get("role") in {"tool", "function"}:
-                    _hc = _hm.get("content", "")
-                    if "MEDIA:" in _hc:
-                        _TOOL_MEDIA_RE = re.compile(
-                            r'MEDIA:((?:[A-Za-z]:[/\\]|/|~\/)\S+\.(?:png|jpe?g|gif|webp|'
-                            r'mp4|mov|avi|mkv|webm|ogg|opus|mp3|wav|m4a|'
-                            r'flac|epub|pdf|zip|rar|7z|docx?|xlsx?|pptx?|'
-                            r'txt|csv|apk|ipa))',
-                            re.IGNORECASE
-                        )
-                        for _match in _TOOL_MEDIA_RE.finditer(_hc):
-                            _p = _match.group(1).strip().rstrip('",}')
-                            if _p:
-                                _history_media_paths.add(_p)
+            _history_media_paths = self._media_paths_in_history(agent_history)
             
+            _approval_session_key = session_key or ""
             # Register per-session gateway approval callback so dangerous
             # command approval blocks the agent thread (mirrors CLI input()).
             # The callback bridges sync→async to send the approval request
@@ -17582,201 +18051,17 @@ class GatewayRunner:
                 unregister_gateway_notify,
             )
 
-            def _approval_notify_sync(approval_data: dict) -> None:
-                """Send the approval request to the user from the agent thread.
-
-                If the adapter supports interactive button-based approvals
-                (e.g. Discord's ``send_exec_approval``), use that for a richer
-                UX.  Otherwise fall back to a plain text message with
-                ``/approve`` instructions.
-                """
-                # Pause the typing indicator while the agent waits for
-                # user approval.  Critical for Slack's Assistant API where
-                # assistant_threads_setStatus disables the compose box — the
-                # user literally cannot type /approve while "is thinking..."
-                # is active.  The approval message send auto-clears the Slack
-                # status; pausing prevents _keep_typing from re-setting it.
-                # Typing resumes in _handle_approve_command/_handle_deny_command.
-                _status_adapter.pause_typing_for_chat(_status_chat_id)
-
-                cmd = approval_data.get("command", "")
-                desc = approval_data.get("description", "dangerous command")
-
-                # Prefer button-based approval when the adapter supports it.
-                # Check the *class* for the method, not the instance — avoids
-                # false positives from MagicMock auto-attribute creation in tests.
-                if getattr(type(_status_adapter), "send_exec_approval", None) is not None:
-                    try:
-                        _approval_fut = safe_schedule_threadsafe(
-                            _status_adapter.send_exec_approval(
-                                chat_id=_status_chat_id,
-                                command=cmd,
-                                session_key=_approval_session_key,
-                                description=desc,
-                                # The request id lets a button resolve exactly
-                                # this prompt (tools.approval scoping).
-                                metadata={**(_status_thread_metadata or {}),
-                                          "approval_request_id": approval_data.get("request_id")},
-                            ),
-                            _loop_for_step,
-                            logger=logger,
-                            log_message="send_exec_approval scheduling error",
-                        )
-                        if _approval_fut is None:
-                            raise RuntimeError("send_exec_approval: loop unavailable")
-                        _approval_result = _approval_fut.result(timeout=15)
-                        if _approval_result.success:
-                            return
-                        logger.warning(
-                            "Button-based approval failed (send returned error), falling back to text: %s",
-                            _approval_result.error,
-                        )
-                    except Exception as _e:
-                        logger.warning(
-                            "Button-based approval failed, falling back to text: %s", _e
-                        )
-
-                # Fallback: plain text approval prompt
-                cmd_preview = cmd[:200] + "..." if len(cmd) > 200 else cmd
-                msg = (
-                    f"⚠️ **Dangerous command requires approval:**\n"
-                    f"```\n{cmd_preview}\n```\n"
-                    f"Reason: {desc}\n\n"
-                    f"Reply `/approve` to execute, `/approve session` to approve this pattern "
-                    f"for the session, `/approve always` to approve permanently, or `/deny` to cancel."
-                )
-                try:
-                    _approval_send_fut = safe_schedule_threadsafe(
-                        _status_adapter.send(
-                            _status_chat_id,
-                            msg,
-                            metadata=_status_thread_metadata,
-                        ),
-                        _loop_for_step,
-                        logger=logger,
-                        log_message="Approval text-send scheduling error",
-                    )
-                    if _approval_send_fut is not None:
-                        _approval_send_fut.result(timeout=15)
-                except Exception as _e:
-                    logger.error("Failed to send approval request: %s", _e)
-
-            # Prepend pending model switch note so the model knows about the switch
-            _pending_notes = getattr(self, '_pending_model_notes', {})
-            _msn = _pending_notes.pop(session_key, None) if session_key else None
-            if _msn:
-                message = _msn + "\n\n" + message
-
-            # Auto-continue: if the loaded history ends with a tool result,
-            # the previous agent turn was interrupted mid-work (gateway
-            # restart, crash, SIGTERM).  Prepend a system note so the model
-            # finishes processing the pending tool results before addressing
-            # the user's new message.  (#4493)
-            #
-            # Session-level resume_pending (set on drain-timeout shutdown)
-            # escalates the wording — the transcript's last role may be
-            # anything (tool, assistant with unfinished work, etc.), so we
-            # give a stronger, reason-aware instruction that subsumes the
-            # tool-tail case.
-            #
-            # Freshness gate (#16802): both branches are gated on the age
-            # of the last persisted transcript row.  That is the correct
-            # "when did we last do anything here" signal for both the
-            # resume_pending path (restart watchdog) and the tool-tail
-            # path (in-flight tool loop killed).  We read ``history[-1]``
-            # here because ``agent_history`` has already stripped the
-            # ``timestamp`` field off tool/tool_call rows for API purity
-            # (see the `k != "timestamp"` filter above).  Rows without a
-            # timestamp (legacy transcripts) are treated as fresh so the
-            # historical auto-continue behaviour is preserved.
-            _freshness_window = _auto_continue_freshness_window()
-            _interruption_is_fresh = _is_fresh_gateway_interruption(
-                _last_transcript_timestamp(history),
-                window_secs=_freshness_window,
+            _approval_notify_sync = self._make_approval_callback(
+                _status_adapter, _status_chat_id, _status_thread_metadata, _loop_for_step,
+                _approval_session_key,
             )
 
-            _resume_entry = None
-            if session_key:
-                try:
-                    _resume_entry = self.session_store._entries.get(session_key)
-                except Exception:
-                    _resume_entry = None
-            _is_resume_pending = bool(
-                _resume_entry is not None
-                and getattr(_resume_entry, "resume_pending", False)
-                and _interruption_is_fresh
-            )
-            _has_fresh_tool_tail = bool(
-                agent_history
-                and agent_history[-1].get("role") == "tool"
-                and _interruption_is_fresh
-            )
+            message = self._prepend_turn_notes(message, session_key, history, agent_history)
 
-            if _is_resume_pending:
-                _reason_phrase = resume_reason_phrase(getattr(_resume_entry, "resume_reason", None))
-                message = (
-                    f"[System note: Your previous turn in this session was interrupted "
-                    f"by {_reason_phrase}. The conversation history below is intact. "
-                    f"If it contains unfinished tool result(s), process them first and "
-                    f"summarize what was accomplished, then address the user's new "
-                    f"message below.]\n\n"
-                    + message
-                )
-            elif _has_fresh_tool_tail:
-                message = (
-                    "[System note: Your previous turn was interrupted before you could "
-                    "process the last tool result(s). The conversation history contains "
-                    "tool outputs you haven't responded to yet. Please finish processing "
-                    "those results and summarize what was accomplished, then address the "
-                    "user's new message below.]\n\n"
-                    + message
-                )
-
-            # Consume one-shot /reload-skills note (if the user ran
-            # /reload-skills since their last turn in this session). Same
-            # queue pattern as CLI: prepend to the NEXT user message, then
-            # clear. Nothing was written to the transcript out-of-band, so
-            # message alternation stays intact.
-            _pending_notes = getattr(self, "_pending_skills_reload_notes", None)
-            if _pending_notes and session_key and session_key in _pending_notes:
-                _srn = _pending_notes.pop(session_key, None)
-                if _srn:
-                    message = _srn + "\n\n" + message
-
-            _approval_session_key = session_key or ""
             _approval_session_token = set_current_session_key(_approval_session_key)
             register_gateway_notify(_approval_session_key, _approval_notify_sync)
             try:
-                # If _prepare_inbound_message_text buffered image paths for native
-                # attachment, wrap the user turn as an OpenAI-style multimodal
-                # content list. Consume-and-clear so subsequent turns on the same
-                # runner instance don't re-attach stale images.
-                _native_imgs = self._consume_pending_native_image_paths(session_key)
-                if _native_imgs:
-                    try:
-                        from agent.image_routing import build_native_content_parts
-                        _parts, _skipped = build_native_content_parts(
-                            message,
-                            _native_imgs,
-                        )
-                        if _skipped:
-                            logger.warning(
-                                "Native image attachment: skipped %d unreadable path(s): %s",
-                                len(_skipped), _skipped,
-                            )
-                        if any(p.get("type") == "image_url" for p in _parts):
-                            _run_message: Any = _parts
-                        else:
-                            # All images failed to read — fall back to plain text.
-                            _run_message = message
-                    except Exception as _img_exc:
-                        logger.warning(
-                            "Native image attachment failed, falling back to text: %s",
-                            _img_exc,
-                        )
-                        _run_message = message
-                else:
-                    _run_message = message
+                _run_message = self._attach_native_images(session_key, message)
 
                 _api_run_message = _wrap_current_message_with_observed_context(
                     _run_message,
@@ -17788,37 +18073,7 @@ class GatewayRunner:
                 }
                 if observed_group_context:
                     _conversation_kwargs["persist_user_message"] = message
-                # Durable "turn running" marker: if the process dies before
-                # it is cleared, startup auto-resume continues this turn.
-                _turn_token = None
-                _turn_heartbeat_stop = threading.Event()
-                if session_key:
-                    try:
-                        _turn_token = self.session_store.mark_turn_in_flight(session_key)
-                    except Exception as _e:
-                        logger.debug("mark_turn_in_flight failed for %s: %s", session_key, _e)
-                if _turn_token:
-                    _store, _key, _tok = self.session_store, session_key, _turn_token
-
-                    def _turn_heartbeat():
-                        while not _turn_heartbeat_stop.wait(TURN_IN_FLIGHT_HEARTBEAT_S):
-                            try:
-                                if not _store.touch_turn_in_flight(_key, _tok):
-                                    return
-                            except Exception:
-                                return
-
-                    threading.Thread(target=_turn_heartbeat, daemon=True,
-                                     name="turn-in-flight-heartbeat").start()
-                try:
-                    result = agent.run_conversation(_api_run_message, **_conversation_kwargs)
-                finally:
-                    _turn_heartbeat_stop.set()
-                    if _turn_token:
-                        try:
-                            self.session_store.end_turn_in_flight(session_key, _turn_token)
-                        except Exception as _e:
-                            logger.debug("end_turn_in_flight failed for %s: %s", session_key, _e)
+                result = self._run_marked_turn(agent, session_key, _api_run_message, _conversation_kwargs)
             finally:
                 unregister_gateway_notify(_approval_session_key)
                 # Cancel any pending clarify entries so blocked agent
@@ -17874,91 +18129,16 @@ class GatewayRunner:
                     "context_length": _context_length,
                 }
             
-            # Scan tool results for MEDIA:<path> tags that need to be delivered
-            # as native audio/file attachments.  The TTS tool embeds MEDIA: tags
-            # in its JSON response, but the model's final text reply usually
-            # doesn't include them.  We collect unique tags from tool results and
-            # append any that aren't already present in the final response, so the
-            # adapter's extract_media() can find and deliver the files exactly once.
-            #
-            # Scope the scan to THIS turn's tool results only. ``agent_history``
-            # was passed into run_conversation as ``conversation_history``, so the
-            # agent's returned ``messages`` list is ``agent_history`` followed by
-            # the messages produced this turn. Slicing at ``len(agent_history)``
-            # isolates the current turn precisely, so a stale MEDIA: path emitted
-            # by a tool several turns earlier (still present in the full message
-            # list) can never leak onto a later text-only reply. (Fixes #34608)
-            #
-            # Path-based deduplication against _history_media_paths (collected
-            # before run_conversation) is retained as a secondary guard. It is
-            # also the sole guard on the fallback branch taken when mid-run
-            # context compression shrinks the message list below the original
-            # history length, preserving the compression-safe behaviour of #160.
-            if "MEDIA:" not in final_response:
-                media_tags, has_voice_directive = _collect_auto_append_media_tags(
-                    result.get("messages", []),
-                    history_offset=len(agent_history),
-                    history_media_paths=_history_media_paths,
-                )
-
-                if media_tags:
-                    seen = set()
-                    unique_tags = []
-                    for tag in media_tags:
-                        if tag not in seen:
-                            seen.add(tag)
-                            unique_tags.append(tag)
-                    if has_voice_directive:
-                        unique_tags.insert(0, "[[audio_as_voice]]")
-                    final_response = final_response + "\n" + "\n".join(unique_tags)
+            final_response = self._append_media_tags(
+                final_response, result, agent_history, _history_media_paths
+            )
             
             # Sync session_id: the agent may have created a new session during
             # mid-run context compression (_compress_context splits sessions).
             # If so, update the session store entry so the NEXT message loads
             # the compressed transcript, not the stale pre-compression one.
             agent = agent_holder[0]
-            _session_was_split = False
-            if agent and session_key and hasattr(agent, 'session_id') and agent.session_id != session_id:
-                _session_was_split = True
-                logger.info(
-                    "Session split detected: %s → %s (compression)",
-                    session_id, agent.session_id,
-                )
-                entry = self.session_store._entries.get(session_key)
-                if entry:
-                    entry.session_id = agent.session_id
-                    self.session_store._save()
-
-                # If this is a Telegram DM and source.thread_id was lost during
-                # the session split (synthetic / recovered event), restore it
-                # from the binding so _thread_metadata_for_source produces the
-                # correct message_thread_id instead of routing to the General
-                # thread.  Failure here is non-fatal — we log and continue;
-                # worst case the message lands in General, which is the
-                # pre-fix behaviour.
-                if (
-                    getattr(source, "platform", None) == Platform.TELEGRAM
-                    and getattr(source, "chat_type", None) == "dm"
-                    and getattr(source, "thread_id", None) is None
-                    and self._session_db is not None
-                ):
-                    try:
-                        _binding = self._session_db.get_telegram_topic_binding_by_session(
-                            session_id=agent.session_id,
-                        )
-                        if _binding and _binding.get("thread_id"):
-                            source.thread_id = str(_binding["thread_id"])
-                            logger.debug(
-                                "Restored source.thread_id=%s from binding after session split %s → %s",
-                                source.thread_id,
-                                session_id,
-                                agent.session_id,
-                            )
-                    except Exception:
-                        logger.debug(
-                            "Failed to restore thread_id from binding after session split",
-                            exc_info=True,
-                        )
+            _session_was_split = self._follow_session_split(source, agent, session_id, session_key)
 
             effective_session_id = getattr(agent, 'session_id', session_id) if agent else session_id
 
@@ -17969,47 +18149,9 @@ class GatewayRunner:
             # Reset to 0 so the gateway writes ALL compressed messages.
             _effective_history_offset = 0 if _session_was_split else len(agent_history)
 
-            # Auto-generate session title after first exchange (non-blocking)
-            if final_response and self._session_db:
-                try:
-                    from agent.title_generator import maybe_auto_title
-                    all_msgs = result_holder[0].get("messages", []) if result_holder[0] else []
-                    # In Gateway mode, auto-title failures must NOT be
-                    # surfaced as user-visible messages (fixes #23246).
-                    # Log them at debug level only — they are not actionable
-                    # to the end user. CLI mode keeps the existing behaviour
-                    # via the agent's _emit_auxiliary_failure path.
-                    def _title_failure_cb(task: str, exc: BaseException) -> None:
-                        logger.debug(
-                            "Gateway auto-title failure suppressed (not user-visible): %s: %s",
-                            task, exc,
-                        )
-                    maybe_auto_title_kwargs = {
-                        "failure_callback": _title_failure_cb,
-                        "main_runtime": {
-                            "model": getattr(agent, "model", None),
-                            "provider": getattr(agent, "provider", None),
-                            "base_url": getattr(agent, "base_url", None),
-                            "api_key": getattr(agent, "api_key", None),
-                            "api_mode": getattr(agent, "api_mode", None),
-                        } if agent else None,
-                    }
-                    if self._is_telegram_topic_lane(source):
-                        maybe_auto_title_kwargs["title_callback"] = lambda title: self._schedule_telegram_topic_title_rename(
-                            source,
-                            effective_session_id,
-                            title,
-                        )
-                    maybe_auto_title(
-                        self._session_db,
-                        effective_session_id,
-                        message,
-                        final_response,
-                        all_msgs,
-                        **maybe_auto_title_kwargs,
-                    )
-                except Exception:
-                    pass
+            self._title_session_after_turn(
+                source, agent, effective_session_id, message, final_response, result_holder
+            )
 
             return {
                 "final_response": final_response,
