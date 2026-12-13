@@ -6288,6 +6288,9 @@ class GatewayRunner:
         if canonical == "kanban":
             return await self._handle_kanban_command(event)
 
+        if canonical == "curator":
+            return await self._handle_curator_command(event)
+
         if canonical == "retry":
             return await self._handle_retry_command(event)
 
@@ -6368,6 +6371,9 @@ class GatewayRunner:
 
         if canonical == "resume":
             return await self._handle_resume_command(event)
+
+        if canonical == "sessions":
+            return await self._handle_sessions_command(event)
 
         if canonical == "branch":
             return await self._handle_branch_command(event)
@@ -9127,6 +9133,13 @@ class GatewayRunner:
             f"Slash commands you can run: {runnable_str}"
         )
 
+
+    async def _handle_curator_command(self, event: MessageEvent) -> str:
+        """Handle /curator: the same subcommands as ``janus curator``."""
+        from janus_cli.curator import run_slash
+
+        # Reads and moves skill files, so keep it off the event loop.
+        return await asyncio.to_thread(run_slash, event.get_command_args().strip())
 
     async def _handle_kanban_command(self, event: MessageEvent) -> str:
         """Handle /kanban — delegate to the shared kanban CLI.
@@ -12748,6 +12761,19 @@ class GatewayRunner:
                 return t("gateway.title.current_with_title", session_id=session_id, title=title)
             else:
                 return t("gateway.title.current_no_title", session_id=session_id)
+
+    async def _handle_sessions_command(self, event: MessageEvent) -> str:
+        """Handle /sessions [list | number | id | title], as the terminal does.
+
+        Without a target it lists the sessions, otherwise it resumes one; both
+        are what /resume already does.
+        """
+        target = event.get_command_args().strip()
+        if target.lower() in {"list", "ls", "browse"}:
+            target = ""
+        return await self._handle_resume_command(
+            dataclasses.replace(event, text=f"/resume {target}".rstrip())
+        )
 
     async def _handle_resume_command(self, event: MessageEvent) -> str:
         """Handle /resume command — list or switch to a previous session."""

@@ -10,7 +10,11 @@ the argparse subparsers on demand.
 from __future__ import annotations
 
 import argparse
+import contextlib
+import io
+import shlex
 import sys
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -341,6 +345,10 @@ def _cmd_prune(args) -> int:
         print("\n(dry run — no changes made)")
         return 0
 
+    if not skip_confirm and getattr(args, "no_prompt", False):
+        print("\nNothing changed. To archive them, send the command again with -y.")
+        return 1
+
     if not skip_confirm:
         try:
             reply = input(f"\nArchive {len(candidates)} skill(s)? [y/N] ").strip().lower()
@@ -444,6 +452,9 @@ def _cmd_rollback(args) -> int:
     )
 
     if not getattr(args, "yes", False):
+        if getattr(args, "no_prompt", False):
+            print("\nNothing changed. To roll back, send the command again with -y.")
+            return 1
         try:
             ans = input("Proceed? [y/N] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -592,6 +603,36 @@ def cli_main(argv=None) -> int:
         parser.print_help()
         return 0
     return int(fn(args) or 0)
+
+
+# redirect_stdout swaps the stream for the whole process, so one at a time.
+_slash_lock = threading.Lock()
+
+
+def run_slash(rest: str) -> str:
+    """Run a ``/curator ...`` command from a chat and return what it printed.
+
+    ``rest`` is everything after ``/curator``; empty means ``status``. Nobody
+    is at the keyboard, so a command that would ask for confirmation says what
+    it would do and how to confirm, and a review always runs in the background.
+    """
+    parser = argparse.ArgumentParser(prog="/curator")
+    register_cli(parser)
+    out = io.StringIO()
+    with _slash_lock, contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+        try:
+            args = parser.parse_args(shlex.split(rest) or ["status"])
+            args.no_prompt = True
+            if args.curator_command == "run":
+                args.background, args.synchronous = True, False
+            args.func(args)
+        except SystemExit:
+            pass  # argparse: --help, or a usage error it has already printed
+        except ValueError as exc:
+            print(f"{parser.format_usage()}curator: {exc}")
+        except Exception as exc:
+            print(f"curator: {exc}")
+    return out.getvalue().strip()
 
 
 if __name__ == "__main__":  # pragma: no cover
