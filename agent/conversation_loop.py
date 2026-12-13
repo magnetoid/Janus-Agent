@@ -26,7 +26,7 @@ import threading
 import time
 import uuid
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from agent.agent_runtime_helpers import unknown_tool_message
 from agent.codex_responses_adapter import _summarize_user_message_for_log
@@ -1937,6 +1937,664 @@ def _report_failed_call(
         )
 
 
+def _compaction_is_off(agent, classified, messages, conversation_history, api_call_count):
+    """End the turn on an overflow the user does not want compacted away."""
+    agent._flush_status_buffer()
+    agent._vprint(
+        f"{agent.log_prefix}❌ Context overflow, but auto-compaction is disabled "
+        f"(compression.enabled: false).",
+        force=True,
+    )
+    agent._vprint(
+        f"{agent.log_prefix}   💡 Run /compress to compact manually, /new to start fresh, "
+        f"switch to a larger-context model, or reduce attachments.",
+        force=True,
+    )
+    logger.error(
+        f"{agent.log_prefix}Context overflow ({classified.reason.value}) with "
+        f"auto-compaction disabled — not compressing."
+    )
+    agent._persist_session(messages, conversation_history)
+    return {
+        "messages": messages,
+        "completed": False,
+        "api_calls": api_call_count,
+        "error": (
+            "Context overflow and auto-compaction is disabled "
+            "(compression.enabled: false). Run /compress to compact manually, "
+            "/new to start fresh, or switch to a larger-context model."
+        ),
+        "partial": True,
+        "failed": True,
+        "compaction_disabled": True,
+    }
+
+
+class _Shrink(NamedTuple):
+    """Outcome of making a request smaller: ``result`` ends the turn,
+    ``restart`` sends the shorter conversation. The rest is the turn's state."""
+
+    result: Optional[Dict[str, Any]]
+    restart: bool
+    messages: List[Dict[str, Any]]
+    active_system_prompt: Optional[str]
+    conversation_history: Optional[List[Dict[str, Any]]]
+    compression_attempts: int
+
+
+def _leave_long_context_tier(
+    agent, messages, active_system_prompt, conversation_history,
+    compression_attempts, *, max_compression_attempts, compress_turn,
+    system_message, approx_tokens, task_id,
+) -> _Shrink:
+    """Go on with 200k tokens when the subscription has no long context."""
+    _reduced_ctx = 200000
+    compressor = agent.context_compressor
+    old_ctx = compressor.context_length
+    if old_ctx > _reduced_ctx:
+        compressor.update_model(
+            model=agent.model,
+            context_length=_reduced_ctx,
+            base_url=agent.base_url,
+            api_key=getattr(agent, "api_key", ""),
+            provider=agent.provider,
+            api_mode=agent.api_mode,
+        )
+        # Context probing flags — only set on built-in
+        # compressor (plugin engines manage their own).
+        if hasattr(compressor, "_context_probed"):
+            compressor._context_probed = True
+            # Don't persist — this is a subscription-tier
+            # limitation, not a model capability.  If the
+            # user later enables extra usage the 1M limit
+            # should come back automatically.
+            compressor._context_probe_persistable = False
+        agent._buffer_vprint(
+            f"⚠️  Anthropic long-context tier "
+            f"requires extra usage — reducing context: "
+            f"{old_ctx:,} → {_reduced_ctx:,} tokens"
+        )
+
+    compression_attempts += 1
+    if compression_attempts <= max_compression_attempts:
+        original_len = len(messages)
+        messages, active_system_prompt = compress_turn(
+            messages, system_message,
+            approx_tokens=approx_tokens,
+            task_id=task_id,
+        )
+        # Compression created a new session — clear history
+        # so _flush_messages_to_session_db writes compressed
+        # messages to the new session, not skipping them.
+        conversation_history = None
+        if len(messages) < original_len or old_ctx > _reduced_ctx:
+            agent._buffer_status(
+                f"🗜️ Context reduced to {_reduced_ctx:,} tokens "
+                f"(was {old_ctx:,}), retrying..."
+            )
+            time.sleep(2)
+            return _Shrink(None, True, messages, active_system_prompt, conversation_history, compression_attempts)
+    # Fall through to normal error handling if compression
+    # is exhausted or didn't help.
+    return _Shrink(None, False, messages, active_system_prompt, conversation_history, compression_attempts)
+
+
+def _shrink_request(
+    agent, messages, active_system_prompt, conversation_history,
+    compression_attempts, *, max_compression_attempts, compress_turn,
+    system_message, approx_tokens, task_id,
+    api_call_count, error_msg, payload_too_large,
+) -> _Shrink:
+    """Make a request fit that the provider found too large."""
+    if payload_too_large:
+        compression_attempts += 1
+        if compression_attempts > max_compression_attempts:
+            # Terminal — surface the buffered retry trace.
+            agent._flush_status_buffer()
+            agent._vprint(f"{agent.log_prefix}❌ Max compression attempts ({max_compression_attempts}) reached for payload-too-large error.", force=True)
+            agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
+            logger.error(f"{agent.log_prefix}413 compression failed after {max_compression_attempts} attempts.")
+            agent._persist_session(messages, conversation_history)
+            return _Shrink({
+                "messages": messages,
+                "completed": False,
+                "api_calls": api_call_count,
+                "error": f"Request payload too large: max compression attempts ({max_compression_attempts}) reached.",
+                "partial": True,
+                "failed": True,
+                "compression_exhausted": True,
+            }, False, messages, active_system_prompt, conversation_history, compression_attempts)
+        agent._buffer_status(f"⚠️  Request payload too large (413) — compression attempt {compression_attempts}/{max_compression_attempts}...")
+
+        original_len = len(messages)
+        messages, active_system_prompt = compress_turn(
+            messages, system_message, approx_tokens=approx_tokens,
+            task_id=task_id,
+        )
+        # Compression created a new session — clear history
+        # so _flush_messages_to_session_db writes compressed
+        # messages to the new session, not skipping them.
+        conversation_history = None
+
+        if len(messages) < original_len:
+            agent._buffer_status(f"🗜️ Compressed {original_len} → {len(messages)} messages, retrying...")
+            time.sleep(2)  # Brief pause between compression retries
+            return _Shrink(None, True, messages, active_system_prompt, conversation_history, compression_attempts)
+        else:
+            # Terminal — surface buffered context so the user
+            # sees what compression attempts were made.
+            agent._flush_status_buffer()
+            agent._vprint(f"{agent.log_prefix}❌ Payload too large and cannot compress further.", force=True)
+            agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
+            logger.error(f"{agent.log_prefix}413 payload too large. Cannot compress further.")
+            agent._persist_session(messages, conversation_history)
+            return _Shrink({
+                "messages": messages,
+                "completed": False,
+                "api_calls": api_call_count,
+                "error": "Request payload too large (413). Cannot compress further.",
+                "partial": True,
+                "failed": True,
+                "compression_exhausted": True,
+            }, False, messages, active_system_prompt, conversation_history, compression_attempts)
+
+    compressor = agent.context_compressor
+    old_ctx = compressor.context_length
+
+    # ── Distinguish two very different errors ───────────
+    # 1. "Prompt too long": the INPUT exceeds the context window.
+    #    Fix: reduce context_length + compress history.
+    # 2. "max_tokens too large": input is fine, but
+    #    input_tokens + requested max_tokens > context_window.
+    #    Fix: reduce max_tokens (the OUTPUT cap) for this call.
+    #    Do NOT shrink context_length — the window is unchanged.
+    #
+    # Note: max_tokens = output token cap (one response).
+    #       context_length = total window (input + output combined).
+    available_out = parse_available_output_tokens_from_error(error_msg)
+    if available_out is not None:
+        # Error is purely about the output cap being too large.
+        # Cap output to the available space and retry without
+        # touching context_length or triggering compression.
+        safe_out = max(1, available_out - 64)  # small safety margin
+        agent._ephemeral_max_output_tokens = safe_out
+        agent._buffer_vprint(
+            f"⚠️  Output cap too large for current prompt — "
+            f"retrying with max_tokens={safe_out:,} "
+            f"(available_tokens={available_out:,}; context_length unchanged at {old_ctx:,})"
+        )
+        # Still count against compression_attempts so we don't
+        # loop forever if the error keeps recurring.
+        compression_attempts += 1
+        if compression_attempts > max_compression_attempts:
+            agent._flush_status_buffer()
+            agent._vprint(f"{agent.log_prefix}❌ Max compression attempts ({max_compression_attempts}) reached.", force=True)
+            agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
+            logger.error(f"{agent.log_prefix}Context compression failed after {max_compression_attempts} attempts.")
+            agent._persist_session(messages, conversation_history)
+            return _Shrink({
+                "messages": messages,
+                "completed": False,
+                "api_calls": api_call_count,
+                "error": f"Context length exceeded: max compression attempts ({max_compression_attempts}) reached.",
+                "partial": True,
+                "failed": True,
+                "compression_exhausted": True,
+            }, False, messages, active_system_prompt, conversation_history, compression_attempts)
+        return _Shrink(None, True, messages, active_system_prompt, conversation_history, compression_attempts)
+
+    # Error is about the INPUT being too large.  Only reduce
+    # context_length when the provider explicitly reports the
+    # real lower limit.  If the provider only says "input
+    # exceeds the context window", keep the configured window
+    # and try compression; guessing probe tiers can incorrectly
+    # turn a user-configured 1M window into 256K/128K/64K.
+    new_ctx = get_context_length_from_provider_error(error_msg, old_ctx)
+    _provider_lower = (getattr(agent, "provider", "") or "").lower()
+    _base_lower = (getattr(agent, "base_url", "") or "").rstrip("/").lower()
+    is_minimax_provider = (
+        _provider_lower in {"minimax", "minimax-cn"}
+        or _base_lower.startswith((
+            "https://api.minimax.io/anthropic",
+            "https://api.minimaxi.com/anthropic",
+        ))
+    )
+    minimax_delta_only_overflow = (
+        is_minimax_provider
+        and new_ctx is None
+        and "context window exceeds limit (" in error_msg
+    )
+
+    if new_ctx is not None:
+        agent._buffer_vprint(f"Context limit detected from API: {new_ctx:,} tokens (was {old_ctx:,})")
+        compressor.update_model(
+            model=agent.model,
+            context_length=new_ctx,
+            base_url=agent.base_url,
+            api_key=getattr(agent, "api_key", ""),
+            provider=agent.provider,
+            api_mode=agent.api_mode,
+        )
+        # Context probing flags — only set on built-in
+        # compressor (plugin engines manage their own).  This
+        # value came from the provider, so it is safe to cache.
+        if hasattr(compressor, "_context_probed"):
+            compressor._context_probed = True
+            compressor._context_probe_persistable = True
+        agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
+    elif minimax_delta_only_overflow:
+        agent._buffer_vprint(
+            f"Provider reported overflow amount only; "
+            f"keeping context_length at {old_ctx:,} tokens and compressing."
+        )
+    else:
+        agent._buffer_vprint(
+            f"⚠️  Context length exceeded, but provider did not report a max context length; "
+            f"keeping context_length at {old_ctx:,} tokens and compressing."
+        )
+
+    compression_attempts += 1
+    if compression_attempts > max_compression_attempts:
+        agent._flush_status_buffer()
+        agent._vprint(f"{agent.log_prefix}❌ Max compression attempts ({max_compression_attempts}) reached.", force=True)
+        agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
+        logger.error(f"{agent.log_prefix}Context compression failed after {max_compression_attempts} attempts.")
+        agent._persist_session(messages, conversation_history)
+        return _Shrink({
+            "messages": messages,
+            "completed": False,
+            "api_calls": api_call_count,
+            "error": f"Context length exceeded: max compression attempts ({max_compression_attempts}) reached.",
+            "partial": True,
+            "failed": True,
+            "compression_exhausted": True,
+        }, False, messages, active_system_prompt, conversation_history, compression_attempts)
+    agent._buffer_status(f"🗜️ Context too large (~{approx_tokens:,} tokens) — compressing ({compression_attempts}/{max_compression_attempts})...")
+
+    original_len = len(messages)
+    messages, active_system_prompt = compress_turn(
+        messages, system_message, approx_tokens=approx_tokens,
+        task_id=task_id,
+    )
+    # Compression created a new session — clear history
+    # so _flush_messages_to_session_db writes compressed
+    # messages to the new session, not skipping them.
+    conversation_history = None
+
+    if len(messages) < original_len or new_ctx and new_ctx < old_ctx:
+        if len(messages) < original_len:
+            agent._buffer_status(f"🗜️ Compressed {original_len} → {len(messages)} messages, retrying...")
+        time.sleep(2)  # Brief pause between compression retries
+        return _Shrink(None, True, messages, active_system_prompt, conversation_history, compression_attempts)
+    else:
+        # Can't compress further and already at minimum tier
+        agent._flush_status_buffer()
+        agent._vprint(f"{agent.log_prefix}❌ Context length exceeded and cannot compress further.", force=True)
+        agent._vprint(f"{agent.log_prefix}   💡 The conversation has accumulated too much content. Try /new to start fresh, or /compress to manually trigger compression.", force=True)
+        logger.error(f"{agent.log_prefix}Context length exceeded: {approx_tokens:,} tokens. Cannot compress further.")
+        agent._persist_session(messages, conversation_history)
+        return _Shrink({
+            "messages": messages,
+            "completed": False,
+            "api_calls": api_call_count,
+            "error": f"Context length exceeded ({approx_tokens:,} tokens). Cannot compress further.",
+            "partial": True,
+            "failed": True,
+            "compression_exhausted": True,
+        }, False, messages, active_system_prompt, conversation_history, compression_attempts)
+
+
+def _is_client_error(api_error, classified, is_context_length_error) -> bool:
+    """Whether the call failed for a reason that a retry cannot fix."""
+    # Check for non-retryable client errors.  The classifier
+    # already accounts for 413, 429, 529 (transient), context
+    # overflow, and generic-400 heuristics.  Local validation
+    # errors (ValueError, TypeError) are programming bugs.
+    # Exclude UnicodeEncodeError — it's a ValueError subclass
+    # but is handled separately by the surrogate sanitization
+    # path above.  Exclude json.JSONDecodeError — also a
+    # ValueError subclass, but it indicates a transient
+    # provider/network failure (malformed response body,
+    # truncated stream, routing layer corruption), not a
+    # local programming bug, and should be retried (#14782).
+    is_local_validation_error = (
+        isinstance(api_error, (ValueError, TypeError))
+        and not isinstance(
+            api_error, (UnicodeEncodeError, json.JSONDecodeError)
+        )
+        # ssl.SSLError (and its subclass SSLCertVerificationError)
+        # inherits from OSError *and* ValueError via Python MRO,
+        # so the isinstance(ValueError) check above would
+        # misclassify a TLS transport failure as a local
+        # programming bug and abort without retrying.  Exclude
+        # ssl.SSLError explicitly so the error classifier's
+        # retryable=True mapping takes effect instead.
+        and not isinstance(api_error, ssl.SSLError)
+        # Provider/SDK "NoneType is not iterable" failures are
+        # shape mismatches from upstream (e.g. chatgpt.com Codex
+        # backend response.completed.output=null) — not local
+        # programming bugs.  Even after #33042 made our own
+        # consumer immune, third-party shims and mocked clients
+        # can still surface this shape via TypeError.  Treat
+        # them as retryable so the error classifier's normal
+        # retry/fallback path runs instead of killing the turn
+        # as non-retryable (which left Telegram users staring
+        # at a bare "Non-retryable error" with no recovery).
+        and not (
+            isinstance(api_error, TypeError)
+            and "nonetype" in str(api_error).lower()
+            and "not iterable" in str(api_error).lower()
+        )
+    )
+    # ``FailoverReason.billing`` (HTTP 402) is NOT in this
+    # exclusion set.  By the time we reach this block:
+    #   • credential-pool rotation (line ~2031) has already
+    #     fired for billing and either ``continue``d or
+    #     returned (False, ...) — pool is exhausted or absent.
+    #   • the eager-fallback branch above (line ~2422) also
+    #     fires on billing and ``continue``s if a fallback
+    #     provider is configured.
+    # Falling through to here means BOTH recovery paths
+    # gave up.  Treating 402 as retryable from this point
+    # just burns more paid requests against a depleted
+    # balance with no recovery mechanism left — see #31273
+    # (real-world: ~$40 in 48h on a 24/7 gateway).  Aborting
+    # mirrors how 401/403 (also ``should_fallback=True``)
+    # already behave once their recovery paths have failed.
+    is_client_error = (
+        is_local_validation_error
+        or (
+            not classified.retryable
+            and not classified.should_compress
+            and classified.reason not in {
+                FailoverReason.rate_limit,
+                FailoverReason.overloaded,
+                FailoverReason.context_overflow,
+                FailoverReason.payload_too_large,
+                FailoverReason.long_context_tier,
+                FailoverReason.thinking_signature,
+            }
+        )
+    ) and not is_context_length_error
+    return is_client_error
+
+
+def _give_up_on_client_error(
+    agent, api_error, classified, api_kwargs, api_messages, messages,
+    conversation_history, *, status_code, provider, base_url, model,
+    approx_tokens, api_call_count,
+):
+    """Explain an error that a retry cannot fix. Returns the turn's result."""
+    if api_kwargs is not None:
+        agent._dump_api_request_debug(
+            api_kwargs, reason="non_retryable_client_error", error=api_error,
+        )
+    # Terminal — flush buffered context so the user sees
+    # what was tried before the abort.
+    agent._flush_status_buffer()
+    if classified.reason == FailoverReason.content_policy_blocked:
+        agent._emit_status(
+            f"❌ Provider safety filter blocked this request: "
+            f"{agent._summarize_api_error(api_error)}"
+        )
+    else:
+        agent._emit_status(
+            f"❌ Non-retryable error (HTTP {status_code}): "
+            f"{agent._summarize_api_error(api_error)}"
+        )
+    agent._vprint(f"{agent.log_prefix}❌ Non-retryable client error (HTTP {status_code}). Aborting.", force=True)
+    agent._vprint(f"{agent.log_prefix}   🔌 Provider: {provider}  Model: {model}", force=True)
+    agent._vprint(f"{agent.log_prefix}   🌐 Endpoint: {base_url}", force=True)
+    # Actionable guidance for common auth errors
+    if classified.is_auth or classified.reason == FailoverReason.billing:
+        if classified.reason == FailoverReason.billing and _print_billing_or_entitlement_guidance(
+            agent,
+            capability="model access",
+            provider=provider,
+            base_url=str(base_url),
+            model=model,
+        ):
+            pass
+        elif provider in {"openai-codex", "xai-oauth"} and status_code == 401:
+            if provider == "openai-codex":
+                agent._vprint(f"{agent.log_prefix}   💡 Codex OAuth token was rejected (HTTP 401). Your token may have been", force=True)
+                agent._vprint(f"{agent.log_prefix}      refreshed by another client (Codex CLI, VS Code). To fix:", force=True)
+                agent._vprint(f"{agent.log_prefix}      1. Run `codex` in your terminal to generate fresh tokens.", force=True)
+                agent._vprint(f"{agent.log_prefix}      2. Then run `janus auth` to re-authenticate.", force=True)
+            else:
+                agent._vprint(f"{agent.log_prefix}   💡 xAI OAuth token was rejected (HTTP 401). To fix:", force=True)
+                agent._vprint(f"{agent.log_prefix}      re-authenticate with xAI Grok OAuth (SuperGrok / Premium+) from `janus model`.", force=True)
+        else:
+            agent._vprint(f"{agent.log_prefix}   💡 Your API key was rejected by the provider. Check:", force=True)
+            agent._vprint(f"{agent.log_prefix}      • Is the key valid? Run: janus setup", force=True)
+            agent._vprint(f"{agent.log_prefix}      • Does your account have access to {model}?", force=True)
+            if base_url_host_matches(str(base_url), "openrouter.ai"):
+                agent._vprint(f"{agent.log_prefix}      • Check credits: https://openrouter.ai/settings/credits", force=True)
+    else:
+        agent._vprint(f"{agent.log_prefix}   💡 This type of error won't be fixed by retrying.", force=True)
+    # Content-policy blocks deserve their own actionable
+    # guidance — neither "fix your API key" nor "retry won't
+    # help" tells the user what to actually do. The provider
+    # has refused this specific prompt, so the recovery is
+    # either a rephrase or routing to a different model.
+    if classified.reason == FailoverReason.content_policy_blocked:
+        agent._vprint(
+            f"{agent.log_prefix}   💡 The provider's safety filter rejected this specific prompt.",
+            force=True,
+        )
+        agent._vprint(
+            f"{agent.log_prefix}      • Try rephrasing the request, narrowing the context, or splitting into smaller steps.",
+            force=True,
+        )
+        agent._vprint(
+            f"{agent.log_prefix}      • Configure a fallback provider so future blocks route automatically:",
+            force=True,
+        )
+        agent._vprint(
+            f"{agent.log_prefix}        janus fallback add   (interactive picker — same as `janus model`)",
+            force=True,
+        )
+    logger.error(f"{agent.log_prefix}Non-retryable client error: {api_error}")
+    # Skip session persistence when the error is likely
+    # context-overflow related (status 400 + large session).
+    # Persisting the failed user message would make the
+    # session even larger, causing the same failure on the
+    # next attempt. (#1630)
+    if status_code == 400 and (approx_tokens > 50000 or len(api_messages) > 80):
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Skipping session persistence "
+            f"for large failed session to prevent growth loop.",
+            force=True,
+        )
+        # The returned history still gets the clean text.
+        agent._apply_persist_user_message_override(messages)
+    else:
+        agent._persist_session(messages, conversation_history)
+    if classified.reason == FailoverReason.content_policy_blocked:
+        _summary = agent._summarize_api_error(api_error)
+        _policy_response = (
+            f"⚠️  The model provider's safety filter blocked this request "
+            f"(not a Janus/gateway failure).\n\n"
+            f"Provider message: {_summary}\n\n"
+            f"Try rephrasing the request, narrowing the context, or "
+            f"adding a fallback provider with `janus fallback add`."
+        )
+        return {
+            "final_response": _policy_response,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "failed": True,
+            "error": f"content_policy_blocked: {_summary}",
+        }
+    return {
+        "final_response": None,
+        "messages": messages,
+        "api_calls": api_call_count,
+        "completed": False,
+        "failed": True,
+        "error": str(api_error),
+    }
+
+
+def _give_up_after_retries(
+    agent, api_error, classified, api_kwargs, api_messages, messages,
+    conversation_history, *, is_rate_limited, max_retries, error_msg,
+    provider, base_url, model, approx_tokens, api_call_count,
+):
+    """Explain the failure after the last retry. Returns the turn's result."""
+    # Terminal — flush buffered retry/fallback trace.
+    agent._flush_status_buffer()
+    _final_summary = agent._summarize_api_error(api_error)
+    _billing_guidance = ""
+    if classified.reason == FailoverReason.billing:
+        agent._emit_status(f"❌ Billing or credits exhausted — {_final_summary}")
+        _billing_guidance = _billing_or_entitlement_message(
+            capability="model access",
+            provider=provider,
+            base_url=str(base_url),
+            model=model,
+        )
+        _print_billing_or_entitlement_guidance(
+            agent,
+            capability="model access",
+            provider=provider,
+            base_url=str(base_url),
+            model=model,
+        )
+    elif is_rate_limited:
+        agent._emit_status(f"❌ Rate limited after {max_retries} retries — {_final_summary}")
+    else:
+        agent._emit_status(f"❌ API failed after {max_retries} retries — {_final_summary}")
+    agent._vprint(f"{agent.log_prefix}   💀 Final error: {_final_summary}", force=True)
+
+    # Detect SSE stream-drop pattern (e.g. "Network
+    # connection lost") and surface actionable guidance.
+    # This typically happens when the model generates a
+    # very large tool call (write_file with huge content)
+    # and the proxy/CDN drops the stream mid-response.
+    _is_stream_drop = (
+        not getattr(api_error, "status_code", None)
+        and any(p in error_msg for p in (
+            "connection lost", "connection reset",
+            "connection closed", "network connection",
+            "network error", "terminated",
+        ))
+    )
+    if _is_stream_drop:
+        agent._vprint(
+            f"{agent.log_prefix}   💡 The provider's stream "
+            f"connection keeps dropping. This often happens "
+            f"when the model tries to write a very large "
+            f"file in a single tool call.",
+            force=True,
+        )
+        agent._vprint(
+            f"{agent.log_prefix}      Try asking the model "
+            f"to use execute_code with Python's open() for "
+            f"large files, or to write the file in smaller "
+            f"sections.",
+            force=True,
+        )
+
+    logger.error(
+        "%sAPI call failed after %s retries. %s | provider=%s model=%s msgs=%s tokens=~%s",
+        agent.log_prefix, max_retries, _final_summary,
+        provider, model, len(api_messages), f"{approx_tokens:,}",
+    )
+    if api_kwargs is not None:
+        agent._dump_api_request_debug(
+            api_kwargs, reason="max_retries_exhausted", error=api_error,
+        )
+    agent._persist_session(messages, conversation_history)
+    if classified.reason == FailoverReason.billing:
+        _final_response = f"Billing or credits exhausted: {_final_summary}"
+        if _billing_guidance:
+            _final_response += f"\n\n{_billing_guidance}"
+    else:
+        _final_response = f"API call failed after {max_retries} retries: {_final_summary}"
+    if _is_stream_drop:
+        _final_response += (
+            "\n\nThe provider's stream connection keeps "
+            "dropping — this often happens when generating "
+            "very large tool call responses (e.g. write_file "
+            "with long content). Try asking me to use "
+            "execute_code with Python's open() for large "
+            "files, or to write in smaller sections."
+        )
+    return {
+        "final_response": _final_response,
+        "messages": messages,
+        "api_calls": api_call_count,
+        "completed": False,
+        "failed": True,
+        "error": _final_summary,
+        # Surface the classified reason so callers (notably the
+        # kanban worker path in cli.py) can distinguish a
+        # transient throttle from a real failure and choose a
+        # different exit code. ``rate_limit`` / ``billing`` here
+        # mean "quota wall, not a task error".
+        "failure_reason": classified.reason.value,
+    }
+
+
+def _wait_to_retry(
+    agent, api_error, messages, conversation_history, *,
+    is_rate_limited, retry_count, max_retries, api_call_count,
+):
+    """Wait before the next try. Returns a result if the user interrupts."""
+    # For rate limits, respect the Retry-After header if present
+    _retry_after = None
+    if is_rate_limited:
+        _resp_headers = getattr(getattr(api_error, "response", None), "headers", None)
+        if _resp_headers and hasattr(_resp_headers, "get"):
+            _ra_raw = _resp_headers.get("retry-after") or _resp_headers.get("Retry-After")
+            if _ra_raw:
+                try:
+                    _retry_after = min(float(_ra_raw), 120)  # Cap at 2 minutes
+                except (TypeError, ValueError):
+                    pass
+    wait_time = _retry_after if _retry_after else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
+    if is_rate_limited:
+        agent._buffer_status(f"⏱️ Rate limited. Waiting {wait_time:.1f}s (attempt {retry_count + 1}/{max_retries})...")
+    else:
+        agent._buffer_status(f"⏳ Retrying in {wait_time:.1f}s (attempt {retry_count}/{max_retries})...")
+    logger.warning(
+        "Retrying API call in %ss (attempt %s/%s) %s error=%s",
+        wait_time,
+        retry_count,
+        max_retries,
+        agent._client_log_context(),
+        api_error,
+    )
+    # Sleep in small increments so we can respond to interrupts quickly
+    # instead of blocking the entire wait_time in one sleep() call
+    sleep_end = time.time() + wait_time
+    _backoff_touch_counter = 0
+    while time.time() < sleep_end:
+        if agent._interrupt_requested:
+            agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during retry wait, aborting.", force=True)
+            agent._persist_session(messages, conversation_history)
+            agent.clear_interrupt()
+            return {
+                "final_response": f"Operation interrupted: retrying API call after error (retry {retry_count}/{max_retries}).",
+                "messages": messages,
+                "api_calls": api_call_count,
+                "completed": False,
+                "interrupted": True,
+            }
+        time.sleep(0.2)  # Check interrupt every 200ms
+        # Touch activity every ~30s so the gateway's inactivity
+        # monitor knows we're alive during backoff waits.
+        _backoff_touch_counter += 1
+        if _backoff_touch_counter % 150 == 0:  # 150 × 0.2s = 30s
+            agent._touch_activity(
+                f"error retry backoff ({retry_count}/{max_retries}), "
+                f"{int(sleep_end - time.time())}s remaining"
+            )
+    return None
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -3276,35 +3934,9 @@ def _run_conversation_inner(
                     classified.reason in _overflow_reasons
                     and not getattr(agent, "compression_enabled", True)
                 ):
-                    agent._flush_status_buffer()
-                    agent._vprint(
-                        f"{agent.log_prefix}❌ Context overflow, but auto-compaction is disabled "
-                        f"(compression.enabled: false).",
-                        force=True,
+                    return _compaction_is_off(
+                        agent, classified, messages, conversation_history, api_call_count,
                     )
-                    agent._vprint(
-                        f"{agent.log_prefix}   💡 Run /compress to compact manually, /new to start fresh, "
-                        f"switch to a larger-context model, or reduce attachments.",
-                        force=True,
-                    )
-                    logger.error(
-                        f"{agent.log_prefix}Context overflow ({classified.reason.value}) with "
-                        f"auto-compaction disabled — not compressing."
-                    )
-                    agent._persist_session(messages, conversation_history)
-                    return {
-                        "messages": messages,
-                        "completed": False,
-                        "api_calls": api_call_count,
-                        "error": (
-                            "Context overflow and auto-compaction is disabled "
-                            "(compression.enabled: false). Run /compress to compact manually, "
-                            "/new to start fresh, or switch to a larger-context model."
-                        ),
-                        "partial": True,
-                        "failed": True,
-                        "compaction_disabled": True,
-                    }
 
                 # ── Anthropic Sonnet long-context tier gate ───────────
                 # Anthropic returns HTTP 429 "Extra usage is required for
@@ -3314,53 +3946,19 @@ def _run_conversation_inner(
                 # credentials won't help.  Reduce context to 200k (the
                 # standard tier) and compress.
                 if classified.reason == FailoverReason.long_context_tier:
-                    _reduced_ctx = 200000
-                    compressor = agent.context_compressor
-                    old_ctx = compressor.context_length
-                    if old_ctx > _reduced_ctx:
-                        compressor.update_model(
-                            model=agent.model,
-                            context_length=_reduced_ctx,
-                            base_url=agent.base_url,
-                            api_key=getattr(agent, "api_key", ""),
-                            provider=agent.provider,
-                            api_mode=agent.api_mode,
-                        )
-                        # Context probing flags — only set on built-in
-                        # compressor (plugin engines manage their own).
-                        if hasattr(compressor, "_context_probed"):
-                            compressor._context_probed = True
-                            # Don't persist — this is a subscription-tier
-                            # limitation, not a model capability.  If the
-                            # user later enables extra usage the 1M limit
-                            # should come back automatically.
-                            compressor._context_probe_persistable = False
-                        agent._buffer_vprint(
-                            f"⚠️  Anthropic long-context tier "
-                            f"requires extra usage — reducing context: "
-                            f"{old_ctx:,} → {_reduced_ctx:,} tokens"
-                        )
-
-                    compression_attempts += 1
-                    if compression_attempts <= max_compression_attempts:
-                        original_len = len(messages)
-                        messages, active_system_prompt = _compress_turn(
-                            messages, system_message,
-                            approx_tokens=approx_tokens,
-                            task_id=effective_task_id,
-                        )
-                        # Compression created a new session — clear history
-                        # so _flush_messages_to_session_db writes compressed
-                        # messages to the new session, not skipping them.
-                        conversation_history = None
-                        if len(messages) < original_len or old_ctx > _reduced_ctx:
-                            agent._buffer_status(
-                                f"🗜️ Context reduced to {_reduced_ctx:,} tokens "
-                                f"(was {old_ctx:,}), retrying..."
-                            )
-                            time.sleep(2)
-                            restart_with_compressed_messages = True
-                            break
+                    _shrink = _leave_long_context_tier(
+                        agent, messages, active_system_prompt, conversation_history,
+                        compression_attempts,
+                        max_compression_attempts=max_compression_attempts,
+                        compress_turn=_compress_turn, system_message=system_message,
+                        approx_tokens=approx_tokens, task_id=effective_task_id,
+                    )
+                    (
+                        _result, restart_with_compressed_messages, messages,
+                        active_system_prompt, conversation_history, compression_attempts,
+                    ) = _shrink
+                    if restart_with_compressed_messages:
+                        break
                     # Fall through to normal error handling if compression
                     # is exhausted or didn't help.
 
@@ -3432,59 +4030,6 @@ def _run_conversation_inner(
                         force=True,
                     )
 
-                if is_payload_too_large:
-                    compression_attempts += 1
-                    if compression_attempts > max_compression_attempts:
-                        # Terminal — surface the buffered retry trace.
-                        agent._flush_status_buffer()
-                        agent._vprint(f"{agent.log_prefix}❌ Max compression attempts ({max_compression_attempts}) reached for payload-too-large error.", force=True)
-                        agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
-                        logger.error(f"{agent.log_prefix}413 compression failed after {max_compression_attempts} attempts.")
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "messages": messages,
-                            "completed": False,
-                            "api_calls": api_call_count,
-                            "error": f"Request payload too large: max compression attempts ({max_compression_attempts}) reached.",
-                            "partial": True,
-                            "failed": True,
-                            "compression_exhausted": True,
-                        }
-                    agent._buffer_status(f"⚠️  Request payload too large (413) — compression attempt {compression_attempts}/{max_compression_attempts}...")
-
-                    original_len = len(messages)
-                    messages, active_system_prompt = _compress_turn(
-                        messages, system_message, approx_tokens=approx_tokens,
-                        task_id=effective_task_id,
-                    )
-                    # Compression created a new session — clear history
-                    # so _flush_messages_to_session_db writes compressed
-                    # messages to the new session, not skipping them.
-                    conversation_history = None
-
-                    if len(messages) < original_len:
-                        agent._buffer_status(f"🗜️ Compressed {original_len} → {len(messages)} messages, retrying...")
-                        time.sleep(2)  # Brief pause between compression retries
-                        restart_with_compressed_messages = True
-                        break
-                    else:
-                        # Terminal — surface buffered context so the user
-                        # sees what compression attempts were made.
-                        agent._flush_status_buffer()
-                        agent._vprint(f"{agent.log_prefix}❌ Payload too large and cannot compress further.", force=True)
-                        agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
-                        logger.error(f"{agent.log_prefix}413 payload too large. Cannot compress further.")
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "messages": messages,
-                            "completed": False,
-                            "api_calls": api_call_count,
-                            "error": "Request payload too large (413). Cannot compress further.",
-                            "partial": True,
-                            "failed": True,
-                            "compression_exhausted": True,
-                        }
-
                 # Check for context-length errors BEFORE generic 4xx handler.
                 # The classifier detects context overflow from: explicit error
                 # messages, generic 400 + large session heuristic (#1630), and
@@ -3493,226 +4038,25 @@ def _run_conversation_inner(
                     classified.reason == FailoverReason.context_overflow
                 )
 
-                if is_context_length_error:
-                    compressor = agent.context_compressor
-                    old_ctx = compressor.context_length
-
-                    # ── Distinguish two very different errors ───────────
-                    # 1. "Prompt too long": the INPUT exceeds the context window.
-                    #    Fix: reduce context_length + compress history.
-                    # 2. "max_tokens too large": input is fine, but
-                    #    input_tokens + requested max_tokens > context_window.
-                    #    Fix: reduce max_tokens (the OUTPUT cap) for this call.
-                    #    Do NOT shrink context_length — the window is unchanged.
-                    #
-                    # Note: max_tokens = output token cap (one response).
-                    #       context_length = total window (input + output combined).
-                    available_out = parse_available_output_tokens_from_error(error_msg)
-                    if available_out is not None:
-                        # Error is purely about the output cap being too large.
-                        # Cap output to the available space and retry without
-                        # touching context_length or triggering compression.
-                        safe_out = max(1, available_out - 64)  # small safety margin
-                        agent._ephemeral_max_output_tokens = safe_out
-                        agent._buffer_vprint(
-                            f"⚠️  Output cap too large for current prompt — "
-                            f"retrying with max_tokens={safe_out:,} "
-                            f"(available_tokens={available_out:,}; context_length unchanged at {old_ctx:,})"
-                        )
-                        # Still count against compression_attempts so we don't
-                        # loop forever if the error keeps recurring.
-                        compression_attempts += 1
-                        if compression_attempts > max_compression_attempts:
-                            agent._flush_status_buffer()
-                            agent._vprint(f"{agent.log_prefix}❌ Max compression attempts ({max_compression_attempts}) reached.", force=True)
-                            agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
-                            logger.error(f"{agent.log_prefix}Context compression failed after {max_compression_attempts} attempts.")
-                            agent._persist_session(messages, conversation_history)
-                            return {
-                                "messages": messages,
-                                "completed": False,
-                                "api_calls": api_call_count,
-                                "error": f"Context length exceeded: max compression attempts ({max_compression_attempts}) reached.",
-                                "partial": True,
-                                "failed": True,
-                                "compression_exhausted": True,
-                            }
-                        restart_with_compressed_messages = True
-                        break
-
-                    # Error is about the INPUT being too large.  Only reduce
-                    # context_length when the provider explicitly reports the
-                    # real lower limit.  If the provider only says "input
-                    # exceeds the context window", keep the configured window
-                    # and try compression; guessing probe tiers can incorrectly
-                    # turn a user-configured 1M window into 256K/128K/64K.
-                    new_ctx = get_context_length_from_provider_error(error_msg, old_ctx)
-                    _provider_lower = (getattr(agent, "provider", "") or "").lower()
-                    _base_lower = (getattr(agent, "base_url", "") or "").rstrip("/").lower()
-                    is_minimax_provider = (
-                        _provider_lower in {"minimax", "minimax-cn"}
-                        or _base_lower.startswith((
-                            "https://api.minimax.io/anthropic",
-                            "https://api.minimaxi.com/anthropic",
-                        ))
+                if is_payload_too_large or is_context_length_error:
+                    _shrink = _shrink_request(
+                        agent, messages, active_system_prompt, conversation_history,
+                        compression_attempts,
+                        max_compression_attempts=max_compression_attempts,
+                        compress_turn=_compress_turn, system_message=system_message,
+                        approx_tokens=approx_tokens, task_id=effective_task_id,
+                        api_call_count=api_call_count, error_msg=error_msg,
+                        payload_too_large=is_payload_too_large,
                     )
-                    minimax_delta_only_overflow = (
-                        is_minimax_provider
-                        and new_ctx is None
-                        and "context window exceeds limit (" in error_msg
-                    )
+                    (
+                        _result, restart_with_compressed_messages, messages,
+                        active_system_prompt, conversation_history, compression_attempts,
+                    ) = _shrink
+                    if _result is not None:
+                        return _result
+                    break
 
-                    if new_ctx is not None:
-                        agent._buffer_vprint(f"Context limit detected from API: {new_ctx:,} tokens (was {old_ctx:,})")
-                        compressor.update_model(
-                            model=agent.model,
-                            context_length=new_ctx,
-                            base_url=agent.base_url,
-                            api_key=getattr(agent, "api_key", ""),
-                            provider=agent.provider,
-                            api_mode=agent.api_mode,
-                        )
-                        # Context probing flags — only set on built-in
-                        # compressor (plugin engines manage their own).  This
-                        # value came from the provider, so it is safe to cache.
-                        if hasattr(compressor, "_context_probed"):
-                            compressor._context_probed = True
-                            compressor._context_probe_persistable = True
-                        agent._buffer_vprint(f"⚠️  Context length exceeded — using provider limit: {old_ctx:,} → {new_ctx:,} tokens")
-                    elif minimax_delta_only_overflow:
-                        agent._buffer_vprint(
-                            f"Provider reported overflow amount only; "
-                            f"keeping context_length at {old_ctx:,} tokens and compressing."
-                        )
-                    else:
-                        agent._buffer_vprint(
-                            f"⚠️  Context length exceeded, but provider did not report a max context length; "
-                            f"keeping context_length at {old_ctx:,} tokens and compressing."
-                        )
-
-                    compression_attempts += 1
-                    if compression_attempts > max_compression_attempts:
-                        agent._flush_status_buffer()
-                        agent._vprint(f"{agent.log_prefix}❌ Max compression attempts ({max_compression_attempts}) reached.", force=True)
-                        agent._vprint(f"{agent.log_prefix}   💡 Try /new to start a fresh conversation, or /compress to retry compression.", force=True)
-                        logger.error(f"{agent.log_prefix}Context compression failed after {max_compression_attempts} attempts.")
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "messages": messages,
-                            "completed": False,
-                            "api_calls": api_call_count,
-                            "error": f"Context length exceeded: max compression attempts ({max_compression_attempts}) reached.",
-                            "partial": True,
-                            "failed": True,
-                            "compression_exhausted": True,
-                        }
-                    agent._buffer_status(f"🗜️ Context too large (~{approx_tokens:,} tokens) — compressing ({compression_attempts}/{max_compression_attempts})...")
-
-                    original_len = len(messages)
-                    messages, active_system_prompt = _compress_turn(
-                        messages, system_message, approx_tokens=approx_tokens,
-                        task_id=effective_task_id,
-                    )
-                    # Compression created a new session — clear history
-                    # so _flush_messages_to_session_db writes compressed
-                    # messages to the new session, not skipping them.
-                    conversation_history = None
-
-                    if len(messages) < original_len or new_ctx and new_ctx < old_ctx:
-                        if len(messages) < original_len:
-                            agent._buffer_status(f"🗜️ Compressed {original_len} → {len(messages)} messages, retrying...")
-                        time.sleep(2)  # Brief pause between compression retries
-                        restart_with_compressed_messages = True
-                        break
-                    else:
-                        # Can't compress further and already at minimum tier
-                        agent._flush_status_buffer()
-                        agent._vprint(f"{agent.log_prefix}❌ Context length exceeded and cannot compress further.", force=True)
-                        agent._vprint(f"{agent.log_prefix}   💡 The conversation has accumulated too much content. Try /new to start fresh, or /compress to manually trigger compression.", force=True)
-                        logger.error(f"{agent.log_prefix}Context length exceeded: {approx_tokens:,} tokens. Cannot compress further.")
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "messages": messages,
-                            "completed": False,
-                            "api_calls": api_call_count,
-                            "error": f"Context length exceeded ({approx_tokens:,} tokens). Cannot compress further.",
-                            "partial": True,
-                            "failed": True,
-                            "compression_exhausted": True,
-                        }
-
-                # Check for non-retryable client errors.  The classifier
-                # already accounts for 413, 429, 529 (transient), context
-                # overflow, and generic-400 heuristics.  Local validation
-                # errors (ValueError, TypeError) are programming bugs.
-                # Exclude UnicodeEncodeError — it's a ValueError subclass
-                # but is handled separately by the surrogate sanitization
-                # path above.  Exclude json.JSONDecodeError — also a
-                # ValueError subclass, but it indicates a transient
-                # provider/network failure (malformed response body,
-                # truncated stream, routing layer corruption), not a
-                # local programming bug, and should be retried (#14782).
-                is_local_validation_error = (
-                    isinstance(api_error, (ValueError, TypeError))
-                    and not isinstance(
-                        api_error, (UnicodeEncodeError, json.JSONDecodeError)
-                    )
-                    # ssl.SSLError (and its subclass SSLCertVerificationError)
-                    # inherits from OSError *and* ValueError via Python MRO,
-                    # so the isinstance(ValueError) check above would
-                    # misclassify a TLS transport failure as a local
-                    # programming bug and abort without retrying.  Exclude
-                    # ssl.SSLError explicitly so the error classifier's
-                    # retryable=True mapping takes effect instead.
-                    and not isinstance(api_error, ssl.SSLError)
-                    # Provider/SDK "NoneType is not iterable" failures are
-                    # shape mismatches from upstream (e.g. chatgpt.com Codex
-                    # backend response.completed.output=null) — not local
-                    # programming bugs.  Even after #33042 made our own
-                    # consumer immune, third-party shims and mocked clients
-                    # can still surface this shape via TypeError.  Treat
-                    # them as retryable so the error classifier's normal
-                    # retry/fallback path runs instead of killing the turn
-                    # as non-retryable (which left Telegram users staring
-                    # at a bare "Non-retryable error" with no recovery).
-                    and not (
-                        isinstance(api_error, TypeError)
-                        and "nonetype" in str(api_error).lower()
-                        and "not iterable" in str(api_error).lower()
-                    )
-                )
-                # ``FailoverReason.billing`` (HTTP 402) is NOT in this
-                # exclusion set.  By the time we reach this block:
-                #   • credential-pool rotation (line ~2031) has already
-                #     fired for billing and either ``continue``d or
-                #     returned (False, ...) — pool is exhausted or absent.
-                #   • the eager-fallback branch above (line ~2422) also
-                #     fires on billing and ``continue``s if a fallback
-                #     provider is configured.
-                # Falling through to here means BOTH recovery paths
-                # gave up.  Treating 402 as retryable from this point
-                # just burns more paid requests against a depleted
-                # balance with no recovery mechanism left — see #31273
-                # (real-world: ~$40 in 48h on a 24/7 gateway).  Aborting
-                # mirrors how 401/403 (also ``should_fallback=True``)
-                # already behave once their recovery paths have failed.
-                is_client_error = (
-                    is_local_validation_error
-                    or (
-                        not classified.retryable
-                        and not classified.should_compress
-                        and classified.reason not in {
-                            FailoverReason.rate_limit,
-                            FailoverReason.overloaded,
-                            FailoverReason.context_overflow,
-                            FailoverReason.payload_too_large,
-                            FailoverReason.long_context_tier,
-                            FailoverReason.thinking_signature,
-                        }
-                    )
-                ) and not is_context_length_error
-
-                if is_client_error:
+                if _is_client_error(api_error, classified, is_context_length_error):
                     # Try fallback before aborting — a different provider may
                     # not have the same issue (rate limit, auth, etc.). Only
                     # announce the attempt when a fallback chain actually
@@ -3729,116 +4073,12 @@ def _run_conversation_inner(
                         compression_attempts = 0
                         primary_recovery_attempted = False
                         continue
-                    if api_kwargs is not None:
-                        agent._dump_api_request_debug(
-                            api_kwargs, reason="non_retryable_client_error", error=api_error,
-                        )
-                    # Terminal — flush buffered context so the user sees
-                    # what was tried before the abort.
-                    agent._flush_status_buffer()
-                    if classified.reason == FailoverReason.content_policy_blocked:
-                        agent._emit_status(
-                            f"❌ Provider safety filter blocked this request: "
-                            f"{agent._summarize_api_error(api_error)}"
-                        )
-                    else:
-                        agent._emit_status(
-                            f"❌ Non-retryable error (HTTP {status_code}): "
-                            f"{agent._summarize_api_error(api_error)}"
-                        )
-                    agent._vprint(f"{agent.log_prefix}❌ Non-retryable client error (HTTP {status_code}). Aborting.", force=True)
-                    agent._vprint(f"{agent.log_prefix}   🔌 Provider: {_provider}  Model: {_model}", force=True)
-                    agent._vprint(f"{agent.log_prefix}   🌐 Endpoint: {_base}", force=True)
-                    # Actionable guidance for common auth errors
-                    if classified.is_auth or classified.reason == FailoverReason.billing:
-                        if classified.reason == FailoverReason.billing and _print_billing_or_entitlement_guidance(
-                            agent,
-                            capability="model access",
-                            provider=_provider,
-                            base_url=str(_base),
-                            model=_model,
-                        ):
-                            pass
-                        elif _provider in {"openai-codex", "xai-oauth"} and status_code == 401:
-                            if _provider == "openai-codex":
-                                agent._vprint(f"{agent.log_prefix}   💡 Codex OAuth token was rejected (HTTP 401). Your token may have been", force=True)
-                                agent._vprint(f"{agent.log_prefix}      refreshed by another client (Codex CLI, VS Code). To fix:", force=True)
-                                agent._vprint(f"{agent.log_prefix}      1. Run `codex` in your terminal to generate fresh tokens.", force=True)
-                                agent._vprint(f"{agent.log_prefix}      2. Then run `janus auth` to re-authenticate.", force=True)
-                            else:
-                                agent._vprint(f"{agent.log_prefix}   💡 xAI OAuth token was rejected (HTTP 401). To fix:", force=True)
-                                agent._vprint(f"{agent.log_prefix}      re-authenticate with xAI Grok OAuth (SuperGrok / Premium+) from `janus model`.", force=True)
-                        else:
-                            agent._vprint(f"{agent.log_prefix}   💡 Your API key was rejected by the provider. Check:", force=True)
-                            agent._vprint(f"{agent.log_prefix}      • Is the key valid? Run: janus setup", force=True)
-                            agent._vprint(f"{agent.log_prefix}      • Does your account have access to {_model}?", force=True)
-                            if base_url_host_matches(str(_base), "openrouter.ai"):
-                                agent._vprint(f"{agent.log_prefix}      • Check credits: https://openrouter.ai/settings/credits", force=True)
-                    else:
-                        agent._vprint(f"{agent.log_prefix}   💡 This type of error won't be fixed by retrying.", force=True)
-                    # Content-policy blocks deserve their own actionable
-                    # guidance — neither "fix your API key" nor "retry won't
-                    # help" tells the user what to actually do. The provider
-                    # has refused this specific prompt, so the recovery is
-                    # either a rephrase or routing to a different model.
-                    if classified.reason == FailoverReason.content_policy_blocked:
-                        agent._vprint(
-                            f"{agent.log_prefix}   💡 The provider's safety filter rejected this specific prompt.",
-                            force=True,
-                        )
-                        agent._vprint(
-                            f"{agent.log_prefix}      • Try rephrasing the request, narrowing the context, or splitting into smaller steps.",
-                            force=True,
-                        )
-                        agent._vprint(
-                            f"{agent.log_prefix}      • Configure a fallback provider so future blocks route automatically:",
-                            force=True,
-                        )
-                        agent._vprint(
-                            f"{agent.log_prefix}        janus fallback add   (interactive picker — same as `janus model`)",
-                            force=True,
-                        )
-                    logger.error(f"{agent.log_prefix}Non-retryable client error: {api_error}")
-                    # Skip session persistence when the error is likely
-                    # context-overflow related (status 400 + large session).
-                    # Persisting the failed user message would make the
-                    # session even larger, causing the same failure on the
-                    # next attempt. (#1630)
-                    if status_code == 400 and (approx_tokens > 50000 or len(api_messages) > 80):
-                        agent._vprint(
-                            f"{agent.log_prefix}⚠️  Skipping session persistence "
-                            f"for large failed session to prevent growth loop.",
-                            force=True,
-                        )
-                        # The returned history still gets the clean text.
-                        agent._apply_persist_user_message_override(messages)
-                    else:
-                        agent._persist_session(messages, conversation_history)
-                    if classified.reason == FailoverReason.content_policy_blocked:
-                        _summary = agent._summarize_api_error(api_error)
-                        _policy_response = (
-                            f"⚠️  The model provider's safety filter blocked this request "
-                            f"(not a Janus/gateway failure).\n\n"
-                            f"Provider message: {_summary}\n\n"
-                            f"Try rephrasing the request, narrowing the context, or "
-                            f"adding a fallback provider with `janus fallback add`."
-                        )
-                        return {
-                            "final_response": _policy_response,
-                            "messages": messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "failed": True,
-                            "error": f"content_policy_blocked: {_summary}",
-                        }
-                    return {
-                        "final_response": None,
-                        "messages": messages,
-                        "api_calls": api_call_count,
-                        "completed": False,
-                        "failed": True,
-                        "error": str(api_error),
-                    }
+                    return _give_up_on_client_error(
+                        agent, api_error, classified, api_kwargs, api_messages, messages,
+                        conversation_history, status_code=status_code,
+                        provider=_provider, base_url=_base, model=_model,
+                        approx_tokens=approx_tokens, api_call_count=api_call_count,
+                    )
 
                 if retry_count >= max_retries:
                     # Before falling back, try rebuilding the primary
@@ -3903,149 +4143,21 @@ def _run_conversation_inner(
                         compression_attempts = 0
                         primary_recovery_attempted = False
                         continue
-                    # Terminal — flush buffered retry/fallback trace.
-                    agent._flush_status_buffer()
-                    _final_summary = agent._summarize_api_error(api_error)
-                    _billing_guidance = ""
-                    if classified.reason == FailoverReason.billing:
-                        agent._emit_status(f"❌ Billing or credits exhausted — {_final_summary}")
-                        _billing_guidance = _billing_or_entitlement_message(
-                            capability="model access",
-                            provider=_provider,
-                            base_url=str(_base),
-                            model=_model,
-                        )
-                        _print_billing_or_entitlement_guidance(
-                            agent,
-                            capability="model access",
-                            provider=_provider,
-                            base_url=str(_base),
-                            model=_model,
-                        )
-                    elif is_rate_limited:
-                        agent._emit_status(f"❌ Rate limited after {max_retries} retries — {_final_summary}")
-                    else:
-                        agent._emit_status(f"❌ API failed after {max_retries} retries — {_final_summary}")
-                    agent._vprint(f"{agent.log_prefix}   💀 Final error: {_final_summary}", force=True)
-
-                    # Detect SSE stream-drop pattern (e.g. "Network
-                    # connection lost") and surface actionable guidance.
-                    # This typically happens when the model generates a
-                    # very large tool call (write_file with huge content)
-                    # and the proxy/CDN drops the stream mid-response.
-                    _is_stream_drop = (
-                        not getattr(api_error, "status_code", None)
-                        and any(p in error_msg for p in (
-                            "connection lost", "connection reset",
-                            "connection closed", "network connection",
-                            "network error", "terminated",
-                        ))
+                    return _give_up_after_retries(
+                        agent, api_error, classified, api_kwargs, api_messages, messages,
+                        conversation_history, is_rate_limited=is_rate_limited,
+                        max_retries=max_retries, error_msg=error_msg,
+                        provider=_provider, base_url=_base, model=_model,
+                        approx_tokens=approx_tokens, api_call_count=api_call_count,
                     )
-                    if _is_stream_drop:
-                        agent._vprint(
-                            f"{agent.log_prefix}   💡 The provider's stream "
-                            f"connection keeps dropping. This often happens "
-                            f"when the model tries to write a very large "
-                            f"file in a single tool call.",
-                            force=True,
-                        )
-                        agent._vprint(
-                            f"{agent.log_prefix}      Try asking the model "
-                            f"to use execute_code with Python's open() for "
-                            f"large files, or to write the file in smaller "
-                            f"sections.",
-                            force=True,
-                        )
 
-                    logger.error(
-                        "%sAPI call failed after %s retries. %s | provider=%s model=%s msgs=%s tokens=~%s",
-                        agent.log_prefix, max_retries, _final_summary,
-                        _provider, _model, len(api_messages), f"{approx_tokens:,}",
-                    )
-                    if api_kwargs is not None:
-                        agent._dump_api_request_debug(
-                            api_kwargs, reason="max_retries_exhausted", error=api_error,
-                        )
-                    agent._persist_session(messages, conversation_history)
-                    if classified.reason == FailoverReason.billing:
-                        _final_response = f"Billing or credits exhausted: {_final_summary}"
-                        if _billing_guidance:
-                            _final_response += f"\n\n{_billing_guidance}"
-                    else:
-                        _final_response = f"API call failed after {max_retries} retries: {_final_summary}"
-                    if _is_stream_drop:
-                        _final_response += (
-                            "\n\nThe provider's stream connection keeps "
-                            "dropping — this often happens when generating "
-                            "very large tool call responses (e.g. write_file "
-                            "with long content). Try asking me to use "
-                            "execute_code with Python's open() for large "
-                            "files, or to write in smaller sections."
-                        )
-                    return {
-                        "final_response": _final_response,
-                        "messages": messages,
-                        "api_calls": api_call_count,
-                        "completed": False,
-                        "failed": True,
-                        "error": _final_summary,
-                        # Surface the classified reason so callers (notably the
-                        # kanban worker path in cli.py) can distinguish a
-                        # transient throttle from a real failure and choose a
-                        # different exit code. ``rate_limit`` / ``billing`` here
-                        # mean "quota wall, not a task error".
-                        "failure_reason": classified.reason.value,
-                    }
-
-                # For rate limits, respect the Retry-After header if present
-                _retry_after = None
-                if is_rate_limited:
-                    _resp_headers = getattr(getattr(api_error, "response", None), "headers", None)
-                    if _resp_headers and hasattr(_resp_headers, "get"):
-                        _ra_raw = _resp_headers.get("retry-after") or _resp_headers.get("Retry-After")
-                        if _ra_raw:
-                            try:
-                                _retry_after = min(float(_ra_raw), 120)  # Cap at 2 minutes
-                            except (TypeError, ValueError):
-                                pass
-                wait_time = _retry_after if _retry_after else jittered_backoff(retry_count, base_delay=2.0, max_delay=60.0)
-                if is_rate_limited:
-                    agent._buffer_status(f"⏱️ Rate limited. Waiting {wait_time:.1f}s (attempt {retry_count + 1}/{max_retries})...")
-                else:
-                    agent._buffer_status(f"⏳ Retrying in {wait_time:.1f}s (attempt {retry_count}/{max_retries})...")
-                logger.warning(
-                    "Retrying API call in %ss (attempt %s/%s) %s error=%s",
-                    wait_time,
-                    retry_count,
-                    max_retries,
-                    agent._client_log_context(),
-                    api_error,
+                _result = _wait_to_retry(
+                    agent, api_error, messages, conversation_history,
+                    is_rate_limited=is_rate_limited, retry_count=retry_count,
+                    max_retries=max_retries, api_call_count=api_call_count,
                 )
-                # Sleep in small increments so we can respond to interrupts quickly
-                # instead of blocking the entire wait_time in one sleep() call
-                sleep_end = time.time() + wait_time
-                _backoff_touch_counter = 0
-                while time.time() < sleep_end:
-                    if agent._interrupt_requested:
-                        agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during retry wait, aborting.", force=True)
-                        agent._persist_session(messages, conversation_history)
-                        agent.clear_interrupt()
-                        return {
-                            "final_response": f"Operation interrupted: retrying API call after error (retry {retry_count}/{max_retries}).",
-                            "messages": messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "interrupted": True,
-                        }
-                    time.sleep(0.2)  # Check interrupt every 200ms
-                    # Touch activity every ~30s so the gateway's inactivity
-                    # monitor knows we're alive during backoff waits.
-                    _backoff_touch_counter += 1
-                    if _backoff_touch_counter % 150 == 0:  # 150 × 0.2s = 30s
-                        agent._touch_activity(
-                            f"error retry backoff ({retry_count}/{max_retries}), "
-                            f"{int(sleep_end - time.time())}s remaining"
-                        )
+                if _result is not None:
+                    return _result
         
         # If the API call was interrupted, skip response processing
         if interrupted:
