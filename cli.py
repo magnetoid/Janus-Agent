@@ -15232,6 +15232,17 @@ class JanusCLI:
         # neuter_async_httpx_del which disables __del__ entirely.  The
         # KeyError fix handles macOS + uv-managed Python environments where
         # fd 0 is not reliably available to the asyncio selector.
+        # It has to go in through pre_run: there is no loop before app.run(),
+        # and app.run() installs prompt_toolkit's own handler first.
+        _show_loop_error = None
+
+        def _install_loop_error_filter():
+            nonlocal _show_loop_error
+            import asyncio as _aio
+            _loop = _aio.get_running_loop()
+            _show_loop_error = _loop.get_exception_handler()
+            _loop.set_exception_handler(_suppress_closed_loop_errors)
+
         def _suppress_closed_loop_errors(loop, context):
             exc = context.get("exception")
             if isinstance(exc, RuntimeError) and "Event loop is closed" in str(exc):
@@ -15240,8 +15251,11 @@ class JanusCLI:
                 return  # suppress selector registration failures (#6393)
             if isinstance(exc, OSError) and getattr(exc, "errno", None) == errno.EIO:
                 return  # suppress I/O errors from broken stdout on interrupt (#13710)
-            # Fall back to default handler for everything else
-            loop.default_exception_handler(context)
+            # Everything else is shown the way prompt_toolkit does it
+            if _show_loop_error is not None:
+                _show_loop_error(loop, context)
+            else:
+                loop.default_exception_handler(context)
 
         # Validate stdin before launching prompt_toolkit — on macOS with
         # uv-managed Python, fd 0 can be invalid or unregisterable with the
@@ -15263,21 +15277,10 @@ class JanusCLI:
         # Run the application with patch_stdout for proper output handling
         try:
             with patch_stdout():
-                # Set the custom handler on prompt_toolkit's event loop
-                try:
-                    import asyncio as _aio
-                    # Use get_running_loop() to avoid DeprecationWarning on
-                    # Python 3.10+ when called outside an async context.
-                    _loop = _aio.get_running_loop()
-                    _loop.set_exception_handler(_suppress_closed_loop_errors)
-                except RuntimeError:
-                    pass  # No running loop -- nothing to patch
-                except Exception:
-                    pass
                 # The app enables focus reporting + mouse tracking; record that
                 # so _run_cleanup resets them on exit (#36823).
                 _mark_tui_input_modes_active()
-                app.run()
+                app.run(pre_run=_install_loop_error_filter)
         except (EOFError, KeyboardInterrupt, BrokenPipeError):
             pass
         except (KeyError, OSError) as _stdin_err:
@@ -15770,7 +15773,7 @@ class JanusCLI:
                             # command and return to the prompt, NOT exit the entire
                             # session. Without this guard a KeyboardInterrupt unwinds
                             # to the outer prompt_toolkit loop and the session dies.
-                            _cprint("\n[dim]Command interrupted.[/dim]")
+                            _cprint(f"\n{_DIM}Command interrupted.{_RST}")
                         continue
 
                     # Expand paste references back to full content

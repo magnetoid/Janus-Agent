@@ -256,6 +256,20 @@ def test_interrupted_command_does_not_end_the_session(chat):
     assert chat(script).chats == [("still here", None)]
 
 
+def test_interrupted_command_is_reported_without_markup(chat, monkeypatch):
+    printed = []
+    monkeypatch.setattr(cli_module, "_cprint", printed.append)
+
+    def script(session):
+        session.cli.process_command = Mock(side_effect=KeyboardInterrupt)
+        _send(session, "/help")
+        wait_for(lambda: any("Command interrupted." in line for line in printed))
+        _leave(session)
+
+    chat(script)
+    assert not any("[dim]" in line for line in printed)
+
+
 def test_error_in_a_turn_does_not_end_the_session(chat):
     def answer(session):
         if len(session.chats) == 1:
@@ -879,6 +893,26 @@ def test_update_restarts_after_the_screen_is_restored(chat, monkeypatch):
     cli_module._run_cleanup.side_effect = lambda: relaunch.assert_not_called()
     chat(_leave)
     relaunch.assert_called_once_with(["chat"], preserve_inherited=False)
+
+
+def test_harmless_loop_errors_are_hidden_and_others_are_not(chat, monkeypatch):
+    shown = []
+    monkeypatch.setattr(
+        cli_module.Application, "_handle_exception",
+        lambda _app, _loop, context: shown.append(context["exception"]),
+    )
+    harmless = [RuntimeError("Event loop is closed"), KeyError("0 is not registered"), OSError(5, "I/O error")]
+    real = ValueError("a real error")
+
+    def script(session):
+        loop = session.cli._app.loop
+        for error in [*harmless, real]:
+            loop.call_soon_threadsafe(loop.call_exception_handler, {"message": "x", "exception": error})
+        wait_for(lambda: real in shown)
+        _leave(session)
+
+    chat(script)
+    assert shown == [real]
 
 
 def test_missing_input_is_explained(chat, monkeypatch, capsys):

@@ -954,6 +954,13 @@ class SessionStore:
             }
 
         # SQLite operations outside the lock
+        if was_auto_reset and not entry.reset_had_activity and self.load_transcript(db_end_session_id):
+            # The gateway does not keep token totals on the entry, so ask the
+            # transcript whether the user had a conversation to lose.
+            with self._lock:
+                entry.reset_had_activity = True
+                self._save()
+
         if self._db and db_end_session_id:
             try:
                 self._db.end_session(db_end_session_id, "session_reset")
