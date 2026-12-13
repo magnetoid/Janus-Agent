@@ -32,13 +32,13 @@
 
 ## 🧠 The one thing no other agent does: it learns
 
-Janus ships a **closed self-improvement loop** — the machinery that turns raw experience into durable, measurable capability. Lessons and weekly sleep-time learning work out of the box. One command adds the measuring, so you can see whether it helps:
+Janus ships a **closed self-improvement loop** — the machinery that turns raw experience into durable, measurable capability. Weekly sleep-time learning works out of the box. One command also makes it learn after each conversation, and measure whether that helps:
 
 ```bash
 janus learning enable
 ```
 
-That switch only watches and reports: it never changes what Janus knows. Over time your agent accumulates:
+When a conversation ends, Janus then judges how it went, saves lasting facts to its memory and, after a failure, writes a lesson for next time. This uses some extra model calls. `janus learning disable` turns it off again. Over time your agent accumulates:
 
 - **📓 Lessons from its own mistakes.** A failed task is distilled into one transferable *"do X instead"* lesson — and **automatically surfaced the next time a similar task comes up**, so the same mistake doesn't happen twice.
 - **🛠️ Skills from its own successes.** Multi-step work that worked becomes a reusable, self-testing skill draft for your review — the agent literally writes new abilities for itself.
@@ -164,7 +164,7 @@ Two minutes from clone to a conversation that remembers you:
 ```bash
 janus                # Interactive CLI — start a conversation
 janus model          # Choose your LLM provider and model
-janus learning enable # ✨ Measure the self-improving loop
+janus learning enable # ✨ Learn after each conversation, and measure it
 janus setup          # Full setup wizard — configures everything at once
 janus gateway        # Start the messaging gateway (Telegram, Discord, …)
 janus dashboard      # Open the web dashboard in your browser
@@ -180,7 +180,7 @@ janus update         # Update to the latest version
 
 ## 🔬 The self-improving loop, in detail
 
-Everything above is real and — crucially — **measurable**. Each row is something you can try today. The parts that cost money or change Janus itself stay off until you switch them on.
+Everything above is real and — crucially — **measurable**. Each row is something you can try today. Apart from the weekly sleep-time learning, the parts that learn by themselves or change Janus stay off until you switch them on.
 
 | Capability | What it does | Try it |
 | --- | --- | --- |
