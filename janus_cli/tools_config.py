@@ -1209,6 +1209,21 @@ def _parse_enabled_flag(value, default: bool = True) -> bool:
     return default
 
 
+def _declared_tools(ts_key: str) -> Set[str]:
+    """The tools a toolset is defined with.
+
+    ``resolve_toolset`` also returns tools registered into it later, by a plugin
+    for example. No platform bundle contains those, so comparing with them would
+    switch the whole toolset off.
+    """
+    from toolsets import TOOLSETS, resolve_toolset
+
+    definition = TOOLSETS.get(ts_key) or {}
+    if definition.get("includes") or not definition.get("tools"):
+        return set(resolve_toolset(ts_key))
+    return set(definition["tools"])
+
+
 def _get_platform_tools(
     config: dict,
     platform: str,
@@ -1270,7 +1285,7 @@ def _get_platform_tools(
             for ts_key, _, _ in CONFIGURABLE_TOOLSETS:
                 if not _toolset_allowed_for_platform(ts_key, platform):
                     continue
-                ts_tools = set(resolve_toolset(ts_key))
+                ts_tools = _declared_tools(ts_key)
                 if ts_tools and ts_tools.issubset(composite_tools):
                     expanded.add(ts_key)
 
@@ -1293,7 +1308,7 @@ def _get_platform_tools(
         for ts_key, _, _ in CONFIGURABLE_TOOLSETS:
             if not _toolset_allowed_for_platform(ts_key, platform):
                 continue
-            ts_tools = set(resolve_toolset(ts_key))
+            ts_tools = _declared_tools(ts_key)
             if ts_tools and ts_tools.issubset(all_tool_names):
                 enabled_toolsets.add(ts_key)
 
@@ -1361,7 +1376,7 @@ def _get_platform_tools(
             continue
         if ts_def.get("includes"):
             continue
-        ts_tools = set(resolve_toolset(ts_key))
+        ts_tools = _declared_tools(ts_key)
         if not ts_tools or not ts_tools.issubset(platform_tool_universe):
             continue
         if ts_tools.issubset(configurable_tool_universe):

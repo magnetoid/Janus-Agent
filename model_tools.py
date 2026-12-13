@@ -549,6 +549,10 @@ def _resolve_active_context_length() -> int:
 # The registry still holds their schemas; dispatch just returns a stub error
 # so if something slips through, the LLM sees a sensible message.
 _AGENT_LOOP_TOOLS = {"todo", "memory", "session_search", "delegate_task"}
+
+# Tools that act only on what the calling session started, so their handler
+# needs to know which one calls.
+_SESSION_SCOPED_TOOLS = {"list_children", "stop_child", "steer_child"}
 _READ_SEARCH_TOOLS = {"read_file", "search_files"}
 
 
@@ -1108,6 +1112,9 @@ def handle_function_call(
                         task_id=task_id,
                         enabled_tools=sandbox_enabled,
                     )
+            elif function_name in _SESSION_SCOPED_TOOLS:
+                def _dispatch(next_args: Dict[str, Any]) -> Any:
+                    return registry.dispatch(function_name, next_args, task_id=task_id, session_id=session_id)
             else:
                 def _dispatch(next_args: Dict[str, Any]) -> Any:
                     return registry.dispatch(
