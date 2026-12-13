@@ -1273,6 +1273,19 @@ def test_unconfigured_platform_gets_every_toolset_that_is_on_by_default(platform
     assert expected - _get_platform_tools({}, platform) == set()
 
 
+@pytest.mark.parametrize("saved", [None, "model: some/model\n"])
+def test_delegation_is_on_with_the_config_janus_really_loads(saved, builtin_tools):
+    """Through load_config(): no config file yet, and one that names no toolsets."""
+    from janus_cli.config import load_config
+    from janus_constants import get_janus_home
+
+    if saved is not None:
+        (get_janus_home() / "config.yaml").write_text(saved, encoding="utf-8")
+    config = load_config()
+    for platform in ("cli", "telegram", "cron"):
+        assert "delegation" in _get_platform_tools(config, platform), platform
+
+
 def test_every_unconfigured_platform_that_may_delegate_can(builtin_tools):
     from janus_cli.tools_config import PLATFORMS
     from toolsets import TOOLSETS
