@@ -10886,60 +10886,42 @@ def _migrate_config_after_update(assume_yes, gateway_mode):
         print("  ✓ Configuration is up to date")
 
 
-def _restart_gateways_after_update():
-    """Restart every running gateway so it runs the new code."""
-    # Auto-restart ALL gateways after update.
-    # The code update (git pull) is shared across all profiles, so every
-    # running gateway needs restarting to pick up the new code.
-    try:
-        from janus_cli.gateway import (
-            is_macos,
-            supports_systemd_services,
-            _ensure_user_systemd_env,
-            find_gateway_pids,
-            find_profile_gateway_processes,
-            launch_detached_profile_gateway_restart,
-            _get_service_pids,
-            _graceful_restart_via_sigusr1,
-            _wait_for_gateway_exit,
-        )
-        import signal as _signal
-
-        def _wait_for_service_active(
-            scope_cmd_: list,
-            svc_name_: str,
-            timeout: float = 10.0,
-        ) -> bool:
-            """Poll ``systemctl is-active`` until the unit reports active.
+def _wait_for_service_active(
+    scope_cmd_: list,
+    svc_name_: str,
+    timeout: float = 10.0,
+) -> bool:
+    """Poll ``systemctl is-active`` until the unit reports active.
 
                 systemd's Stopped -> Started transition after a graceful exit
                 (or a hard restart) is not instantaneous; a one-shot check
                 races that window and falsely reports the unit as down.
                 Poll every 0.5s up to ``timeout`` seconds before giving up.
                 """
-            deadline = _time.monotonic() + max(timeout, 0.5)
-            while True:
-                try:
-                    _verify = subprocess.run(
-                        scope_cmd_ + ["is-active", svc_name_],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                    )
-                    if _verify.stdout.strip() == "active":
-                        return True
-                except (FileNotFoundError, subprocess.TimeoutExpired):
-                    pass
-                if _time.monotonic() >= deadline:
-                    return False
-                _time.sleep(0.5)
+    deadline = _time.monotonic() + max(timeout, 0.5)
+    while True:
+        try:
+            _verify = subprocess.run(
+                scope_cmd_ + ["is-active", svc_name_],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if _verify.stdout.strip() == "active":
+                return True
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            pass
+        if _time.monotonic() >= deadline:
+            return False
+        _time.sleep(0.5)
 
-        def _service_restart_sec(
-            scope_cmd_: list,
-            svc_name_: str,
-            default: float = 0.0,
-        ) -> float:
-            """Read the unit's ``RestartUSec`` (RestartSec) in seconds.
+
+def _service_restart_sec(
+    scope_cmd_: list,
+    svc_name_: str,
+    default: float = 0.0,
+) -> float:
+    """Read the unit's ``RestartUSec`` (RestartSec) in seconds.
 
                 After a graceful exit-75, systemd waits ``RestartSec`` before
                 respawning the unit.  Callers that poll for ``is-active``
@@ -10947,43 +10929,411 @@ def _restart_gateways_after_update():
                 they'll give up *during* the cooldown window and wrongly
                 conclude the unit didn't relaunch.
                 """
+    try:
+        _show = subprocess.run(
+            scope_cmd_
+            + [
+                "show",
+                svc_name_,
+                "--property=RestartUSec",
+                "--value",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return default
+    raw = (_show.stdout or "").strip()
+    # systemd emits values like "30s", "100ms", "1min 30s", or
+    # "infinity".  Parse conservatively; on any miss return default.
+    if not raw or raw == "infinity":
+        return default
+    total = 0.0
+    matched = False
+    for part in raw.split():
+        for _suf, _mult in (
+            ("ms", 0.001),
+            ("us", 0.000001),
+            ("min", 60.0),
+            ("s", 1.0),
+        ):
+            if part.endswith(_suf):
+                try:
+                    total += float(part[: -len(_suf)]) * _mult
+                    matched = True
+                except ValueError:
+                    pass
+                break
+    return total if matched else default
+
+
+def _restart_systemd_gateway_unit(scope, scope_cmd, svc_name, _budget_for, restarted_services):
+    """Restart one active gateway service: drain it first, fall back to a plain restart."""
+    from janus_cli.gateway import _graceful_restart_via_sigusr1
+    # Prefer a graceful SIGUSR1 restart so in-flight
+    # agent runs drain instead of being SIGKILLed.
+    # The gateway's SIGUSR1 handler calls
+    # request_restart(via_service=True) → drain →
+    # exit; systemd's Restart=always respawns the unit.
+    _main_pid = 0
+    try:
+        _show = subprocess.run(
+            scope_cmd
+            + [
+                "show",
+                svc_name,
+                "--property=MainPID",
+                "--value",
+            ],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        _main_pid = int((_show.stdout or "").strip() or 0)
+    except (
+        ValueError,
+        subprocess.TimeoutExpired,
+        FileNotFoundError,
+    ):
+        _main_pid = 0
+
+    _graceful_ok = False
+    if _main_pid > 0:
+        _budget = _budget_for(_main_pid)
+        print(
+            f"  → {svc_name}: draining (up to {int(_budget)}s)..."
+        )
+        _graceful_ok = _graceful_restart_via_sigusr1(
+            _main_pid,
+            drain_timeout=_budget,
+        )
+
+    if _graceful_ok:
+        # Gateway exited after a planned restart.
+        # ``Restart=always`` means systemd WILL respawn
+        # the unit — but only after
+        # ``RestartSec`` (default 60s on our unit
+        # file). That 60s wait is a crash-loop guard,
+        # and is the right default when the gateway
+        # dies unexpectedly. For a voluntary restart
+        # on update, it's dead time the user watches.
+        #
+        # Shortcut it: ``reset-failed`` + ``start``
+        # skips RestartSec entirely (we're manually
+        # initiating the unit, not waiting for
+        # systemd's auto-restart logic). Takes about
+        # as long as the process takes to come up
+        # (~1-3s on a warm box).
+        #
+        # If the unit is already active because
+        # RestartSec elapsed while we were draining,
+        # ``start`` is a no-op and we fall through to
+        # the poll below. Either way we collapse the
+        # 60s+ delay to a ~5s one.
+        subprocess.run(
+            scope_cmd + ["reset-failed", svc_name],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        subprocess.run(
+            scope_cmd + ["start", svc_name],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        # Short poll: the gateway should be up within
+        # a few seconds now that we bypassed
+        # RestartSec. Fall back to the longer
+        # RestartSec + slack budget ONLY if the
+        # explicit start failed and we need to rely
+        # on systemd's auto-restart.
+        if _wait_for_service_active(
+            scope_cmd,
+            svc_name,
+            timeout=10.0,
+        ):
+            restarted_services.append(svc_name)
+            return
+        # Explicit start didn't take. Fall back to
+        # the original passive poll (systemd's
+        # auto-restart WILL fire after RestartSec
+        # regardless).
+        _restart_sec = _service_restart_sec(
+            scope_cmd,
+            svc_name,
+            default=0.0,
+        )
+        _post_drain_timeout = max(
+            10.0,
+            _restart_sec + 10.0,
+        )
+        if _wait_for_service_active(
+            scope_cmd,
+            svc_name,
+            timeout=_post_drain_timeout,
+        ):
+            restarted_services.append(svc_name)
+            return
+        # Process exited but wasn't respawned (older
+        # unit without Restart=on-failure or
+        # RestartForceExitStatus=75).  Fall through
+        # to systemctl start/restart.
+        print(
+            f"  ⚠ {svc_name} drained but didn't relaunch — forcing restart"
+        )
+
+    # Fallback: blunt systemctl restart.  This is
+    # what the old code always did; we get here only
+    # when the graceful path failed (unit missing
+    # SIGUSR1 wiring, drain exceeded the budget,
+    # restart-policy mismatch).
+    #
+    # Always `reset-failed` first.  If systemd's own
+    # auto-restart attempts already parked the unit
+    # in a failed state (transient CHDIR / OOM /
+    # filesystem race after our drain + exit-75),
+    # a plain `systemctl restart` can wedge against
+    # the RestartSec backoff and leave the unit
+    # dead.  Clearing the failed state first makes
+    # the restart idempotent.  Mirrors the recovery
+    # path in `janus gateway restart`
+    # (`systemd_restart()`) as of PR #20949.
+    subprocess.run(
+        scope_cmd + ["reset-failed", svc_name],
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    restart = subprocess.run(
+        scope_cmd + ["restart", svc_name],
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    if restart.returncode == 0:
+        # Verify the service actually survived the
+        # restart.  systemctl restart returns 0 even
+        # if the new process crashes immediately.
+        if _wait_for_service_active(
+            scope_cmd,
+            svc_name,
+            timeout=10.0,
+        ):
+            restarted_services.append(svc_name)
+        else:
+            # Retry once — transient startup failures
+            # (stale module cache, import race) often
+            # resolve on the second attempt.  Again
+            # clear any failed state first so the
+            # retry isn't blocked by the previous
+            # crash.
+            print(
+                f"  ⚠ {svc_name} died after restart, retrying..."
+            )
+            subprocess.run(
+                scope_cmd + ["reset-failed", svc_name],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            subprocess.run(
+                scope_cmd + ["restart", svc_name],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if _wait_for_service_active(
+                scope_cmd,
+                svc_name,
+                timeout=10.0,
+            ):
+                restarted_services.append(svc_name)
+                print(f"  ✓ {svc_name} recovered on retry")
+            else:
+                _scope_flag = "--user " if scope == "user" else ""
+                print(
+                    f"  ✗ {svc_name} failed to stay running after restart.\n"
+                    f"    Check logs: journalctl {_scope_flag}-u {svc_name} --since '2 min ago'\n"
+                    f"    Recover manually:\n"
+                    f"      systemctl {_scope_flag}reset-failed {svc_name}\n"
+                    f"      systemctl {_scope_flag}restart {svc_name}"
+                )
+    else:
+        print(
+            f"  ⚠ Failed to restart {svc_name}: {restart.stderr.strip()}"
+        )
+
+
+def _restart_systemd_gateways(_budget_for, restarted_services):
+    """Restart every active janus-gateway systemd service (Linux)."""
+    from janus_cli.gateway import _ensure_user_systemd_env, supports_systemd_services
+    # --- Systemd services (Linux) ---
+    # Discover all janus-gateway* units (default + profiles)
+    if supports_systemd_services():
+        try:
+            _ensure_user_systemd_env()
+        except Exception:
+            pass
+
+        for scope, scope_cmd in [
+            ("user", ["systemctl", "--user"]),
+            ("system", ["systemctl"]),
+        ]:
             try:
-                _show = subprocess.run(
-                    scope_cmd_
+                result = subprocess.run(
+                    scope_cmd
                     + [
-                        "show",
-                        svc_name_,
-                        "--property=RestartUSec",
-                        "--value",
+                        "list-units",
+                        "janus-gateway*",
+                        "--plain",
+                        "--no-legend",
+                        "--no-pager",
                     ],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                for line in result.stdout.strip().splitlines():
+                    parts = line.split()
+                    if not parts:
+                        continue
+                    unit = parts[
+                        0
+                    ]  # e.g. janus-gateway.service or janus-gateway-coder.service
+                    if not unit.endswith(".service"):
+                        continue
+                    svc_name = unit.removesuffix(".service")
+                    # Check if active
+                    check = subprocess.run(
+                        scope_cmd + ["is-active", svc_name],
+                        capture_output=True,
+                        text=True,
+                        timeout=5,
+                    )
+                    if check.stdout.strip() != "active":
+                        continue
+
+                    _restart_systemd_gateway_unit(scope, scope_cmd, svc_name, _budget_for, restarted_services)
+            except (FileNotFoundError, subprocess.TimeoutExpired):
+                pass
+
+
+def _restart_launchd_gateway(restarted_services):
+    """Restart the launchd gateway service (macOS)."""
+    from janus_cli.gateway import is_macos
+    # --- Launchd services (macOS) ---
+    if is_macos():
+        try:
+            from janus_cli.gateway import (
+                launchd_restart,
+                get_launchd_label,
+                get_launchd_plist_path,
+            )
+
+            plist_path = get_launchd_plist_path()
+            if plist_path.exists():
+                check = subprocess.run(
+                    ["launchctl", "list", get_launchd_label()],
                     capture_output=True,
                     text=True,
                     timeout=5,
                 )
-            except (FileNotFoundError, subprocess.TimeoutExpired):
-                return default
-            raw = (_show.stdout or "").strip()
-            # systemd emits values like "30s", "100ms", "1min 30s", or
-            # "infinity".  Parse conservatively; on any miss return default.
-            if not raw or raw == "infinity":
-                return default
-            total = 0.0
-            matched = False
-            for part in raw.split():
-                for _suf, _mult in (
-                    ("ms", 0.001),
-                    ("us", 0.000001),
-                    ("min", 60.0),
-                    ("s", 1.0),
-                ):
-                    if part.endswith(_suf):
-                        try:
-                            total += float(part[: -len(_suf)]) * _mult
-                            matched = True
-                        except ValueError:
-                            pass
-                        break
-            return total if matched else default
+                if check.returncode == 0:
+                    try:
+                        launchd_restart()
+                        restarted_services.append(get_launchd_label())
+                    except subprocess.CalledProcessError as e:
+                        stderr = (getattr(e, "stderr", "") or "").strip()
+                        print(f"  ⚠ Gateway restart failed: {stderr}")
+        except (FileNotFoundError, subprocess.TimeoutExpired, ImportError):
+            pass
+
+
+def _restart_manual_gateways(_budget_for, killed_pids, relaunched_profiles):
+    """Restart gateways that no service manager runs."""
+    import signal as _signal
+    from janus_cli.gateway import (
+        _get_service_pids,
+        _graceful_restart_via_sigusr1,
+        _wait_for_gateway_exit,
+        find_gateway_pids,
+        find_profile_gateway_processes,
+        launch_detached_profile_gateway_restart,
+    )
+    # --- Manual (non-service) gateways ---
+    # Kill any remaining gateway processes not managed by a service.
+    # Exclude PIDs that belong to just-restarted services so we don't
+    # immediately kill the process that systemd/launchd just spawned.
+    service_pids = _get_service_pids()
+    manual_pids = find_gateway_pids(
+        exclude_pids=service_pids, all_profiles=True
+    )
+    profile_processes = {
+        proc.pid: proc
+        for proc in find_profile_gateway_processes(exclude_pids=service_pids)
+        if proc.pid in manual_pids
+    }
+    for pid, proc in profile_processes.items():
+        _budget = _budget_for(pid)
+        # The extra minute is for the SIGTERM below, if it comes to that.
+        if not launch_detached_profile_gateway_restart(
+            proc.profile, pid, exit_timeout=_budget + 60.0
+        ):
+            continue
+        # Prefer a graceful SIGUSR1 drain so in-flight agent runs
+        # finish before the watcher respawns the gateway.  If the
+        # gateway doesn't support SIGUSR1 or doesn't exit within
+        # the drain budget, fall back to SIGTERM — the watcher
+        # still sees the exit and relaunches either way.
+        drained = _graceful_restart_via_sigusr1(
+            pid,
+            drain_timeout=_budget,
+        )
+        if not drained:
+            try:
+                os.kill(pid, _signal.SIGTERM)
+            except (ProcessLookupError, PermissionError):
+                pass
+        # Wait for the old process to fully exit before the watcher
+        # spawns the new gateway.  Telegram holds the previous
+        # getUpdates long-poll session open on its servers for up to
+        # ~30s after the client disconnects.  If the new gateway
+        # connects before that window expires it receives a 409
+        # Conflict, which _handle_polling_conflict() recovers from
+        # via back-off retries — but a brief wait here reduces the
+        # chance of hitting that path at all, especially on fast
+        # machines where the watcher loop restarts in < 1s.
+        # We wait up to 5s for the process to exit (the OS-level
+        # close, not the Telegram server-side expiry), then let the
+        # watcher take over.  The Telegram adapter's retry logic
+        # handles any remaining 409s if the server session is still
+        # live when the new gateway polls.
+        _wait_for_gateway_exit(timeout=5.0, force_after=None)
+        killed_pids.add(pid)
+        relaunched_profiles.append(proc.profile)
+
+    for pid in manual_pids:
+        if pid in profile_processes:
+            continue
+        try:
+            os.kill(pid, _signal.SIGTERM)
+            killed_pids.add(pid)
+        except (ProcessLookupError, PermissionError):
+            pass
+
+
+def _restart_gateways_after_update():
+    """Restart every running gateway so it runs the new code."""
+    # Auto-restart ALL gateways after update.
+    # The code update (git pull) is shared across all profiles, so every
+    # running gateway needs restarting to pick up the new code.
+    try:
+        from janus_cli.gateway import (
+            find_gateway_pids,
+            _get_service_pids,
+        )
 
         # Drain budget for graceful SIGUSR1 restarts.  The gateway drains
         # for up to ``agent.restart_drain_timeout`` (default 60s) before
@@ -11030,335 +11380,11 @@ def _restart_gateways_after_update():
         killed_pids = set()
         relaunched_profiles = []
 
-        # --- Systemd services (Linux) ---
-        # Discover all janus-gateway* units (default + profiles)
-        if supports_systemd_services():
-            try:
-                _ensure_user_systemd_env()
-            except Exception:
-                pass
+        _restart_systemd_gateways(_budget_for, restarted_services)
 
-            for scope, scope_cmd in [
-                ("user", ["systemctl", "--user"]),
-                ("system", ["systemctl"]),
-            ]:
-                try:
-                    result = subprocess.run(
-                        scope_cmd
-                        + [
-                            "list-units",
-                            "janus-gateway*",
-                            "--plain",
-                            "--no-legend",
-                            "--no-pager",
-                        ],
-                        capture_output=True,
-                        text=True,
-                        timeout=10,
-                    )
-                    for line in result.stdout.strip().splitlines():
-                        parts = line.split()
-                        if not parts:
-                            continue
-                        unit = parts[
-                            0
-                        ]  # e.g. janus-gateway.service or janus-gateway-coder.service
-                        if not unit.endswith(".service"):
-                            continue
-                        svc_name = unit.removesuffix(".service")
-                        # Check if active
-                        check = subprocess.run(
-                            scope_cmd + ["is-active", svc_name],
-                            capture_output=True,
-                            text=True,
-                            timeout=5,
-                        )
-                        if check.stdout.strip() != "active":
-                            continue
+        _restart_launchd_gateway(restarted_services)
 
-                        # Prefer a graceful SIGUSR1 restart so in-flight
-                        # agent runs drain instead of being SIGKILLed.
-                        # The gateway's SIGUSR1 handler calls
-                        # request_restart(via_service=True) → drain →
-                        # exit; systemd's Restart=always respawns the unit.
-                        _main_pid = 0
-                        try:
-                            _show = subprocess.run(
-                                scope_cmd
-                                + [
-                                    "show",
-                                    svc_name,
-                                    "--property=MainPID",
-                                    "--value",
-                                ],
-                                capture_output=True,
-                                text=True,
-                                timeout=5,
-                            )
-                            _main_pid = int((_show.stdout or "").strip() or 0)
-                        except (
-                            ValueError,
-                            subprocess.TimeoutExpired,
-                            FileNotFoundError,
-                        ):
-                            _main_pid = 0
-
-                        _graceful_ok = False
-                        if _main_pid > 0:
-                            _budget = _budget_for(_main_pid)
-                            print(
-                                f"  → {svc_name}: draining (up to {int(_budget)}s)..."
-                            )
-                            _graceful_ok = _graceful_restart_via_sigusr1(
-                                _main_pid,
-                                drain_timeout=_budget,
-                            )
-
-                        if _graceful_ok:
-                            # Gateway exited after a planned restart.
-                            # ``Restart=always`` means systemd WILL respawn
-                            # the unit — but only after
-                            # ``RestartSec`` (default 60s on our unit
-                            # file). That 60s wait is a crash-loop guard,
-                            # and is the right default when the gateway
-                            # dies unexpectedly. For a voluntary restart
-                            # on update, it's dead time the user watches.
-                            #
-                            # Shortcut it: ``reset-failed`` + ``start``
-                            # skips RestartSec entirely (we're manually
-                            # initiating the unit, not waiting for
-                            # systemd's auto-restart logic). Takes about
-                            # as long as the process takes to come up
-                            # (~1-3s on a warm box).
-                            #
-                            # If the unit is already active because
-                            # RestartSec elapsed while we were draining,
-                            # ``start`` is a no-op and we fall through to
-                            # the poll below. Either way we collapse the
-                            # 60s+ delay to a ~5s one.
-                            subprocess.run(
-                                scope_cmd + ["reset-failed", svc_name],
-                                capture_output=True,
-                                text=True,
-                                timeout=10,
-                            )
-                            subprocess.run(
-                                scope_cmd + ["start", svc_name],
-                                capture_output=True,
-                                text=True,
-                                timeout=15,
-                            )
-                            # Short poll: the gateway should be up within
-                            # a few seconds now that we bypassed
-                            # RestartSec. Fall back to the longer
-                            # RestartSec + slack budget ONLY if the
-                            # explicit start failed and we need to rely
-                            # on systemd's auto-restart.
-                            if _wait_for_service_active(
-                                scope_cmd,
-                                svc_name,
-                                timeout=10.0,
-                            ):
-                                restarted_services.append(svc_name)
-                                continue
-                            # Explicit start didn't take. Fall back to
-                            # the original passive poll (systemd's
-                            # auto-restart WILL fire after RestartSec
-                            # regardless).
-                            _restart_sec = _service_restart_sec(
-                                scope_cmd,
-                                svc_name,
-                                default=0.0,
-                            )
-                            _post_drain_timeout = max(
-                                10.0,
-                                _restart_sec + 10.0,
-                            )
-                            if _wait_for_service_active(
-                                scope_cmd,
-                                svc_name,
-                                timeout=_post_drain_timeout,
-                            ):
-                                restarted_services.append(svc_name)
-                                continue
-                            # Process exited but wasn't respawned (older
-                            # unit without Restart=on-failure or
-                            # RestartForceExitStatus=75).  Fall through
-                            # to systemctl start/restart.
-                            print(
-                                f"  ⚠ {svc_name} drained but didn't relaunch — forcing restart"
-                            )
-
-                        # Fallback: blunt systemctl restart.  This is
-                        # what the old code always did; we get here only
-                        # when the graceful path failed (unit missing
-                        # SIGUSR1 wiring, drain exceeded the budget,
-                        # restart-policy mismatch).
-                        #
-                        # Always `reset-failed` first.  If systemd's own
-                        # auto-restart attempts already parked the unit
-                        # in a failed state (transient CHDIR / OOM /
-                        # filesystem race after our drain + exit-75),
-                        # a plain `systemctl restart` can wedge against
-                        # the RestartSec backoff and leave the unit
-                        # dead.  Clearing the failed state first makes
-                        # the restart idempotent.  Mirrors the recovery
-                        # path in `janus gateway restart`
-                        # (`systemd_restart()`) as of PR #20949.
-                        subprocess.run(
-                            scope_cmd + ["reset-failed", svc_name],
-                            capture_output=True,
-                            text=True,
-                            timeout=10,
-                        )
-                        restart = subprocess.run(
-                            scope_cmd + ["restart", svc_name],
-                            capture_output=True,
-                            text=True,
-                            timeout=15,
-                        )
-                        if restart.returncode == 0:
-                            # Verify the service actually survived the
-                            # restart.  systemctl restart returns 0 even
-                            # if the new process crashes immediately.
-                            if _wait_for_service_active(
-                                scope_cmd,
-                                svc_name,
-                                timeout=10.0,
-                            ):
-                                restarted_services.append(svc_name)
-                            else:
-                                # Retry once — transient startup failures
-                                # (stale module cache, import race) often
-                                # resolve on the second attempt.  Again
-                                # clear any failed state first so the
-                                # retry isn't blocked by the previous
-                                # crash.
-                                print(
-                                    f"  ⚠ {svc_name} died after restart, retrying..."
-                                )
-                                subprocess.run(
-                                    scope_cmd + ["reset-failed", svc_name],
-                                    capture_output=True,
-                                    text=True,
-                                    timeout=10,
-                                )
-                                subprocess.run(
-                                    scope_cmd + ["restart", svc_name],
-                                    capture_output=True,
-                                    text=True,
-                                    timeout=15,
-                                )
-                                if _wait_for_service_active(
-                                    scope_cmd,
-                                    svc_name,
-                                    timeout=10.0,
-                                ):
-                                    restarted_services.append(svc_name)
-                                    print(f"  ✓ {svc_name} recovered on retry")
-                                else:
-                                    _scope_flag = "--user " if scope == "user" else ""
-                                    print(
-                                        f"  ✗ {svc_name} failed to stay running after restart.\n"
-                                        f"    Check logs: journalctl {_scope_flag}-u {svc_name} --since '2 min ago'\n"
-                                        f"    Recover manually:\n"
-                                        f"      systemctl {_scope_flag}reset-failed {svc_name}\n"
-                                        f"      systemctl {_scope_flag}restart {svc_name}"
-                                    )
-                        else:
-                            print(
-                                f"  ⚠ Failed to restart {svc_name}: {restart.stderr.strip()}"
-                            )
-                except (FileNotFoundError, subprocess.TimeoutExpired):
-                    pass
-
-        # --- Launchd services (macOS) ---
-        if is_macos():
-            try:
-                from janus_cli.gateway import (
-                    launchd_restart,
-                    get_launchd_label,
-                    get_launchd_plist_path,
-                )
-
-                plist_path = get_launchd_plist_path()
-                if plist_path.exists():
-                    check = subprocess.run(
-                        ["launchctl", "list", get_launchd_label()],
-                        capture_output=True,
-                        text=True,
-                        timeout=5,
-                    )
-                    if check.returncode == 0:
-                        try:
-                            launchd_restart()
-                            restarted_services.append(get_launchd_label())
-                        except subprocess.CalledProcessError as e:
-                            stderr = (getattr(e, "stderr", "") or "").strip()
-                            print(f"  ⚠ Gateway restart failed: {stderr}")
-            except (FileNotFoundError, subprocess.TimeoutExpired, ImportError):
-                pass
-
-        # --- Manual (non-service) gateways ---
-        # Kill any remaining gateway processes not managed by a service.
-        # Exclude PIDs that belong to just-restarted services so we don't
-        # immediately kill the process that systemd/launchd just spawned.
-        service_pids = _get_service_pids()
-        manual_pids = find_gateway_pids(
-            exclude_pids=service_pids, all_profiles=True
-        )
-        profile_processes = {
-            proc.pid: proc
-            for proc in find_profile_gateway_processes(exclude_pids=service_pids)
-            if proc.pid in manual_pids
-        }
-        for pid, proc in profile_processes.items():
-            _budget = _budget_for(pid)
-            # The extra minute is for the SIGTERM below, if it comes to that.
-            if not launch_detached_profile_gateway_restart(
-                proc.profile, pid, exit_timeout=_budget + 60.0
-            ):
-                continue
-            # Prefer a graceful SIGUSR1 drain so in-flight agent runs
-            # finish before the watcher respawns the gateway.  If the
-            # gateway doesn't support SIGUSR1 or doesn't exit within
-            # the drain budget, fall back to SIGTERM — the watcher
-            # still sees the exit and relaunches either way.
-            drained = _graceful_restart_via_sigusr1(
-                pid,
-                drain_timeout=_budget,
-            )
-            if not drained:
-                try:
-                    os.kill(pid, _signal.SIGTERM)
-                except (ProcessLookupError, PermissionError):
-                    pass
-            # Wait for the old process to fully exit before the watcher
-            # spawns the new gateway.  Telegram holds the previous
-            # getUpdates long-poll session open on its servers for up to
-            # ~30s after the client disconnects.  If the new gateway
-            # connects before that window expires it receives a 409
-            # Conflict, which _handle_polling_conflict() recovers from
-            # via back-off retries — but a brief wait here reduces the
-            # chance of hitting that path at all, especially on fast
-            # machines where the watcher loop restarts in < 1s.
-            # We wait up to 5s for the process to exit (the OS-level
-            # close, not the Telegram server-side expiry), then let the
-            # watcher take over.  The Telegram adapter's retry logic
-            # handles any remaining 409s if the server session is still
-            # live when the new gateway polls.
-            _wait_for_gateway_exit(timeout=5.0, force_after=None)
-            killed_pids.add(pid)
-            relaunched_profiles.append(proc.profile)
-
-        for pid in manual_pids:
-            if pid in profile_processes:
-                continue
-            try:
-                os.kill(pid, _signal.SIGTERM)
-                killed_pids.add(pid)
-            except (ProcessLookupError, PermissionError):
-                pass
+        _restart_manual_gateways(_budget_for, killed_pids, relaunched_profiles)
 
         if restarted_services or killed_pids:
             print()
@@ -12012,615 +12038,697 @@ def _coalesce_session_name_args(argv: list) -> list:
     return result
 
 
-def cmd_profile(args):
-    """Profile management — create, delete, list, switch, alias."""
+def _profile_binding(args, action):
+    """Bind this folder to a profile, show the binding, or remove it."""
+    from pathlib import Path as _Path
+    from janus_cli.workspace import (
+        clear_binding, find_workspace_profile, read_binding, set_binding,
+    )
+    cwd = _Path.cwd()
+    if action == "bind":
+        from janus_cli.profiles import profile_exists, _PROFILE_ID_RE
+        name = args.profile.strip()
+        if not _PROFILE_ID_RE.match(name):
+            print(f"\n  ✗ Invalid profile name: {name!r}\n")
+            return
+        if not profile_exists(name):
+            print(f"\n  ✗ Profile '{name}' doesn't exist. Create it with "
+                  f"'janus profile create {name}'.\n")
+            return
+        path = set_binding(cwd, name)
+        print(f"\n  ✓ This directory now uses profile '{name}'.\n  Wrote {path}\n")
+    elif action == "unbind":
+        print("\n  ✓ Removed this directory's profile binding.\n" if clear_binding(cwd)
+              else "\n  No profile binding in this directory.\n")
+    else:  # here
+        direct = read_binding(cwd)
+        effective = find_workspace_profile(cwd)
+        if direct:
+            status = "" if effective else "  (profile missing — falling back to default)"
+            print(f"\n  This directory binds profile: {direct}{status}\n")
+        elif effective:
+            print(f"\n  Inherited from a parent directory: {effective}\n")
+        else:
+            print("\n  No directory profile bound. Bind one: janus profile bind <name>\n")
+
+
+def _profile_status():
+    """Show the active profile."""
+    from janus_cli.profiles import list_profiles, get_active_profile_name
+    from janus_constants import display_janus_home
+    # Bare `janus profile` — show current profile status
+    profile_name = get_active_profile_name()
+    dhh = display_janus_home()
+    print(f"\nActive profile: {profile_name}")
+    print(f"Path:           {dhh}")
+
+    profiles = list_profiles()
+    for p in profiles:
+        if p.name == profile_name or (profile_name == "default" and p.is_default):
+            if p.model:
+                print(
+                    f"Model:          {p.model}"
+                    + (f" ({p.provider})" if p.provider else "")
+                )
+            print(
+                f"Gateway:        {'running' if p.gateway_running else 'stopped'}"
+            )
+            print(f"Skills:         {p.skill_count} installed")
+            if p.alias_path:
+                alias_display = p.alias_name or p.name
+                print(f"Alias:          {alias_display} → janus -p {p.name}")
+            break
+    print()
+
+
+def _profile_list():
+    """List every profile."""
+    from janus_cli.profiles import list_profiles, get_active_profile_name
+    profiles = list_profiles()
+    active = get_active_profile_name()
+
+    if not profiles:
+        print("No profiles found.")
+        return
+
+    # Header
+    print(
+        f"\n {'Profile':<16} {'Model':<28} {'Gateway':<12} "
+        f"{'Alias':<12} {'Distribution'}"
+    )
+    print(
+        f" {'─' * 15}    {'─' * 27}    {'─' * 11}    "
+        f"{'─' * 11}    {'─' * 20}"
+    )
+
+    for p in profiles:
+        marker = (
+            " ◆"
+            if (p.name == active or (active == "default" and p.is_default))
+            else "  "
+        )
+        name = p.name
+        model = (p.model or "—")[:26]
+        gw = "running" if p.gateway_running else "stopped"
+        alias = (p.alias_name or p.name) if p.alias_path else "—"
+        if p.is_default:
+            alias = "—"
+        if p.distribution_name:
+            dist = f"{p.distribution_name}@{p.distribution_version or '?'}"
+            dist = dist[:30]
+        else:
+            dist = "—"
+        print(f"{marker}{name:<15} {model:<28} {gw:<12} {alias:<12} {dist}")
+    print()
+
+
+def _profile_use(args):
+    """Make a profile the default one."""
+    from janus_cli.profiles import set_active_profile
+    name = args.profile_name
+    try:
+        set_active_profile(name)
+        if name == "default":
+            print(f"Switched to: default (~/.janus)")
+        else:
+            print(f"Switched to: {name}")
+    except (ValueError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_create(args):
+    """Create a profile, with its alias."""
     from janus_cli.profiles import (
-        list_profiles,
         create_profile,
-        delete_profile,
         seed_profile_skills,
-        set_active_profile,
         get_active_profile_name,
+        check_alias_collision,
+        create_wrapper_script,
+        _is_wrapper_dir_in_path,
+        _get_wrapper_dir,
+    )
+    name = args.profile_name
+    clone = getattr(args, "clone", False)
+    clone_all = getattr(args, "clone_all", False)
+    no_alias = getattr(args, "no_alias", False)
+    no_skills = getattr(args, "no_skills", False)
+
+    try:
+        clone_from = getattr(args, "clone_from", None)
+
+        profile_dir = create_profile(
+            name=name,
+            clone_from=clone_from,
+            clone_all=clone_all,
+            clone_config=clone,
+            no_alias=no_alias,
+            no_skills=no_skills,
+            description=getattr(args, "description", None),
+        )
+        print(f"\nProfile '{name}' created at {profile_dir}")
+
+        if clone or clone_all:
+            source_label = (
+                getattr(args, "clone_from", None) or get_active_profile_name()
+            )
+            if clone_all:
+                print(f"Full copy from {source_label}.")
+            else:
+                print(
+                    f"Cloned config, .env, SOUL.md, and skills from {source_label}."
+                )
+
+        # Auto-clone Honcho config for the new profile (only with --clone/--clone-all)
+        if clone or clone_all:
+            try:
+                from plugins.memory.honcho.cli import clone_honcho_for_profile
+
+                if clone_honcho_for_profile(name):
+                    print(f"Honcho config cloned (peer: {name})")
+            except Exception:
+                pass  # Honcho plugin not installed or not configured
+
+        # Seed bundled skills (skip if --clone-all already copied them, or
+        # if --no-skills was passed — in which case seed_profile_skills()
+        # honors the marker file and returns skipped_opt_out=True).
+        if not clone_all:
+            result = seed_profile_skills(profile_dir)
+            if result and result.get("skipped_opt_out"):
+                print(
+                    "No bundled skills seeded (--no-skills). "
+                    "Delete .no-bundled-skills in the profile to opt back in."
+                )
+            elif result:
+                copied = len(result.get("copied", []))
+                print(f"{copied} bundled skills synced.")
+            else:
+                print(
+                    "⚠ Skills could not be seeded. Run `{} update` to retry.".format(
+                        name
+                    )
+                )
+
+        # Create wrapper alias
+        if not no_alias:
+            collision = check_alias_collision(name)
+            if collision:
+                print(f"\n⚠ Cannot create alias '{name}' — {collision}")
+                print(
+                    f"  Choose a custom alias:  janus profile alias {name} --name <custom>"
+                )
+                print(f"  Or access via flag:     janus -p {name} chat")
+            else:
+                wrapper_path = create_wrapper_script(name)
+                if wrapper_path:
+                    print(f"Wrapper created: {wrapper_path}")
+                    if not _is_wrapper_dir_in_path():
+                        print(f"\n⚠ {_get_wrapper_dir()} is not in your PATH.")
+                        print(
+                            f"  Add to your shell config (~/.bashrc or ~/.zshrc):"
+                        )
+                        print(f'    export PATH="$HOME/.local/bin:$PATH"')
+
+        # Profile dir for display
+        try:
+            profile_dir_display = "~/" + str(profile_dir.relative_to(Path.home()))
+        except ValueError:
+            profile_dir_display = str(profile_dir)
+
+        # Next steps
+        print(f"\nNext steps:")
+        print(f"  {name} setup              Configure API keys and model")
+        print(f"  {name} chat               Start chatting")
+        print(f"  {name} gateway start      Start the messaging gateway")
+        if clone or clone_all:
+            print(f"\n  Edit {profile_dir_display}/.env for different API keys")
+            print(f"  Edit {profile_dir_display}/SOUL.md for different personality")
+        else:
+            print(
+                f"\n  ⚠ This profile has no API keys yet. Run '{name} setup' first,"
+            )
+            print(f"    or it will inherit keys from your shell environment.")
+            print(f"  Edit {profile_dir_display}/SOUL.md to customize personality")
+        print()
+
+    except (ValueError, FileExistsError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_delete(args):
+    """Delete a profile."""
+    from janus_cli.profiles import delete_profile
+    name = args.profile_name
+    yes = getattr(args, "yes", False)
+    try:
+        delete_profile(name, yes=yes)
+    except (ValueError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_describe(args):
+    """Show or set what a profile is for."""
+    # Read or write a profile's description. The description is
+    # consumed by the kanban decomposer to route tasks based on
+    # role instead of name alone.
+    from janus_cli import profiles as _profiles_mod
+
+    all_flag = bool(getattr(args, "all_missing", False))
+    auto_flag = bool(getattr(args, "auto", False))
+    overwrite_flag = bool(getattr(args, "overwrite", False))
+    text_value = getattr(args, "text", None)
+    name = getattr(args, "profile_name", None)
+
+    if all_flag and not auto_flag:
+        print("profile describe: --all requires --auto", file=sys.stderr)
+        sys.exit(2)
+    if all_flag and (text_value or name):
+        print(
+            "profile describe: --all is mutually exclusive with a profile name / --text",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+    if not all_flag and not name:
+        print("profile describe: profile name is required (or --all --auto)", file=sys.stderr)
+        sys.exit(2)
+    if text_value and auto_flag:
+        print(
+            "profile describe: --text is mutually exclusive with --auto",
+            file=sys.stderr,
+        )
+        sys.exit(2)
+
+    # Show current description if no operation requested.
+    if name and not text_value and not auto_flag:
+        try:
+            if _profiles_mod.normalize_profile_name(name) == "default":
+                from janus_constants import get_janus_home as _hh
+                profile_dir = Path(_hh())
+            else:
+                profile_dir = _profiles_mod.get_profile_dir(name)
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        if not profile_dir.is_dir():
+            print(f"Error: profile '{name}' not found", file=sys.stderr)
+            sys.exit(1)
+        meta = _profiles_mod.read_profile_meta(profile_dir)
+        desc = meta.get("description") or ""
+        if not desc:
+            print(f"(no description set for '{name}')")
+        else:
+            tag = "[auto] " if meta.get("description_auto") else ""
+            print(f"{tag}{desc}")
+        sys.exit(0)
+
+    # --text path: just write the user-authored description.
+    if text_value:
+        try:
+            if _profiles_mod.normalize_profile_name(name) == "default":
+                from janus_constants import get_janus_home as _hh
+                profile_dir = Path(_hh())
+            else:
+                profile_dir = _profiles_mod.get_profile_dir(name)
+            _profiles_mod.write_profile_meta(
+                profile_dir,
+                description=text_value,
+                description_auto=False,
+            )
+            print(f"Description updated for '{name}'.")
+        except Exception as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        sys.exit(0)
+
+    # --auto path: invoke the LLM describer.
+    from janus_cli import profile_describer as _pd
+
+    if all_flag:
+        targets = _pd.list_describable_profiles(missing_only=True)
+        if not targets:
+            print("All profiles already have descriptions.")
+            sys.exit(0)
+    else:
+        targets = [name]
+
+    ok_count = 0
+    fail_count = 0
+    for tgt in targets:
+        outcome = _pd.describe_profile(tgt, overwrite=overwrite_flag)
+        if outcome.ok:
+            ok_count += 1
+            print(f"Described '{outcome.profile_name}': {outcome.description}")
+        else:
+            fail_count += 1
+            print(
+                f"profile describe {outcome.profile_name}: {outcome.reason}",
+                file=sys.stderr,
+            )
+    if not all_flag:
+        sys.exit(0 if ok_count == 1 else 1)
+    sys.exit(0 if ok_count > 0 else 1)
+
+
+def _profile_show(args):
+    """Show one profile in detail."""
+    name = args.profile_name
+    from janus_cli.profiles import (
+        get_profile_dir,
+        profile_exists,
+        _read_config_model,
+        _check_gateway_running,
+        _count_skills,
+        _read_distribution_meta,
+        _get_wrapper_dir,
+        find_alias_for_profile,
+    )
+
+    if not profile_exists(name):
+        print(f"Error: Profile '{name}' does not exist.")
+        sys.exit(1)
+    profile_dir = get_profile_dir(name)
+    model, provider = _read_config_model(profile_dir)
+    gw = _check_gateway_running(profile_dir)
+    skills = _count_skills(profile_dir)
+    dist_name, dist_version, dist_source = _read_distribution_meta(profile_dir)
+    alias_name = find_alias_for_profile(name)
+
+    print(f"\nProfile: {name}")
+    print(f"Path:    {profile_dir}")
+    if model:
+        print(f"Model:   {model}" + (f" ({provider})" if provider else ""))
+    print(f"Gateway: {'running' if gw else 'stopped'}")
+    print(f"Skills:  {skills}")
+    print(
+        f".env:    {'exists' if (profile_dir / '.env').exists() else 'not configured'}"
+    )
+    print(
+        f"SOUL.md: {'exists' if (profile_dir / 'SOUL.md').exists() else 'not configured'}"
+    )
+    if dist_name:
+        print(f"Distribution: {dist_name}@{dist_version or '?'}")
+        if dist_source:
+            print(f"Installed from: {dist_source}")
+        print(f"  (run `janus profile info {name}` for full manifest)")
+    if alias_name:
+        is_windows = sys.platform == "win32"
+        wrapper = _get_wrapper_dir() / (f"{alias_name}.bat" if is_windows else alias_name)
+        print(f"Alias:   {alias_name} → janus -p {name}  ({wrapper})")
+    print()
+
+
+def _profile_alias(args):
+    """Add or remove a profile's shell alias."""
+    from janus_cli.profiles import (
         check_alias_collision,
         create_wrapper_script,
         remove_wrapper_script,
         _is_wrapper_dir_in_path,
         _get_wrapper_dir,
     )
-    from janus_constants import display_janus_home
+    name = args.profile_name
+    remove = getattr(args, "remove", False)
+    custom_name = getattr(args, "alias_name", None)
 
+    from janus_cli.profiles import profile_exists
+
+    if not profile_exists(name):
+        print(f"Error: Profile '{name}' does not exist.")
+        sys.exit(1)
+
+    alias_name = custom_name or name
+
+    if remove:
+        if remove_wrapper_script(alias_name):
+            print(f"✓ Removed alias '{alias_name}'")
+        else:
+            print(f"No alias '{alias_name}' found to remove.")
+    else:
+        collision = check_alias_collision(alias_name)
+        if collision:
+            print(f"Error: {collision}")
+            sys.exit(1)
+        wrapper_path = create_wrapper_script(
+            alias_name, target=name if custom_name else None
+        )
+        if wrapper_path:
+            print(f"✓ Alias created: {wrapper_path}")
+            if not _is_wrapper_dir_in_path():
+                print(f"⚠ {_get_wrapper_dir()} is not in your PATH.")
+
+
+def _profile_rename(args):
+    """Rename a profile."""
+    from janus_cli.profiles import rename_profile
+
+    try:
+        new_dir = rename_profile(args.old_name, args.new_name)
+        print(f"\nProfile renamed: {args.old_name} → {args.new_name}")
+        print(f"Path: {new_dir}\n")
+    except (ValueError, FileExistsError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_export_archive(args):
+    """Export a profile to an archive."""
+    from janus_cli.profiles import export_profile
+
+    name = args.profile_name
+    output = args.output or f"{name}.tar.gz"
+    try:
+        result_path = export_profile(name, output)
+        print(f"✓ Exported '{name}' to {result_path}")
+    except (ValueError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_import_archive(args):
+    """Import a profile from an archive."""
+    from janus_cli.profiles import check_alias_collision, create_wrapper_script
+    from janus_cli.profiles import import_profile
+
+    try:
+        profile_dir = import_profile(
+            args.archive, name=getattr(args, "import_name", None)
+        )
+        name = profile_dir.name
+        print(f"✓ Imported profile '{name}' at {profile_dir}")
+
+        # Offer to create alias
+        collision = check_alias_collision(name)
+        if not collision:
+            wrapper_path = create_wrapper_script(name)
+            if wrapper_path:
+                print(f"  Wrapper created: {wrapper_path}")
+        print()
+    except (ValueError, FileExistsError, FileNotFoundError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_install(args):
+    """Install a profile from a distribution."""
+    import tempfile
+    from janus_cli.profile_distribution import (
+        plan_install,
+        install_distribution,
+        DistributionError,
+    )
+
+    try:
+        # Preview: stage the distribution into a scratch dir, show the
+        # manifest, then do the real install.  The double-stage avoids
+        # any side-effects if the user declines.
+        with tempfile.TemporaryDirectory(prefix="janus_dist_preview_") as tmp:
+            plan = plan_install(
+                args.source,
+                Path(tmp),
+                override_name=getattr(args, "install_name", None),
+            )
+            _render_distribution_plan(plan)
+
+            if not getattr(args, "yes", False):
+                try:
+                    answer = input("\nProceed with install? [y/N] ").strip().lower()
+                except (EOFError, KeyboardInterrupt):
+                    answer = ""
+                if answer not in {"y", "yes"}:
+                    print("Install cancelled.")
+                    return
+
+        plan = install_distribution(
+            args.source,
+            name=getattr(args, "install_name", None),
+            force=getattr(args, "force", False),
+            create_alias=getattr(args, "alias", False),
+        )
+        print(f"\n✓ Installed '{plan.manifest.name}' v{plan.manifest.version}")
+        print(f"  Profile path: {plan.target_dir}")
+        if plan.manifest.env_requires:
+            print(
+                f"  Next: copy .env.EXAMPLE to .env and fill in required keys:\n"
+                f"    {plan.target_dir}/.env.EXAMPLE"
+            )
+        if plan.has_cron:
+            print(
+                "  Cron jobs were included but are NOT scheduled automatically.\n"
+                f"  Review them with:  janus -p {plan.manifest.name} cron list"
+            )
+        print(f"\n  Use with:      janus -p {plan.manifest.name} chat")
+    except (DistributionError, ValueError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_update(args):
+    """Update an installed profile distribution."""
+    from janus_cli.profile_distribution import (
+        update_distribution,
+        read_manifest,
+        DistributionError,
+    )
+    from janus_cli.profiles import get_profile_dir, normalize_profile_name
+
+    name = args.profile_name
+    try:
+        canon = normalize_profile_name(name)
+        current = read_manifest(get_profile_dir(canon))
+        if current is None:
+            print(
+                f"Error: Profile '{canon}' is not a distribution (no distribution.yaml). "
+                "Only profiles installed via `janus profile install` can be updated."
+            )
+            sys.exit(1)
+
+        force_config = getattr(args, "force_config", False)
+        if not getattr(args, "yes", False):
+            print(f"\nUpdate '{canon}' from: {current.source or '(no source)'}")
+            print(f"  Currently at version {current.version}")
+            if force_config:
+                print("  --force-config set: config.yaml WILL be overwritten.")
+            else:
+                print("  config.yaml will be preserved (pass --force-config to overwrite).")
+            print("  User data (memories, sessions, auth, .env) will NOT be touched.")
+            try:
+                answer = input("\nProceed? [y/N] ").strip().lower()
+            except (EOFError, KeyboardInterrupt):
+                answer = ""
+            if answer not in {"y", "yes"}:
+                print("Update cancelled.")
+                return
+
+        plan = update_distribution(canon, force_config=force_config)
+        print(f"\n✓ Updated '{plan.manifest.name}' → v{plan.manifest.version}")
+        if plan.has_cron:
+            print(
+                "  Cron files were refreshed.  Review with:  "
+                f"janus -p {plan.manifest.name} cron list"
+            )
+    except (DistributionError, ValueError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+
+
+def _profile_info(args):
+    """Show what a profile distribution holds."""
+    from janus_cli.profile_distribution import describe_distribution, DistributionError
+
+    try:
+        data = describe_distribution(args.profile_name)
+    except (DistributionError, ValueError) as e:
+        print(f"Error: {e}")
+        sys.exit(1)
+    if not data:
+        print(
+            f"Profile '{args.profile_name}' is not a distribution "
+            "(no distribution.yaml)."
+        )
+        return
+    print(f"\nDistribution: {data.get('name')}")
+    print(f"Version:      {data.get('version', '?')}")
+    if data.get("description"):
+        print(f"Description:  {data['description']}")
+    if data.get("author"):
+        print(f"Author:       {data['author']}")
+    if data.get("license"):
+        print(f"License:      {data['license']}")
+    if data.get("janus_requires"):
+        print(f"Requires:     Janus {data['janus_requires']}")
+    if data.get("source"):
+        print(f"Source:       {data['source']}")
+    if data.get("installed_at"):
+        print(f"Installed:    {data['installed_at']}")
+    env_reqs = data.get("env_requires") or []
+    if env_reqs:
+        print("\nEnvironment variables:")
+        for er in env_reqs:
+            tag = "required" if er.get("required", True) else "optional"
+            line = f"  {er['name']} ({tag})"
+            if er.get("description"):
+                line += f" — {er['description']}"
+            print(line)
+            if er.get("default") is not None:
+                print(f"      default: {er['default']}")
+    print()
+
+
+def cmd_profile(args):
+    """Profile management — create, delete, list, switch, alias."""
     action = getattr(args, "profile_action", None)
 
     # Directory binding: pin which (existing) profile this folder uses. This is
     # auto-selection sugar over the profile system, not a separate system — it
     # only references profiles created above.
     if action in ("bind", "here", "unbind"):
-        from pathlib import Path as _Path
-        from janus_cli.workspace import (
-            clear_binding, find_workspace_profile, read_binding, set_binding,
-        )
-        cwd = _Path.cwd()
-        if action == "bind":
-            from janus_cli.profiles import profile_exists, _PROFILE_ID_RE
-            name = args.profile.strip()
-            if not _PROFILE_ID_RE.match(name):
-                print(f"\n  ✗ Invalid profile name: {name!r}\n")
-                return
-            if not profile_exists(name):
-                print(f"\n  ✗ Profile '{name}' doesn't exist. Create it with "
-                      f"'janus profile create {name}'.\n")
-                return
-            path = set_binding(cwd, name)
-            print(f"\n  ✓ This directory now uses profile '{name}'.\n  Wrote {path}\n")
-        elif action == "unbind":
-            print("\n  ✓ Removed this directory's profile binding.\n" if clear_binding(cwd)
-                  else "\n  No profile binding in this directory.\n")
-        else:  # here
-            direct = read_binding(cwd)
-            effective = find_workspace_profile(cwd)
-            if direct:
-                status = "" if effective else "  (profile missing — falling back to default)"
-                print(f"\n  This directory binds profile: {direct}{status}\n")
-            elif effective:
-                print(f"\n  Inherited from a parent directory: {effective}\n")
-            else:
-                print("\n  No directory profile bound. Bind one: janus profile bind <name>\n")
+        _profile_binding(args, action)
         return
 
     if action is None:
-        # Bare `janus profile` — show current profile status
-        profile_name = get_active_profile_name()
-        dhh = display_janus_home()
-        print(f"\nActive profile: {profile_name}")
-        print(f"Path:           {dhh}")
-
-        profiles = list_profiles()
-        for p in profiles:
-            if p.name == profile_name or (profile_name == "default" and p.is_default):
-                if p.model:
-                    print(
-                        f"Model:          {p.model}"
-                        + (f" ({p.provider})" if p.provider else "")
-                    )
-                print(
-                    f"Gateway:        {'running' if p.gateway_running else 'stopped'}"
-                )
-                print(f"Skills:         {p.skill_count} installed")
-                if p.alias_path:
-                    alias_display = p.alias_name or p.name
-                    print(f"Alias:          {alias_display} → janus -p {p.name}")
-                break
-        print()
+        _profile_status()
         return
 
     if action == "list":
-        profiles = list_profiles()
-        active = get_active_profile_name()
-
-        if not profiles:
-            print("No profiles found.")
-            return
-
-        # Header
-        print(
-            f"\n {'Profile':<16} {'Model':<28} {'Gateway':<12} "
-            f"{'Alias':<12} {'Distribution'}"
-        )
-        print(
-            f" {'─' * 15}    {'─' * 27}    {'─' * 11}    "
-            f"{'─' * 11}    {'─' * 20}"
-        )
-
-        for p in profiles:
-            marker = (
-                " ◆"
-                if (p.name == active or (active == "default" and p.is_default))
-                else "  "
-            )
-            name = p.name
-            model = (p.model or "—")[:26]
-            gw = "running" if p.gateway_running else "stopped"
-            alias = (p.alias_name or p.name) if p.alias_path else "—"
-            if p.is_default:
-                alias = "—"
-            if p.distribution_name:
-                dist = f"{p.distribution_name}@{p.distribution_version or '?'}"
-                dist = dist[:30]
-            else:
-                dist = "—"
-            print(f"{marker}{name:<15} {model:<28} {gw:<12} {alias:<12} {dist}")
-        print()
+        _profile_list()
 
     elif action == "use":
-        name = args.profile_name
-        try:
-            set_active_profile(name)
-            if name == "default":
-                print(f"Switched to: default (~/.janus)")
-            else:
-                print(f"Switched to: {name}")
-        except (ValueError, FileNotFoundError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_use(args)
 
     elif action == "create":
-        name = args.profile_name
-        clone = getattr(args, "clone", False)
-        clone_all = getattr(args, "clone_all", False)
-        no_alias = getattr(args, "no_alias", False)
-        no_skills = getattr(args, "no_skills", False)
-
-        try:
-            clone_from = getattr(args, "clone_from", None)
-
-            profile_dir = create_profile(
-                name=name,
-                clone_from=clone_from,
-                clone_all=clone_all,
-                clone_config=clone,
-                no_alias=no_alias,
-                no_skills=no_skills,
-                description=getattr(args, "description", None),
-            )
-            print(f"\nProfile '{name}' created at {profile_dir}")
-
-            if clone or clone_all:
-                source_label = (
-                    getattr(args, "clone_from", None) or get_active_profile_name()
-                )
-                if clone_all:
-                    print(f"Full copy from {source_label}.")
-                else:
-                    print(
-                        f"Cloned config, .env, SOUL.md, and skills from {source_label}."
-                    )
-
-            # Auto-clone Honcho config for the new profile (only with --clone/--clone-all)
-            if clone or clone_all:
-                try:
-                    from plugins.memory.honcho.cli import clone_honcho_for_profile
-
-                    if clone_honcho_for_profile(name):
-                        print(f"Honcho config cloned (peer: {name})")
-                except Exception:
-                    pass  # Honcho plugin not installed or not configured
-
-            # Seed bundled skills (skip if --clone-all already copied them, or
-            # if --no-skills was passed — in which case seed_profile_skills()
-            # honors the marker file and returns skipped_opt_out=True).
-            if not clone_all:
-                result = seed_profile_skills(profile_dir)
-                if result and result.get("skipped_opt_out"):
-                    print(
-                        "No bundled skills seeded (--no-skills). "
-                        "Delete .no-bundled-skills in the profile to opt back in."
-                    )
-                elif result:
-                    copied = len(result.get("copied", []))
-                    print(f"{copied} bundled skills synced.")
-                else:
-                    print(
-                        "⚠ Skills could not be seeded. Run `{} update` to retry.".format(
-                            name
-                        )
-                    )
-
-            # Create wrapper alias
-            if not no_alias:
-                collision = check_alias_collision(name)
-                if collision:
-                    print(f"\n⚠ Cannot create alias '{name}' — {collision}")
-                    print(
-                        f"  Choose a custom alias:  janus profile alias {name} --name <custom>"
-                    )
-                    print(f"  Or access via flag:     janus -p {name} chat")
-                else:
-                    wrapper_path = create_wrapper_script(name)
-                    if wrapper_path:
-                        print(f"Wrapper created: {wrapper_path}")
-                        if not _is_wrapper_dir_in_path():
-                            print(f"\n⚠ {_get_wrapper_dir()} is not in your PATH.")
-                            print(
-                                f"  Add to your shell config (~/.bashrc or ~/.zshrc):"
-                            )
-                            print(f'    export PATH="$HOME/.local/bin:$PATH"')
-
-            # Profile dir for display
-            try:
-                profile_dir_display = "~/" + str(profile_dir.relative_to(Path.home()))
-            except ValueError:
-                profile_dir_display = str(profile_dir)
-
-            # Next steps
-            print(f"\nNext steps:")
-            print(f"  {name} setup              Configure API keys and model")
-            print(f"  {name} chat               Start chatting")
-            print(f"  {name} gateway start      Start the messaging gateway")
-            if clone or clone_all:
-                print(f"\n  Edit {profile_dir_display}/.env for different API keys")
-                print(f"  Edit {profile_dir_display}/SOUL.md for different personality")
-            else:
-                print(
-                    f"\n  ⚠ This profile has no API keys yet. Run '{name} setup' first,"
-                )
-                print(f"    or it will inherit keys from your shell environment.")
-                print(f"  Edit {profile_dir_display}/SOUL.md to customize personality")
-            print()
-
-        except (ValueError, FileExistsError, FileNotFoundError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_create(args)
 
     elif action == "delete":
-        name = args.profile_name
-        yes = getattr(args, "yes", False)
-        try:
-            delete_profile(name, yes=yes)
-        except (ValueError, FileNotFoundError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_delete(args)
 
     elif action == "describe":
-        # Read or write a profile's description. The description is
-        # consumed by the kanban decomposer to route tasks based on
-        # role instead of name alone.
-        from janus_cli import profiles as _profiles_mod
-
-        all_flag = bool(getattr(args, "all_missing", False))
-        auto_flag = bool(getattr(args, "auto", False))
-        overwrite_flag = bool(getattr(args, "overwrite", False))
-        text_value = getattr(args, "text", None)
-        name = getattr(args, "profile_name", None)
-
-        if all_flag and not auto_flag:
-            print("profile describe: --all requires --auto", file=sys.stderr)
-            sys.exit(2)
-        if all_flag and (text_value or name):
-            print(
-                "profile describe: --all is mutually exclusive with a profile name / --text",
-                file=sys.stderr,
-            )
-            sys.exit(2)
-        if not all_flag and not name:
-            print("profile describe: profile name is required (or --all --auto)", file=sys.stderr)
-            sys.exit(2)
-        if text_value and auto_flag:
-            print(
-                "profile describe: --text is mutually exclusive with --auto",
-                file=sys.stderr,
-            )
-            sys.exit(2)
-
-        # Show current description if no operation requested.
-        if name and not text_value and not auto_flag:
-            try:
-                if _profiles_mod.normalize_profile_name(name) == "default":
-                    from janus_constants import get_janus_home as _hh
-                    profile_dir = Path(_hh())
-                else:
-                    profile_dir = _profiles_mod.get_profile_dir(name)
-            except Exception as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                sys.exit(1)
-            if not profile_dir.is_dir():
-                print(f"Error: profile '{name}' not found", file=sys.stderr)
-                sys.exit(1)
-            meta = _profiles_mod.read_profile_meta(profile_dir)
-            desc = meta.get("description") or ""
-            if not desc:
-                print(f"(no description set for '{name}')")
-            else:
-                tag = "[auto] " if meta.get("description_auto") else ""
-                print(f"{tag}{desc}")
-            sys.exit(0)
-
-        # --text path: just write the user-authored description.
-        if text_value:
-            try:
-                if _profiles_mod.normalize_profile_name(name) == "default":
-                    from janus_constants import get_janus_home as _hh
-                    profile_dir = Path(_hh())
-                else:
-                    profile_dir = _profiles_mod.get_profile_dir(name)
-                _profiles_mod.write_profile_meta(
-                    profile_dir,
-                    description=text_value,
-                    description_auto=False,
-                )
-                print(f"Description updated for '{name}'.")
-            except Exception as exc:
-                print(f"Error: {exc}", file=sys.stderr)
-                sys.exit(1)
-            sys.exit(0)
-
-        # --auto path: invoke the LLM describer.
-        from janus_cli import profile_describer as _pd
-
-        if all_flag:
-            targets = _pd.list_describable_profiles(missing_only=True)
-            if not targets:
-                print("All profiles already have descriptions.")
-                sys.exit(0)
-        else:
-            targets = [name]
-
-        ok_count = 0
-        fail_count = 0
-        for tgt in targets:
-            outcome = _pd.describe_profile(tgt, overwrite=overwrite_flag)
-            if outcome.ok:
-                ok_count += 1
-                print(f"Described '{outcome.profile_name}': {outcome.description}")
-            else:
-                fail_count += 1
-                print(
-                    f"profile describe {outcome.profile_name}: {outcome.reason}",
-                    file=sys.stderr,
-                )
-        if not all_flag:
-            sys.exit(0 if ok_count == 1 else 1)
-        sys.exit(0 if ok_count > 0 else 1)
+        _profile_describe(args)
 
     elif action == "show":
-        name = args.profile_name
-        from janus_cli.profiles import (
-            get_profile_dir,
-            profile_exists,
-            _read_config_model,
-            _check_gateway_running,
-            _count_skills,
-            _read_distribution_meta,
-            _get_wrapper_dir,
-            find_alias_for_profile,
-        )
-
-        if not profile_exists(name):
-            print(f"Error: Profile '{name}' does not exist.")
-            sys.exit(1)
-        profile_dir = get_profile_dir(name)
-        model, provider = _read_config_model(profile_dir)
-        gw = _check_gateway_running(profile_dir)
-        skills = _count_skills(profile_dir)
-        dist_name, dist_version, dist_source = _read_distribution_meta(profile_dir)
-        alias_name = find_alias_for_profile(name)
-
-        print(f"\nProfile: {name}")
-        print(f"Path:    {profile_dir}")
-        if model:
-            print(f"Model:   {model}" + (f" ({provider})" if provider else ""))
-        print(f"Gateway: {'running' if gw else 'stopped'}")
-        print(f"Skills:  {skills}")
-        print(
-            f".env:    {'exists' if (profile_dir / '.env').exists() else 'not configured'}"
-        )
-        print(
-            f"SOUL.md: {'exists' if (profile_dir / 'SOUL.md').exists() else 'not configured'}"
-        )
-        if dist_name:
-            print(f"Distribution: {dist_name}@{dist_version or '?'}")
-            if dist_source:
-                print(f"Installed from: {dist_source}")
-            print(f"  (run `janus profile info {name}` for full manifest)")
-        if alias_name:
-            is_windows = sys.platform == "win32"
-            wrapper = _get_wrapper_dir() / (f"{alias_name}.bat" if is_windows else alias_name)
-            print(f"Alias:   {alias_name} → janus -p {name}  ({wrapper})")
-        print()
+        _profile_show(args)
 
     elif action == "alias":
-        name = args.profile_name
-        remove = getattr(args, "remove", False)
-        custom_name = getattr(args, "alias_name", None)
-
-        from janus_cli.profiles import profile_exists
-
-        if not profile_exists(name):
-            print(f"Error: Profile '{name}' does not exist.")
-            sys.exit(1)
-
-        alias_name = custom_name or name
-
-        if remove:
-            if remove_wrapper_script(alias_name):
-                print(f"✓ Removed alias '{alias_name}'")
-            else:
-                print(f"No alias '{alias_name}' found to remove.")
-        else:
-            collision = check_alias_collision(alias_name)
-            if collision:
-                print(f"Error: {collision}")
-                sys.exit(1)
-            wrapper_path = create_wrapper_script(
-                alias_name, target=name if custom_name else None
-            )
-            if wrapper_path:
-                print(f"✓ Alias created: {wrapper_path}")
-                if not _is_wrapper_dir_in_path():
-                    print(f"⚠ {_get_wrapper_dir()} is not in your PATH.")
+        _profile_alias(args)
 
     elif action == "rename":
-        from janus_cli.profiles import rename_profile
-
-        try:
-            new_dir = rename_profile(args.old_name, args.new_name)
-            print(f"\nProfile renamed: {args.old_name} → {args.new_name}")
-            print(f"Path: {new_dir}\n")
-        except (ValueError, FileExistsError, FileNotFoundError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_rename(args)
 
     elif action == "export":
-        from janus_cli.profiles import export_profile
-
-        name = args.profile_name
-        output = args.output or f"{name}.tar.gz"
-        try:
-            result_path = export_profile(name, output)
-            print(f"✓ Exported '{name}' to {result_path}")
-        except (ValueError, FileNotFoundError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_export_archive(args)
 
     elif action == "import":
-        from janus_cli.profiles import import_profile
-
-        try:
-            profile_dir = import_profile(
-                args.archive, name=getattr(args, "import_name", None)
-            )
-            name = profile_dir.name
-            print(f"✓ Imported profile '{name}' at {profile_dir}")
-
-            # Offer to create alias
-            collision = check_alias_collision(name)
-            if not collision:
-                wrapper_path = create_wrapper_script(name)
-                if wrapper_path:
-                    print(f"  Wrapper created: {wrapper_path}")
-            print()
-        except (ValueError, FileExistsError, FileNotFoundError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_import_archive(args)
 
     elif action == "install":
-        import tempfile
-        from janus_cli.profile_distribution import (
-            plan_install,
-            install_distribution,
-            DistributionError,
-        )
-
-        try:
-            # Preview: stage the distribution into a scratch dir, show the
-            # manifest, then do the real install.  The double-stage avoids
-            # any side-effects if the user declines.
-            with tempfile.TemporaryDirectory(prefix="janus_dist_preview_") as tmp:
-                plan = plan_install(
-                    args.source,
-                    Path(tmp),
-                    override_name=getattr(args, "install_name", None),
-                )
-                _render_distribution_plan(plan)
-
-                if not getattr(args, "yes", False):
-                    try:
-                        answer = input("\nProceed with install? [y/N] ").strip().lower()
-                    except (EOFError, KeyboardInterrupt):
-                        answer = ""
-                    if answer not in {"y", "yes"}:
-                        print("Install cancelled.")
-                        return
-
-            plan = install_distribution(
-                args.source,
-                name=getattr(args, "install_name", None),
-                force=getattr(args, "force", False),
-                create_alias=getattr(args, "alias", False),
-            )
-            print(f"\n✓ Installed '{plan.manifest.name}' v{plan.manifest.version}")
-            print(f"  Profile path: {plan.target_dir}")
-            if plan.manifest.env_requires:
-                print(
-                    f"  Next: copy .env.EXAMPLE to .env and fill in required keys:\n"
-                    f"    {plan.target_dir}/.env.EXAMPLE"
-                )
-            if plan.has_cron:
-                print(
-                    "  Cron jobs were included but are NOT scheduled automatically.\n"
-                    f"  Review them with:  janus -p {plan.manifest.name} cron list"
-                )
-            print(f"\n  Use with:      janus -p {plan.manifest.name} chat")
-        except (DistributionError, ValueError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_install(args)
 
     elif action == "update":
-        from janus_cli.profile_distribution import (
-            update_distribution,
-            read_manifest,
-            DistributionError,
-        )
-        from janus_cli.profiles import get_profile_dir, normalize_profile_name
-
-        name = args.profile_name
-        try:
-            canon = normalize_profile_name(name)
-            current = read_manifest(get_profile_dir(canon))
-            if current is None:
-                print(
-                    f"Error: Profile '{canon}' is not a distribution (no distribution.yaml). "
-                    "Only profiles installed via `janus profile install` can be updated."
-                )
-                sys.exit(1)
-
-            force_config = getattr(args, "force_config", False)
-            if not getattr(args, "yes", False):
-                print(f"\nUpdate '{canon}' from: {current.source or '(no source)'}")
-                print(f"  Currently at version {current.version}")
-                if force_config:
-                    print("  --force-config set: config.yaml WILL be overwritten.")
-                else:
-                    print("  config.yaml will be preserved (pass --force-config to overwrite).")
-                print("  User data (memories, sessions, auth, .env) will NOT be touched.")
-                try:
-                    answer = input("\nProceed? [y/N] ").strip().lower()
-                except (EOFError, KeyboardInterrupt):
-                    answer = ""
-                if answer not in {"y", "yes"}:
-                    print("Update cancelled.")
-                    return
-
-            plan = update_distribution(canon, force_config=force_config)
-            print(f"\n✓ Updated '{plan.manifest.name}' → v{plan.manifest.version}")
-            if plan.has_cron:
-                print(
-                    "  Cron files were refreshed.  Review with:  "
-                    f"janus -p {plan.manifest.name} cron list"
-                )
-        except (DistributionError, ValueError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
+        _profile_update(args)
 
     elif action == "info":
-        from janus_cli.profile_distribution import describe_distribution, DistributionError
-
-        try:
-            data = describe_distribution(args.profile_name)
-        except (DistributionError, ValueError) as e:
-            print(f"Error: {e}")
-            sys.exit(1)
-        if not data:
-            print(
-                f"Profile '{args.profile_name}' is not a distribution "
-                "(no distribution.yaml)."
-            )
-            return
-        print(f"\nDistribution: {data.get('name')}")
-        print(f"Version:      {data.get('version', '?')}")
-        if data.get("description"):
-            print(f"Description:  {data['description']}")
-        if data.get("author"):
-            print(f"Author:       {data['author']}")
-        if data.get("license"):
-            print(f"License:      {data['license']}")
-        if data.get("janus_requires"):
-            print(f"Requires:     Janus {data['janus_requires']}")
-        if data.get("source"):
-            print(f"Source:       {data['source']}")
-        if data.get("installed_at"):
-            print(f"Installed:    {data['installed_at']}")
-        env_reqs = data.get("env_requires") or []
-        if env_reqs:
-            print("\nEnvironment variables:")
-            for er in env_reqs:
-                tag = "required" if er.get("required", True) else "optional"
-                line = f"  {er['name']} ({tag})"
-                if er.get("description"):
-                    line += f" — {er['description']}"
-                print(line)
-                if er.get("default") is not None:
-                    print(f"      default: {er['default']}")
-        print()
+        _profile_info(args)
 
 
 def _render_distribution_plan(plan) -> None:
