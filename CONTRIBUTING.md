@@ -594,6 +594,14 @@ before the rule are listed in `scripts/long_functions.txt`. Split a new function
 instead of adding it there. When you shorten a listed one, run the script with
 `--prune` to take it off the list.
 
+## Type Check
+
+A file that passes the type check ([ty](https://docs.astral.sh/ty/)) has to keep
+passing; CI runs `scripts/check_type_errors.py` on every PR. Files that had
+errors before the rule are listed in `scripts/type_errors.txt`. When you clean
+one up, run the script with `--prune` to take it off the list. To see the same
+result as CI, install all extras: `uv pip install -e ".[all,dev]"`.
+
 ---
 
 ## Cross-Platform Compatibility
