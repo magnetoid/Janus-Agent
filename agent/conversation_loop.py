@@ -1525,6 +1525,418 @@ def _recover_invalid_tool_json(
         return None
 
 
+def _drop_rejected_images(agent, api_error, messages, api_messages) -> bool:
+    """Go on without images when the provider refuses them. True to retry."""
+    # ── Image-rejection recovery ──────────────────────────────
+    # Some providers (mlx-lm, text-only endpoints, text-only
+    # fallbacks on multimodal models) reject any message that
+    # contains image_url content with a 4xx error like
+    # "Only 'text' content type is supported."  On first hit,
+    # strip all images from the message list, mark the session
+    # as vision-unsupported, and retry with text only.
+    #
+    # Detection is best-effort English phrase matching — a
+    # locale-translated or heavily-reworded upstream error
+    # will bypass this guard and fall through to the normal
+    # error handler.  Expand the phrase list when new
+    # provider wordings are observed in the wild.
+    _err_body = ""
+    try:
+        _err_body = str(getattr(api_error, "body", None) or
+                        getattr(api_error, "message", None) or
+                        str(api_error))
+    except Exception:
+        pass
+    _err_status = getattr(api_error, "status_code", None)
+    _IMAGE_REJECTION_PHRASES = (
+        "only 'text' content type is supported",
+        "only text content type is supported",
+        "image_url is not supported",
+        "image content is not supported",
+        "multimodal is not supported",
+        "multimodal content is not supported",
+        "multimodal input is not supported",
+        "vision is not supported",
+        "vision input is not supported",
+        "does not support images",
+        "does not support image input",
+        "does not support multimodal",
+        "does not support vision",
+        "model does not support image",
+        # ChatGPT-account Codex backend
+        # (https://chatgpt.com/backend-api/codex) rejects
+        # data:image/...base64 URLs in input_image fields
+        # with HTTP 400 "Invalid 'input[N].content[K].image_url'.
+        # Expected a valid URL, but got a value with an
+        # invalid format." The OpenAI Responses API on the
+        # public endpoint accepts data URLs, but the
+        # ChatGPT-account variant does not. Without this
+        # phrase the agent cascaded into compression /
+        # context-too-large recovery instead of just
+        # stripping the images. Match is narrow on
+        # purpose — keyed on the field-path apostrophe so
+        # we don't false-trip on other URL validation
+        # errors. (issue #23570)
+        "image_url'. expected",
+        # DeepSeek's OpenAI-compatible API reports text-only
+        # request-body variants as:
+        # "unknown variant `image_url`, expected `text`".
+        "unknown variant `image_url`, expected `text`",
+        "unknown variant image_url, expected text",
+    )
+    _err_lower = _err_body.lower()
+    _looks_like_image_rejection = any(
+        p in _err_lower for p in _IMAGE_REJECTION_PHRASES
+    )
+    # 4xx-only gate: never interpret 5xx/timeout as "server
+    # said no to images" — those are transient and must
+    # route to the normal retry path.
+    _status_ok = _err_status is None or (400 <= int(_err_status) < 500)
+    if (
+        getattr(agent, "_vision_supported", True)
+        and _looks_like_image_rejection
+        and _status_ok
+    ):
+        agent._vision_supported = False
+        _imgs_removed = _strip_images_from_messages(messages)
+        if isinstance(api_messages, list):
+            _strip_images_from_messages(api_messages)
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Server rejected image content — "
+            f"switching to text-only mode for this session"
+            + (". Stripped images from history and retrying." if _imgs_removed else "."),
+            force=True,
+        )
+        return True
+    return False
+
+
+@dataclass
+class _Repairs:
+    """Repairs already tried for the current model call; each is tried once."""
+
+    image_size: bool = False
+    tool_images: bool = False
+    long_context_beta: bool = False
+    codex_auth: bool = False
+    copilot_auth: bool = False
+    anthropic_auth: bool = False
+    thinking_signature: bool = False
+    encrypted_reasoning: bool = False
+    tool_grammar: bool = False
+
+
+def _repair_request(
+    agent, classified, status_code, messages, api_messages, tried: _Repairs,
+) -> bool:
+    """Fix what the provider objected to: images, credentials, replayed
+    reasoning or tool schemas. True to retry the call."""
+    # Image-too-large recovery: shrink oversized native image
+    # parts in-place and retry once.  Triggered by Anthropic's
+    # per-image 5 MB ceiling (400 with "image exceeds 5 MB
+    # maximum") or any other provider that complains about
+    # image size.  If shrink fails or a second attempt still
+    # fails, fall through to normal error handling.
+    if (
+        classified.reason == FailoverReason.image_too_large
+        and not tried.image_size
+    ):
+        tried.image_size = True
+        if agent._try_shrink_image_parts_in_messages(api_messages):
+            agent._vprint(
+                f"{agent.log_prefix}📐 Image(s) exceeded provider size limit — "
+                f"shrank and retrying...",
+                force=True,
+            )
+            return True
+        else:
+            logger.info(
+                "image-shrink recovery: no data-URL image parts found "
+                "or shrink didn't reduce size; surfacing original error."
+            )
+
+    # Multimodal-tool-content recovery: providers that follow
+    # the OpenAI spec strictly (tool message content must be a
+    # string) reject our list-type content with a 400.  Strip
+    # image parts from any list-type tool messages, mark the
+    # (provider, model) as no-list-tool-content for the rest
+    # of this session so future tool results preemptively
+    # downgrade, and retry once.  See issue #27344.
+    if (
+        classified.reason == FailoverReason.multimodal_tool_content_unsupported
+        and not tried.tool_images
+    ):
+        tried.tool_images = True
+        if agent._try_strip_image_parts_from_tool_messages(api_messages):
+            agent._vprint(
+                f"{agent.log_prefix}📐 Provider rejected list-type tool content — "
+                f"downgraded screenshots to text and retrying...",
+                force=True,
+            )
+            return True
+        else:
+            logger.info(
+                "multimodal-tool-content recovery: no list-type tool "
+                "messages with image parts found; surfacing original error."
+            )
+
+    # Anthropic OAuth subscription rejected the 1M-context beta
+    # header ("long context beta is not yet available for this
+    # subscription"). Disable the beta for the rest of this
+    # session, rebuild the client, and retry once.  1M-capable
+    # subscriptions never hit this branch — they accept the
+    # beta and keep full 1M context.  See PR #17680 for the
+    # original report (we chose reactive recovery over the
+    # proposed unconditional omit so capable subscriptions
+    # don't silently lose the capability).
+    if (
+        classified.reason == FailoverReason.oauth_long_context_beta_forbidden
+        and agent.api_mode == "anthropic_messages"
+        and agent._is_anthropic_oauth
+        and not tried.long_context_beta
+    ):
+        tried.long_context_beta = True
+        if not getattr(agent, "_oauth_1m_beta_disabled", False):
+            agent._oauth_1m_beta_disabled = True
+            try:
+                agent._anthropic_client.close()
+            except Exception:
+                pass
+            agent._rebuild_anthropic_client()
+            agent._vprint(
+                f"{agent.log_prefix}🔕 OAuth subscription doesn't support "
+                f"the 1M-context beta — disabled for this session and retrying...",
+                force=True,
+            )
+            return True
+
+    if (
+        agent.api_mode == "codex_responses"
+        and agent.provider in {"openai-codex", "xai-oauth"}
+        and status_code == 401
+        and not tried.codex_auth
+    ):
+        tried.codex_auth = True
+        if agent._try_refresh_codex_client_credentials(force=True):
+            _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
+            agent._buffer_vprint(f"🔐 {_label} auth refreshed after 401. Retrying request...")
+            return True
+    if (
+        agent.provider == "copilot"
+        and status_code == 401
+        and not tried.copilot_auth
+    ):
+        tried.copilot_auth = True
+        if agent._try_refresh_copilot_client_credentials():
+            agent._buffer_vprint(f"🔐 Copilot credentials refreshed after 401. Retrying request...")
+            return True
+    if (
+        agent.api_mode == "anthropic_messages"
+        and status_code == 401
+        and hasattr(agent, '_anthropic_api_key')
+        and not tried.anthropic_auth
+    ):
+        tried.anthropic_auth = True
+        from agent.anthropic_adapter import _is_oauth_token
+        from agent.azure_identity_adapter import is_token_provider
+        if agent._try_refresh_anthropic_client_credentials():
+            print(f"{agent.log_prefix}🔐 Anthropic credentials refreshed after 401. Retrying request...")
+            return True
+        # Credential refresh didn't help — show diagnostic info
+        key = agent._anthropic_api_key
+        print(f"{agent.log_prefix}🔐 Anthropic 401 — authentication failed.")
+        if is_token_provider(key):
+            # Azure Foundry Entra ID — the bearer token is
+            # minted per-request by an httpx event hook on a
+            # custom http_client passed to the SDK. The 401
+            # means Azure rejected the JWT (RBAC role missing,
+            # az login expired, IMDS unreachable, etc.).
+            print(f"{agent.log_prefix}   Auth method: Microsoft Entra ID (httpx event hook)")
+            print(f"{agent.log_prefix}   Run `janus doctor` for credential-chain diagnostics, or")
+            print(f"{agent.log_prefix}   `az login` if your developer session expired.")
+        else:
+            auth_method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
+            print(f"{agent.log_prefix}   Auth method: {auth_method}")
+            print(f"{agent.log_prefix}   Token: {'set' if key else '(empty)'}")
+        print(f"{agent.log_prefix}   Troubleshooting:")
+        from janus_constants import display_janus_home as _dhh_fn
+        _dhh = _dhh_fn()
+        print(f"{agent.log_prefix}     • Check ANTHROPIC_TOKEN in {_dhh}/.env for Janus-managed OAuth/setup tokens")
+        print(f"{agent.log_prefix}     • Check ANTHROPIC_API_KEY in {_dhh}/.env for API keys or legacy token values")
+        print(f"{agent.log_prefix}     • For API keys: verify at https://platform.claude.com/settings/keys")
+        print(f"{agent.log_prefix}     • For Claude Code: run 'claude /login' to refresh, then retry")
+        print(f"{agent.log_prefix}     • Legacy cleanup: janus config set ANTHROPIC_TOKEN \"\"")
+        print(f"{agent.log_prefix}     • Clear stale keys: janus config set ANTHROPIC_API_KEY \"\"")
+
+    # ── Thinking block signature recovery ─────────────────
+    # Anthropic signs thinking blocks against the full turn
+    # content.  Any upstream mutation (context compression,
+    # session truncation, message merging) invalidates the
+    # signature → HTTP 400.  Recovery: strip reasoning_details
+    # from all messages so the next retry sends no thinking
+    # blocks at all.  One-shot — don't retry infinitely.
+    if (
+        classified.reason == FailoverReason.thinking_signature
+        and not tried.thinking_signature
+    ):
+        tried.thinking_signature = True
+        for _m in messages:
+            if isinstance(_m, dict):
+                _m.pop("reasoning_details", None)
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Thinking block signature invalid — "
+            f"stripped all thinking blocks, retrying...",
+            force=True,
+        )
+        logger.warning(
+            "%sThinking block signature recovery: stripped "
+            "reasoning_details from %d messages",
+            agent.log_prefix, len(messages),
+        )
+        return True
+
+    # ── Invalid encrypted reasoning replay recovery ───────
+    # OpenAI Responses API surfaces (and some compatible relays)
+    # return HTTP 400 ``invalid_encrypted_content`` when a
+    # replayed ``codex_reasoning_items`` blob from a previous
+    # turn fails verification (provider rotated the encryption
+    # key, the route doesn't actually persist reasoning state,
+    # etc.).  Recovery: disable replay for the rest of the
+    # session, strip cached items from history, retry once.
+    # One-shot — if a second 400 fires we fall through to the
+    # normal retry/backoff path.  Only fires for codex_responses
+    # mode with at least one assistant message that has cached
+    # ``codex_reasoning_items``; without replay state, the
+    # error is unrelated to our cache so the normal retry path
+    # handles it (the provider is rejecting something else).
+    if (
+        classified.reason == FailoverReason.invalid_encrypted_content
+        and not tried.encrypted_reasoning
+        and agent.api_mode == "codex_responses"
+        and bool(getattr(agent, "_codex_reasoning_replay_enabled", True))
+        and any(
+            isinstance(_m, dict)
+            and _m.get("role") == "assistant"
+            and isinstance(_m.get("codex_reasoning_items"), list)
+            and _m.get("codex_reasoning_items")
+            for _m in messages
+        )
+    ):
+        tried.encrypted_reasoning = True
+        replay_stats = agent._disable_codex_reasoning_replay(messages)
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Encrypted reasoning replay was rejected by the provider — "
+            f"disabled replay and stripped {replay_stats['items']} item(s) from "
+            f"{replay_stats['messages']} message(s), retrying...",
+            force=True,
+        )
+        logger.warning(
+            "%sInvalid encrypted reasoning recovery: disabled replay and stripped %d items from %d messages",
+            agent.log_prefix,
+            replay_stats["items"],
+            replay_stats["messages"],
+        )
+        return True
+
+    # ── llama.cpp grammar-parse recovery ──────────────────
+    # llama.cpp's ``json-schema-to-grammar`` converter rejects
+    # regex escape classes (``\d``, ``\w``, ``\s``) and most
+    # ``format`` values in tool schemas.  MCP servers emit
+    # these routinely for date/phone/email params.  Recovery:
+    # strip ``pattern``/``format`` from ``agent.tools`` and
+    # retry once.  We keep the keywords by default so cloud
+    # providers get the full prompting hints; this branch
+    # fires only for users on llama.cpp's OAI server.
+    if (
+        classified.reason == FailoverReason.llama_cpp_grammar_pattern
+        and not tried.tool_grammar
+    ):
+        tried.tool_grammar = True
+        try:
+            from tools.schema_sanitizer import strip_pattern_and_format
+            _, _stripped = strip_pattern_and_format(agent.tools)
+        except Exception as _strip_exc:  # pragma: no cover — defensive
+            logger.warning(
+                "%sllama.cpp grammar recovery: strip helper failed: %s",
+                agent.log_prefix, _strip_exc,
+            )
+            _stripped = 0
+        if _stripped:
+            agent._vprint(
+                f"{agent.log_prefix}⚠️  llama.cpp rejected tool schema grammar — "
+                f"stripped {_stripped} pattern/format keyword(s), retrying...",
+                force=True,
+            )
+            logger.warning(
+                "%sllama.cpp grammar recovery: stripped %d "
+                "pattern/format keyword(s) from tool schemas",
+                agent.log_prefix, _stripped,
+            )
+            return True
+        # No keywords found to strip — fall through to normal
+        # retry path rather than loop forever on the same error.
+        logger.warning(
+            "%sllama.cpp grammar error but no pattern/format "
+            "keywords to strip — falling through to normal retry",
+            agent.log_prefix,
+        )
+    return False
+
+
+def _report_failed_call(
+    agent, api_error, api_messages, *, error_type, error_msg, status_code,
+    retry_count, max_retries, elapsed_time, approx_tokens,
+) -> None:
+    """Log a failed model call and keep its details for the user."""
+    _provider = getattr(agent, "provider", "unknown")
+    _base = getattr(agent, "base_url", "unknown")
+    _model = getattr(agent, "model", "unknown")
+
+    _error_summary = agent._summarize_api_error(api_error)
+    logger.warning(
+        "API call failed (attempt %s/%s) error_type=%s %s summary=%s",
+        retry_count,
+        max_retries,
+        error_type,
+        agent._client_log_context(),
+        _error_summary,
+    )
+
+    _status_code_str = f" [HTTP {status_code}]" if status_code else ""
+    agent._buffer_vprint(f"⚠️  API call failed (attempt {retry_count}/{max_retries}): {error_type}{_status_code_str}")
+    agent._buffer_vprint(f"   🔌 Provider: {_provider}  Model: {_model}")
+    agent._buffer_vprint(f"   🌐 Endpoint: {_base}")
+    agent._buffer_vprint(f"   📝 Error: {_error_summary}")
+    if status_code and status_code < 500:
+        _err_body = getattr(api_error, "body", None)
+        _err_body_str = str(_err_body)[:300] if _err_body else None
+        if _err_body_str:
+            agent._buffer_vprint(f"   📋 Details: {_err_body_str}")
+    agent._buffer_vprint(f"   ⏱️  Elapsed: {elapsed_time:.2f}s  Context: {len(api_messages)} msgs, ~{approx_tokens:,} tokens")
+
+    # Actionable hint for OpenRouter "no tool endpoints" error.
+    # Buffered like the rest of the retry trace — surfaced only
+    # if every retry+fallback exhausts.  Avoids spamming users
+    # who recover automatically via fallback.
+    if (
+        agent._is_openrouter_url()
+        and "support tool use" in error_msg
+    ):
+        agent._buffer_vprint(
+            f"   💡 No OpenRouter providers for {_model} support tool calling with your current settings."
+        )
+        if agent.providers_allowed:
+            agent._buffer_vprint(
+                f"      Your provider_routing.only restriction is filtering out tool-capable providers."
+            )
+            agent._buffer_vprint(
+                f"      Try removing the restriction or adding providers that support tools for this model."
+            )
+        agent._buffer_vprint(
+            f"      Check which providers support tools: https://openrouter.ai/models/{_model}"
+        )
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -2341,15 +2753,7 @@ def _run_conversation_inner(
         max_retries = agent._api_max_retries
         primary_recovery_attempted = False
         max_compression_attempts = 3
-        codex_auth_retry_attempted=False
-        anthropic_auth_retry_attempted=False
-        copilot_auth_retry_attempted=False
-        thinking_sig_retry_attempted = False
-        invalid_encrypted_content_retry_attempted = False
-        image_shrink_retry_attempted = False
-        multimodal_tool_content_retry_attempted = False
-        oauth_1m_beta_retry_attempted = False
-        llama_cpp_grammar_retry_attempted = False
+        repairs = _Repairs()
         has_retried_429 = False
         restart_with_compressed_messages = False
         restart_with_length_continuation = False
@@ -2757,86 +3161,7 @@ def _run_conversation_inner(
                     if _retry:
                         continue
 
-                # ── Image-rejection recovery ──────────────────────────────
-                # Some providers (mlx-lm, text-only endpoints, text-only
-                # fallbacks on multimodal models) reject any message that
-                # contains image_url content with a 4xx error like
-                # "Only 'text' content type is supported."  On first hit,
-                # strip all images from the message list, mark the session
-                # as vision-unsupported, and retry with text only.
-                #
-                # Detection is best-effort English phrase matching — a
-                # locale-translated or heavily-reworded upstream error
-                # will bypass this guard and fall through to the normal
-                # error handler.  Expand the phrase list when new
-                # provider wordings are observed in the wild.
-                _err_body = ""
-                try:
-                    _err_body = str(getattr(api_error, "body", None) or
-                                    getattr(api_error, "message", None) or
-                                    str(api_error))
-                except Exception:
-                    pass
-                _err_status = getattr(api_error, "status_code", None)
-                _IMAGE_REJECTION_PHRASES = (
-                    "only 'text' content type is supported",
-                    "only text content type is supported",
-                    "image_url is not supported",
-                    "image content is not supported",
-                    "multimodal is not supported",
-                    "multimodal content is not supported",
-                    "multimodal input is not supported",
-                    "vision is not supported",
-                    "vision input is not supported",
-                    "does not support images",
-                    "does not support image input",
-                    "does not support multimodal",
-                    "does not support vision",
-                    "model does not support image",
-                    # ChatGPT-account Codex backend
-                    # (https://chatgpt.com/backend-api/codex) rejects
-                    # data:image/...base64 URLs in input_image fields
-                    # with HTTP 400 "Invalid 'input[N].content[K].image_url'.
-                    # Expected a valid URL, but got a value with an
-                    # invalid format." The OpenAI Responses API on the
-                    # public endpoint accepts data URLs, but the
-                    # ChatGPT-account variant does not. Without this
-                    # phrase the agent cascaded into compression /
-                    # context-too-large recovery instead of just
-                    # stripping the images. Match is narrow on
-                    # purpose — keyed on the field-path apostrophe so
-                    # we don't false-trip on other URL validation
-                    # errors. (issue #23570)
-                    "image_url'. expected",
-                    # DeepSeek's OpenAI-compatible API reports text-only
-                    # request-body variants as:
-                    # "unknown variant `image_url`, expected `text`".
-                    "unknown variant `image_url`, expected `text`",
-                    "unknown variant image_url, expected text",
-                )
-                _err_lower = _err_body.lower()
-                _looks_like_image_rejection = any(
-                    p in _err_lower for p in _IMAGE_REJECTION_PHRASES
-                )
-                # 4xx-only gate: never interpret 5xx/timeout as "server
-                # said no to images" — those are transient and must
-                # route to the normal retry path.
-                _status_ok = _err_status is None or (400 <= int(_err_status) < 500)
-                if (
-                    getattr(agent, "_vision_supported", True)
-                    and _looks_like_image_rejection
-                    and _status_ok
-                ):
-                    agent._vision_supported = False
-                    _imgs_removed = _strip_images_from_messages(messages)
-                    if isinstance(api_messages, list):
-                        _strip_images_from_messages(api_messages)
-                    agent._vprint(
-                        f"{agent.log_prefix}⚠️  Server rejected image content — "
-                        f"switching to text-only mode for this session"
-                        + (". Stripped images from history and retrying." if _imgs_removed else "."),
-                        force=True,
-                    )
+                if _drop_rejected_images(agent, api_error, messages, api_messages):
                     continue
 
                 status_code = getattr(api_error, "status_code", None)
@@ -2884,255 +3209,10 @@ def _run_conversation_inner(
                 if recovered_with_pool:
                     continue
 
-                # Image-too-large recovery: shrink oversized native image
-                # parts in-place and retry once.  Triggered by Anthropic's
-                # per-image 5 MB ceiling (400 with "image exceeds 5 MB
-                # maximum") or any other provider that complains about
-                # image size.  If shrink fails or a second attempt still
-                # fails, fall through to normal error handling.
-                if (
-                    classified.reason == FailoverReason.image_too_large
-                    and not image_shrink_retry_attempted
+                if _repair_request(
+                    agent, classified, status_code, messages, api_messages, repairs,
                 ):
-                    image_shrink_retry_attempted = True
-                    if agent._try_shrink_image_parts_in_messages(api_messages):
-                        agent._vprint(
-                            f"{agent.log_prefix}📐 Image(s) exceeded provider size limit — "
-                            f"shrank and retrying...",
-                            force=True,
-                        )
-                        continue
-                    else:
-                        logger.info(
-                            "image-shrink recovery: no data-URL image parts found "
-                            "or shrink didn't reduce size; surfacing original error."
-                        )
-
-                # Multimodal-tool-content recovery: providers that follow
-                # the OpenAI spec strictly (tool message content must be a
-                # string) reject our list-type content with a 400.  Strip
-                # image parts from any list-type tool messages, mark the
-                # (provider, model) as no-list-tool-content for the rest
-                # of this session so future tool results preemptively
-                # downgrade, and retry once.  See issue #27344.
-                if (
-                    classified.reason == FailoverReason.multimodal_tool_content_unsupported
-                    and not multimodal_tool_content_retry_attempted
-                ):
-                    multimodal_tool_content_retry_attempted = True
-                    if agent._try_strip_image_parts_from_tool_messages(api_messages):
-                        agent._vprint(
-                            f"{agent.log_prefix}📐 Provider rejected list-type tool content — "
-                            f"downgraded screenshots to text and retrying...",
-                            force=True,
-                        )
-                        continue
-                    else:
-                        logger.info(
-                            "multimodal-tool-content recovery: no list-type tool "
-                            "messages with image parts found; surfacing original error."
-                        )
-
-                # Anthropic OAuth subscription rejected the 1M-context beta
-                # header ("long context beta is not yet available for this
-                # subscription"). Disable the beta for the rest of this
-                # session, rebuild the client, and retry once.  1M-capable
-                # subscriptions never hit this branch — they accept the
-                # beta and keep full 1M context.  See PR #17680 for the
-                # original report (we chose reactive recovery over the
-                # proposed unconditional omit so capable subscriptions
-                # don't silently lose the capability).
-                if (
-                    classified.reason == FailoverReason.oauth_long_context_beta_forbidden
-                    and agent.api_mode == "anthropic_messages"
-                    and agent._is_anthropic_oauth
-                    and not oauth_1m_beta_retry_attempted
-                ):
-                    oauth_1m_beta_retry_attempted = True
-                    if not getattr(agent, "_oauth_1m_beta_disabled", False):
-                        agent._oauth_1m_beta_disabled = True
-                        try:
-                            agent._anthropic_client.close()
-                        except Exception:
-                            pass
-                        agent._rebuild_anthropic_client()
-                        agent._vprint(
-                            f"{agent.log_prefix}🔕 OAuth subscription doesn't support "
-                            f"the 1M-context beta — disabled for this session and retrying...",
-                            force=True,
-                        )
-                        continue
-
-                if (
-                    agent.api_mode == "codex_responses"
-                    and agent.provider in {"openai-codex", "xai-oauth"}
-                    and status_code == 401
-                    and not codex_auth_retry_attempted
-                ):
-                    codex_auth_retry_attempted = True
-                    if agent._try_refresh_codex_client_credentials(force=True):
-                        _label = "xAI OAuth" if agent.provider == "xai-oauth" else "Codex"
-                        agent._buffer_vprint(f"🔐 {_label} auth refreshed after 401. Retrying request...")
-                        continue
-                if (
-                    agent.provider == "copilot"
-                    and status_code == 401
-                    and not copilot_auth_retry_attempted
-                ):
-                    copilot_auth_retry_attempted = True
-                    if agent._try_refresh_copilot_client_credentials():
-                        agent._buffer_vprint(f"🔐 Copilot credentials refreshed after 401. Retrying request...")
-                        continue
-                if (
-                    agent.api_mode == "anthropic_messages"
-                    and status_code == 401
-                    and hasattr(agent, '_anthropic_api_key')
-                    and not anthropic_auth_retry_attempted
-                ):
-                    anthropic_auth_retry_attempted = True
-                    from agent.anthropic_adapter import _is_oauth_token
-                    from agent.azure_identity_adapter import is_token_provider
-                    if agent._try_refresh_anthropic_client_credentials():
-                        print(f"{agent.log_prefix}🔐 Anthropic credentials refreshed after 401. Retrying request...")
-                        continue
-                    # Credential refresh didn't help — show diagnostic info
-                    key = agent._anthropic_api_key
-                    print(f"{agent.log_prefix}🔐 Anthropic 401 — authentication failed.")
-                    if is_token_provider(key):
-                        # Azure Foundry Entra ID — the bearer token is
-                        # minted per-request by an httpx event hook on a
-                        # custom http_client passed to the SDK. The 401
-                        # means Azure rejected the JWT (RBAC role missing,
-                        # az login expired, IMDS unreachable, etc.).
-                        print(f"{agent.log_prefix}   Auth method: Microsoft Entra ID (httpx event hook)")
-                        print(f"{agent.log_prefix}   Run `janus doctor` for credential-chain diagnostics, or")
-                        print(f"{agent.log_prefix}   `az login` if your developer session expired.")
-                    else:
-                        auth_method = "Bearer (OAuth/setup-token)" if _is_oauth_token(key) else "x-api-key (API key)"
-                        print(f"{agent.log_prefix}   Auth method: {auth_method}")
-                        print(f"{agent.log_prefix}   Token: {'set' if key else '(empty)'}")
-                    print(f"{agent.log_prefix}   Troubleshooting:")
-                    from janus_constants import display_janus_home as _dhh_fn
-                    _dhh = _dhh_fn()
-                    print(f"{agent.log_prefix}     • Check ANTHROPIC_TOKEN in {_dhh}/.env for Janus-managed OAuth/setup tokens")
-                    print(f"{agent.log_prefix}     • Check ANTHROPIC_API_KEY in {_dhh}/.env for API keys or legacy token values")
-                    print(f"{agent.log_prefix}     • For API keys: verify at https://platform.claude.com/settings/keys")
-                    print(f"{agent.log_prefix}     • For Claude Code: run 'claude /login' to refresh, then retry")
-                    print(f"{agent.log_prefix}     • Legacy cleanup: janus config set ANTHROPIC_TOKEN \"\"")
-                    print(f"{agent.log_prefix}     • Clear stale keys: janus config set ANTHROPIC_API_KEY \"\"")
-
-                # ── Thinking block signature recovery ─────────────────
-                # Anthropic signs thinking blocks against the full turn
-                # content.  Any upstream mutation (context compression,
-                # session truncation, message merging) invalidates the
-                # signature → HTTP 400.  Recovery: strip reasoning_details
-                # from all messages so the next retry sends no thinking
-                # blocks at all.  One-shot — don't retry infinitely.
-                if (
-                    classified.reason == FailoverReason.thinking_signature
-                    and not thinking_sig_retry_attempted
-                ):
-                    thinking_sig_retry_attempted = True
-                    for _m in messages:
-                        if isinstance(_m, dict):
-                            _m.pop("reasoning_details", None)
-                    agent._vprint(
-                        f"{agent.log_prefix}⚠️  Thinking block signature invalid — "
-                        f"stripped all thinking blocks, retrying...",
-                        force=True,
-                    )
-                    logger.warning(
-                        "%sThinking block signature recovery: stripped "
-                        "reasoning_details from %d messages",
-                        agent.log_prefix, len(messages),
-                    )
                     continue
-
-                # ── Invalid encrypted reasoning replay recovery ───────
-                # OpenAI Responses API surfaces (and some compatible relays)
-                # return HTTP 400 ``invalid_encrypted_content`` when a
-                # replayed ``codex_reasoning_items`` blob from a previous
-                # turn fails verification (provider rotated the encryption
-                # key, the route doesn't actually persist reasoning state,
-                # etc.).  Recovery: disable replay for the rest of the
-                # session, strip cached items from history, retry once.
-                # One-shot — if a second 400 fires we fall through to the
-                # normal retry/backoff path.  Only fires for codex_responses
-                # mode with at least one assistant message that has cached
-                # ``codex_reasoning_items``; without replay state, the
-                # error is unrelated to our cache so the normal retry path
-                # handles it (the provider is rejecting something else).
-                if (
-                    classified.reason == FailoverReason.invalid_encrypted_content
-                    and not invalid_encrypted_content_retry_attempted
-                    and agent.api_mode == "codex_responses"
-                    and bool(getattr(agent, "_codex_reasoning_replay_enabled", True))
-                    and any(
-                        isinstance(_m, dict)
-                        and _m.get("role") == "assistant"
-                        and isinstance(_m.get("codex_reasoning_items"), list)
-                        and _m.get("codex_reasoning_items")
-                        for _m in messages
-                    )
-                ):
-                    invalid_encrypted_content_retry_attempted = True
-                    replay_stats = agent._disable_codex_reasoning_replay(messages)
-                    agent._vprint(
-                        f"{agent.log_prefix}⚠️  Encrypted reasoning replay was rejected by the provider — "
-                        f"disabled replay and stripped {replay_stats['items']} item(s) from "
-                        f"{replay_stats['messages']} message(s), retrying...",
-                        force=True,
-                    )
-                    logger.warning(
-                        "%sInvalid encrypted reasoning recovery: disabled replay and stripped %d items from %d messages",
-                        agent.log_prefix,
-                        replay_stats["items"],
-                        replay_stats["messages"],
-                    )
-                    continue
-
-                # ── llama.cpp grammar-parse recovery ──────────────────
-                # llama.cpp's ``json-schema-to-grammar`` converter rejects
-                # regex escape classes (``\d``, ``\w``, ``\s``) and most
-                # ``format`` values in tool schemas.  MCP servers emit
-                # these routinely for date/phone/email params.  Recovery:
-                # strip ``pattern``/``format`` from ``agent.tools`` and
-                # retry once.  We keep the keywords by default so cloud
-                # providers get the full prompting hints; this branch
-                # fires only for users on llama.cpp's OAI server.
-                if (
-                    classified.reason == FailoverReason.llama_cpp_grammar_pattern
-                    and not llama_cpp_grammar_retry_attempted
-                ):
-                    llama_cpp_grammar_retry_attempted = True
-                    try:
-                        from tools.schema_sanitizer import strip_pattern_and_format
-                        _, _stripped = strip_pattern_and_format(agent.tools)
-                    except Exception as _strip_exc:  # pragma: no cover — defensive
-                        logger.warning(
-                            "%sllama.cpp grammar recovery: strip helper failed: %s",
-                            agent.log_prefix, _strip_exc,
-                        )
-                        _stripped = 0
-                    if _stripped:
-                        agent._vprint(
-                            f"{agent.log_prefix}⚠️  llama.cpp rejected tool schema grammar — "
-                            f"stripped {_stripped} pattern/format keyword(s), retrying...",
-                            force=True,
-                        )
-                        logger.warning(
-                            "%sllama.cpp grammar recovery: stripped %d "
-                            "pattern/format keyword(s) from tool schemas",
-                            agent.log_prefix, _stripped,
-                        )
-                        continue
-                    # No keywords found to strip — fall through to normal
-                    # retry path rather than loop forever on the same error.
-                    logger.warning(
-                        "%sllama.cpp grammar error but no pattern/format "
-                        "keywords to strip — falling through to normal retry",
-                        agent.log_prefix,
-                    )
 
                 retry_count += 1
                 elapsed_time = time.time() - api_start_time
@@ -3142,52 +3222,16 @@ def _run_conversation_inner(
                 
                 error_type = type(api_error).__name__
                 error_msg = str(api_error).lower()
-                _error_summary = agent._summarize_api_error(api_error)
-                logger.warning(
-                    "API call failed (attempt %s/%s) error_type=%s %s summary=%s",
-                    retry_count,
-                    max_retries,
-                    error_type,
-                    agent._client_log_context(),
-                    _error_summary,
+                _report_failed_call(
+                    agent, api_error, api_messages,
+                    error_type=error_type, error_msg=error_msg,
+                    status_code=status_code, retry_count=retry_count,
+                    max_retries=max_retries, elapsed_time=elapsed_time,
+                    approx_tokens=approx_tokens,
                 )
-
                 _provider = getattr(agent, "provider", "unknown")
                 _base = getattr(agent, "base_url", "unknown")
                 _model = getattr(agent, "model", "unknown")
-                _status_code_str = f" [HTTP {status_code}]" if status_code else ""
-                agent._buffer_vprint(f"⚠️  API call failed (attempt {retry_count}/{max_retries}): {error_type}{_status_code_str}")
-                agent._buffer_vprint(f"   🔌 Provider: {_provider}  Model: {_model}")
-                agent._buffer_vprint(f"   🌐 Endpoint: {_base}")
-                agent._buffer_vprint(f"   📝 Error: {_error_summary}")
-                if status_code and status_code < 500:
-                    _err_body = getattr(api_error, "body", None)
-                    _err_body_str = str(_err_body)[:300] if _err_body else None
-                    if _err_body_str:
-                        agent._buffer_vprint(f"   📋 Details: {_err_body_str}")
-                agent._buffer_vprint(f"   ⏱️  Elapsed: {elapsed_time:.2f}s  Context: {len(api_messages)} msgs, ~{approx_tokens:,} tokens")
-
-                # Actionable hint for OpenRouter "no tool endpoints" error.
-                # Buffered like the rest of the retry trace — surfaced only
-                # if every retry+fallback exhausts.  Avoids spamming users
-                # who recover automatically via fallback.
-                if (
-                    agent._is_openrouter_url()
-                    and "support tool use" in error_msg
-                ):
-                    agent._buffer_vprint(
-                        f"   💡 No OpenRouter providers for {_model} support tool calling with your current settings."
-                    )
-                    if agent.providers_allowed:
-                        agent._buffer_vprint(
-                            f"      Your provider_routing.only restriction is filtering out tool-capable providers."
-                        )
-                        agent._buffer_vprint(
-                            f"      Try removing the restriction or adding providers that support tools for this model."
-                        )
-                    agent._buffer_vprint(
-                        f"      Check which providers support tools: https://openrouter.ai/models/{_model}"
-                    )
 
                 # Check for interrupt before deciding to retry
                 if agent._interrupt_requested:

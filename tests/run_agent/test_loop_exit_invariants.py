@@ -376,3 +376,106 @@ def test_broken_tool_arguments_are_answered_after_three_tries(turn):
     assert len(answers) == 2 and "Invalid JSON" in answers[0]
     assert t.sent[0] == t.sent[1] == t.sent[2], "a retry sends the same request"
     assert_rules(t)
+
+
+# ---------------------------------------------------------------------------
+# Requests the provider refuses and the loop repairs
+# ---------------------------------------------------------------------------
+
+class _Refused(Exception):
+    def __init__(self, message, status=400):
+        super().__init__(f"Error code: {status} - {message}")
+        self.status_code = status
+        self.body = {"error": {"message": message}}
+
+
+def _as_anthropic(agent):
+    """Make the failing call look like one to Anthropic; the client stays scripted."""
+    agent.api_mode, agent._is_anthropic_oauth = "anthropic_messages", True
+    agent._anthropic_api_key, agent._anthropic_client = "key", MagicMock()
+
+
+def _repairing(agent, method):
+    """Replace a repair with one that works and puts the scripted client back."""
+    def repair(*args, **kwargs):
+        agent.api_mode = "chat_completions"
+        return True
+
+    mock = MagicMock(side_effect=repair)
+    setattr(agent, method, mock)
+    return mock
+
+
+@pytest.mark.parametrize("message, status, method, anthropic", [
+    ("image exceeds 5 MB maximum", 400, "_try_shrink_image_parts_in_messages", False),
+    ("tool message content must be a string", 400, "_try_strip_image_parts_from_tool_messages", False),
+    ("The long context beta is not yet available for this subscription.", 400, "_rebuild_anthropic_client", True),
+    ("invalid x-api-key", 401, "_try_refresh_anthropic_client_credentials", True),
+])
+def test_refused_request_is_repaired_once(turn, message, status, method, anthropic):
+    repairs = []
+
+    def refuse(agent):
+        if anthropic:
+            _as_anthropic(agent)
+        return _Refused(message, status)
+
+    def again(agent):  # the repair did not help
+        agent.api_mode = "chat_completions"
+        return _Refused(message, status)
+
+    def prepare(agent):
+        repairs.append(_repairing(agent, method))
+
+    no_wait = patch("agent.conversation_loop.jittered_backoff", return_value=0)
+    t = turn(call(command="ls"), refuse, say("Done."), prepare=prepare)
+    assert t.result["final_response"] == "Done."
+    assert repairs[0].call_count == 1
+    assert_rules(t)
+
+    t = turn(call(command="ls"), refuse, *[again] * 8, prepare=prepare, patches=(no_wait,))
+    assert t.result["failed"] is True
+    assert repairs[1].call_count == 1
+    assert_rules(t)
+
+
+def test_refused_images_are_dropped_for_the_session(turn):
+    def prepare(agent):
+        agent._vision_supported = True
+
+    picture = {"_multimodal": True, "text_summary": "a chart", "content": [
+        {"type": "text", "text": "a chart"},
+        {"type": "image_url", "image_url": {"url": "data:image/png;base64,AAAA"}}]}
+    t = turn(call(command="screenshot"), _Refused("image_url is not supported"), say("Done."),
+             tool=lambda *a: picture, prepare=prepare)
+    assert t.result["final_response"] == "Done."
+    assert t.agent._vision_supported is False
+    assert "image_url" not in json.dumps(t.sent[-1])
+    assert_well_formed(t.sent[-1])
+
+
+def test_refused_thinking_signature_drops_the_stored_thinking(turn):
+    spoiled = []
+
+    def spoil(agent):
+        for m in agent._session_messages:
+            if m["role"] == "assistant":
+                m["reasoning_details"] = [{"type": "thinking", "signature": "old"}]
+                spoiled.append(m)
+        return _Refused("invalid signature in thinking block")
+
+    t = turn(call(command="ls"), spoil, say("Done."))
+    assert t.result["final_response"] == "Done."
+    assert spoiled and not any("reasoning_details" in m for m in spoiled)
+    assert_rules(t)
+
+
+def test_refused_tool_schema_loses_its_patterns(turn):
+    def prepare(agent):
+        agent.tools[0]["function"]["parameters"]["properties"]["day"] = {
+            "type": "string", "pattern": r"\d{4}"}
+
+    t = turn(call(command="ls"), _Refused("error parsing grammar"), say("Done."), prepare=prepare)
+    assert t.result["final_response"] == "Done."
+    assert "pattern" not in json.dumps(t.agent.tools)
+    assert_rules(t)
