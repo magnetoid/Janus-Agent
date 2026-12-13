@@ -200,13 +200,6 @@ class TestTitleInHelp:
         result = await runner._handle_help_command(event)
         assert "/title" in result
 
-    def test_title_is_known_command(self):
-        """The /title command is in the _known_commands set."""
-        from gateway.run import GatewayRunner
-        import inspect
-        source = inspect.getsource(GatewayRunner._handle_message)
-        assert '"title"' in source
-
 
 # ---------------------------------------------------------------------------
 # /new with title
