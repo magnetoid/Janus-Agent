@@ -382,7 +382,7 @@ class TestGatewaySurfacesNullResponse:
         )
 
         assert "context window" in response
-        assert "/compact" in response
+        assert "/compress" in response
 
     def test_failed_generic_error(self):
         """Agent failed with non-context error → generic error message."""

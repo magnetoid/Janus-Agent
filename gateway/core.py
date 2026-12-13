@@ -1740,7 +1740,7 @@ def _normalize_empty_agent_response(
         if is_context_failure:
             return (
                 "⚠️ Session too large for the model's context window.\n"
-                "Use /compact to compress the conversation, or "
+                "Use /compress to compress the conversation, or "
                 "/reset to start fresh."
             )
         return (

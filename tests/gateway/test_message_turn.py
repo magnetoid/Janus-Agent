@@ -436,3 +436,38 @@ async def test_message_without_its_topic_goes_to_the_recovered_one(chat):
     chat.runner._recover_telegram_topic_thread_id = lambda _source: "55"
     await chat("hello")
     assert chat.given["source"].thread_id == "55"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("talked", [True, False])
+async def test_idle_reset_is_announced_only_if_there_was_a_conversation(chat, talked):
+    from datetime import timedelta
+
+    if talked:
+        await chat("hello", {"last_prompt_tokens": 1234})
+    else:
+        chat.runner._prepare_inbound_message_text = AsyncMock(return_value=None)
+        await chat("hello")
+        del chat.runner._prepare_inbound_message_text
+    chat.entry().updated_at -= timedelta(days=3)
+    await chat("again")
+    assert ["automatically reset" in text for text in chat.adapter.sent] == [True] * talked
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raised", [True, False])
+async def test_too_large_session_names_a_command_that_exists(chat, raised):
+    import re
+
+    from janus_cli.commands import resolve_command
+
+    await chat("hello")
+    for n in range(60):
+        chat.runner.session_store.append_to_transcript(
+            chat.entry().session_id, {"role": ("user", "assistant")[n % 2], "content": str(n)}
+        )
+    chat.settings["compression"] = {"enabled": False}
+    failed = {"final_response": "", "failed": True, "error": "400 bad request"}
+    reply = await chat("again", _ApiError(400) if raised else failed)
+    named = re.findall(r"/(\w+)", reply)
+    assert named and all(resolve_command(name) for name in named)
