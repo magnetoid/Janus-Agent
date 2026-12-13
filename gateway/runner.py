@@ -6404,404 +6404,6 @@ class GatewayRunner:
 
         return _NOT_HANDLED
 
-    def _handle_text_while_running(self, event: MessageEvent, source: SessionSource, _quick_key: str) -> Optional[str]:
-        """Queue a message for the running agent, steer the agent with it, or interrupt."""
-        if event.message_type == MessageType.PHOTO:
-            logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
-            adapter = self.adapters.get(source.platform)
-            if adapter:
-                merge_pending_message_event(adapter._pending_messages, _quick_key, event)
-            return None
-
-        _telegram_followup_grace = float(
-            os.getenv("JANUS_TELEGRAM_FOLLOWUP_GRACE_SECONDS", "3.0")
-        )
-        _started_at = self._running_agents_ts.get(_quick_key, 0)
-        if (
-            source.platform == Platform.TELEGRAM
-            and event.message_type == MessageType.TEXT
-            and _telegram_followup_grace > 0
-            and _started_at
-            and (time.time() - _started_at) <= _telegram_followup_grace
-        ):
-            logger.debug(
-                "Telegram follow-up arrived %.2fs after run start for %s — queueing without interrupt",
-                time.time() - _started_at,
-                _quick_key,
-            )
-            adapter = self.adapters.get(source.platform)
-            if adapter:
-                merge_pending_message_event(
-                    adapter._pending_messages,
-                    _quick_key,
-                    event,
-                    merge_text=True,
-                )
-            return None
-
-        running_agent = self._running_agents.get(_quick_key)
-        if running_agent is _AGENT_PENDING_SENTINEL:
-            # Agent is being set up but not ready yet.
-            if event.get_command() == "stop":
-                # Force-clean the sentinel so the session is unlocked.
-                self._release_running_agent_state(_quick_key)
-                logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key)
-                return EphemeralReply("⚡ Force-stopped. The agent was still starting — session unlocked.")
-            # Queue the message so it will be picked up after the
-            # agent starts.
-            adapter = self.adapters.get(source.platform)
-            if adapter:
-                merge_pending_message_event(
-                    adapter._pending_messages,
-                    _quick_key,
-                    event,
-                    merge_text=True,
-                )
-            return None
-        if self._draining:
-            if self._queue_during_drain_enabled() and self._queue_for_after_restart(_quick_key, event):
-                return f"⏳ Gateway {self._status_action_gerund()} — queued for the next turn after it comes back."
-            return f"⏳ Gateway is {self._status_action_gerund()} and is not accepting another turn right now."
-        if self._busy_input_mode == "queue":
-            logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
-            self._queue_or_replace_pending_event(_quick_key, event)
-            return None
-        if self._busy_input_mode == "steer":
-            # Steer mode: inject text into the running agent mid-run via
-            # agent.steer().  Falls back to queue semantics if the payload
-            # is empty, the agent lacks steer(), or steer() rejects.
-            steer_text = (event.text or "").strip()
-            steered = False
-            if steer_text and hasattr(running_agent, "steer"):
-                try:
-                    steered = bool(running_agent.steer(steer_text))
-                except Exception as exc:
-                    logger.warning("PRIORITY steer failed for session %s: %s", _quick_key, exc)
-                    steered = False
-            if steered:
-                logger.debug("PRIORITY steer for session %s", _quick_key)
-                return None
-            logger.debug("PRIORITY steer-fallback-to-queue for session %s", _quick_key)
-            self._queue_or_replace_pending_event(_quick_key, event)
-            return None
-        # #30170 — Subagent protection (PRIORITY path). Same rationale
-        # as ``_handle_active_session_busy_message``: an interrupt
-        # cascades through ``_active_children`` and aborts in-flight
-        # delegate_task work. Demote to queue semantics when the
-        # parent is currently driving subagents so a conversational
-        # follow-up doesn't destroy minutes of subagent progress.
-        # /stop reaches its dedicated handler above, so the operator
-        # still has a clean escape hatch.
-        if self._agent_has_active_subagents(running_agent):
-            logger.info(
-                "PRIORITY interrupt demoted to queue for session %s "
-                "because the running agent has active subagents (#30170)",
-                _quick_key,
-            )
-            self._queue_or_replace_pending_event(_quick_key, event)
-            return None
-        logger.debug("PRIORITY interrupt for session %s", _quick_key)
-        running_agent.interrupt(event.text)
-        # NOTE: self._pending_messages was write-only (never consumed).
-        # The actual interrupt message is delivered via adapter._pending_messages
-        # which is read by _run_agent. Removed to prevent unbounded growth.
-        return None
-
-    async def _handle_message_while_running(self, event: MessageEvent, source: SessionSource, _quick_key: str) -> Optional[str]:
-        """Answer a message that arrives while this session's agent is running."""
-        if event.get_command() == "status":
-            return await self._handle_status_command(event)
-
-        # Resolve the command once for all early-intercept checks below.
-        from janus_cli.commands import (
-            ACTIVE_SESSION_BYPASS_COMMANDS as _DEDICATED_HANDLERS,
-            resolve_command as _resolve_cmd_inner,
-        )
-        _evt_cmd = event.get_command()
-        _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
-
-        # Slash command access control on the running-agent fast-path.
-        # Mirrors the cold-path gate further below so non-admin users
-        # can't bypass gating just because an agent happens to be busy.
-        # /status above is intentionally pre-gate so users always see
-        # session state. /help and /whoami fall under the always-allowed
-        # floor inside _check_slash_access.
-        if _evt_cmd and _cmd_def_inner is not None:
-            _denied = self._check_slash_access(source, _cmd_def_inner.name)
-            if _denied is not None:
-                return _denied
-
-        # Telegram sends /start for bot launches/deep-links. Treat it as a
-        # platform ping, not a user command: no help dump, no agent
-        # interrupt, no queued text.
-        if _cmd_def_inner and _cmd_def_inner.name == "start":
-            logger.info("Ignoring /start platform ping for active session %s", _quick_key)
-            return ""
-
-        if _cmd_def_inner and _cmd_def_inner.name == "restart":
-            return await self._handle_restart_command(event)
-
-        # /stop must hard-kill the session when an agent is running.
-        # A soft interrupt (agent.interrupt()) doesn't help when the agent
-        # is truly hung — the executor thread is blocked and never checks
-        # _interrupt_requested.  Force-clean _running_agents so the session
-        # is unlocked and subsequent messages are processed normally.
-        if _cmd_def_inner and _cmd_def_inner.name == "stop":
-            await self._interrupt_and_clear_session(
-                _quick_key,
-                source,
-                interrupt_reason=_INTERRUPT_REASON_STOP,
-                invalidation_reason="stop_command",
-            )
-            logger.info("STOP for session %s — agent interrupted, session lock released", _quick_key)
-            return EphemeralReply(t("gateway.stop.stopped"))
-
-        # /reset and /new must bypass the running-agent guard so they
-        # actually dispatch as commands instead of being queued as user
-        # text (which would be fed back to the agent with the same
-        # broken history — #2170).  Interrupt the agent first, then
-        # clear the adapter's pending queue so the stale "/reset" text
-        # doesn't get re-processed as a user message after the
-        # interrupt completes.
-        if _cmd_def_inner and _cmd_def_inner.name == "new":
-            # Clear any pending messages so the old text doesn't replay
-            await self._interrupt_and_clear_session(
-                _quick_key,
-                source,
-                interrupt_reason=_INTERRUPT_REASON_RESET,
-                invalidation_reason="new_command",
-            )
-            # Clean up the running agent entry so the reset handler
-            # doesn't think an agent is still active.
-            return await self._handle_reset_command(event)
-
-        # /queue <prompt> — queue without interrupting.
-        # Semantics: each /queue invocation produces its own full agent
-        # turn, processed in FIFO order after the current run (and any
-        # earlier /queue items) finishes.  Messages are NOT merged.
-        if event.get_command() in {"queue", "q"}:
-            queued_text = event.get_command_args().strip()
-            if not queued_text:
-                return "Usage: /queue <prompt>"
-            adapter = self.adapters.get(source.platform)
-            if adapter:
-                queued_event = MessageEvent(
-                    text=queued_text,
-                    message_type=MessageType.TEXT,
-                    source=event.source,
-                    message_id=event.message_id,
-                    channel_prompt=event.channel_prompt,
-                )
-                self._enqueue_fifo(_quick_key, queued_event, adapter)
-            depth = self._queue_depth(_quick_key, adapter=self.adapters.get(source.platform))
-            if depth <= 1:
-                return "Queued for the next turn."
-            return f"Queued for the next turn. ({depth} queued)"
-
-        # /steer <prompt> — inject mid-run after the next tool call.
-        # Unlike /queue (turn boundary), /steer lands BETWEEN tool-call
-        # iterations inside the same agent run, by appending to the
-        # last tool result's content. No interrupt, no new user turn,
-        # no role-alternation violation.
-        if _cmd_def_inner and _cmd_def_inner.name == "steer":
-            steer_text = event.get_command_args().strip()
-            if not steer_text:
-                return "Usage: /steer <prompt>"
-            running_agent = self._running_agents.get(_quick_key)
-            if running_agent is _AGENT_PENDING_SENTINEL:
-                # Agent hasn't started yet — queue as turn-boundary fallback.
-                adapter = self.adapters.get(source.platform)
-                if adapter:
-                    queued_event = MessageEvent(
-                        text=steer_text,
-                        message_type=MessageType.TEXT,
-                        source=event.source,
-                        message_id=event.message_id,
-                        channel_prompt=event.channel_prompt,
-                    )
-                    adapter._pending_messages[_quick_key] = queued_event
-                return "Agent still starting — /steer queued for the next turn."
-            if running_agent and hasattr(running_agent, "steer"):
-                try:
-                    accepted = running_agent.steer(steer_text)
-                except Exception as exc:
-                    logger.warning("Steer failed for session %s: %s", _quick_key, exc)
-                    return f"⚠️ Steer failed: {exc}"
-                if accepted:
-                    preview = steer_text[:60] + ("..." if len(steer_text) > 60 else "")
-                    return f"⏩ Steer queued — arrives after the next tool call: '{preview}'"
-                return "Steer rejected (empty payload)."
-            # Running agent is missing or lacks steer() — fall back to queue.
-            adapter = self.adapters.get(source.platform)
-            if adapter:
-                queued_event = MessageEvent(
-                    text=steer_text,
-                    message_type=MessageType.TEXT,
-                    source=event.source,
-                    message_id=event.message_id,
-                    channel_prompt=event.channel_prompt,
-                )
-                adapter._pending_messages[_quick_key] = queued_event
-            return "No active agent — /steer queued for the next turn."
-
-        # /model must not be used while the agent is running.
-        if _cmd_def_inner and _cmd_def_inner.name == "model":
-            return "Agent is running — wait or /stop first, then switch models."
-
-        # /codex-runtime must not be used while the agent is running.
-        # Switching mid-turn would split a turn across two transports.
-        if _cmd_def_inner and _cmd_def_inner.name == "codex-runtime":
-            return ("Agent is running — wait or /stop first, then "
-                    "change runtime.")
-
-        # /approve and /deny must bypass the running-agent interrupt path.
-        # The agent thread is blocked on a threading.Event inside
-        # tools/approval.py — sending an interrupt won't unblock it.
-        # Route directly to the approval handler so the event is signalled.
-        if _cmd_def_inner and _cmd_def_inner.name in {"approve", "deny"}:
-            if _cmd_def_inner.name == "approve":
-                return await self._handle_approve_command(event)
-            return await self._handle_deny_command(event)
-
-        # /agents (/tasks alias) should be query-only and never interrupt.
-        if _cmd_def_inner and _cmd_def_inner.name == "agents":
-            return await self._handle_agents_command(event)
-
-        # /background must bypass the running-agent guard — it starts a
-        # parallel task and must never interrupt the active conversation.
-        # /btw is an alias of /background and resolves to the same canonical
-        # name, so this branch handles both commands.
-        if _cmd_def_inner and _cmd_def_inner.name == "background":
-            return await self._handle_background_command(event)
-
-        # /kanban must bypass the guard. It writes to a profile-agnostic
-        # DB (kanban.db), not to the running agent's state. In fact
-        # /kanban unblock is often the only way to free a worker that
-        # has blocked waiting for a peer — letting that be dispatched
-        # mid-run is the whole point of the board.
-        if _cmd_def_inner and _cmd_def_inner.name == "kanban":
-            return await self._handle_kanban_command(event)
-
-        # /goal is safe mid-run for status/pause/clear (inspection and
-        # control-plane only — doesn't interrupt the running turn).
-        # Setting a new goal text mid-run is rejected with the same
-        # "wait or /stop" message as /model so we don't race a second
-        # continuation prompt against the current turn.
-        if _cmd_def_inner and _cmd_def_inner.name == "goal":
-            _goal_arg = (event.get_command_args() or "").strip().lower()
-            if not _goal_arg or _goal_arg in {"status", "pause", "resume", "clear", "stop", "done"}:
-                return await self._handle_goal_command(event)
-            return "Agent is running — use /goal status / pause / clear mid-run, or /stop before setting a new goal."
-
-        # /subgoal is safe mid-run — it only modifies the goal's
-        # subgoals list, which the judge reads at the next turn
-        # boundary. No race with the running turn.
-        if _cmd_def_inner and _cmd_def_inner.name == "subgoal":
-            return await self._handle_subgoal_command(event)
-
-        # Session-level toggles that are safe to run mid-agent —
-        # /yolo can unblock a pending approval prompt, /verbose cycles
-        # the tool-progress display mode for the ongoing stream.
-        # Both modify session state without needing agent interaction
-        # and must not be queued (the safety net would discard them).
-        # /fast and /reasoning are config-only and take effect next
-        # message, so they fall through to the catch-all busy response
-        # below — users should wait and set them between turns.
-        if _cmd_def_inner and _cmd_def_inner.name in {"yolo", "verbose", "plan"}:
-            if _cmd_def_inner.name == "yolo":
-                return await self._handle_yolo_command(event)
-            if _cmd_def_inner.name == "verbose":
-                return await self._handle_verbose_command(event)
-            if _cmd_def_inner.name == "plan":
-                return await self._handle_plan_command(event)
-            if _cmd_def_inner.name == "footer":
-                return await self._handle_footer_command(event)
-
-        # Gateway-handled info/control commands with dedicated
-        # running-agent handlers.
-        if _cmd_def_inner and _cmd_def_inner.name in _DEDICATED_HANDLERS:
-            if _cmd_def_inner.name == "help":
-                return await self._handle_help_command(event)
-            if _cmd_def_inner.name == "commands":
-                return await self._handle_commands_command(event)
-            if _cmd_def_inner.name == "profile":
-                return await self._handle_profile_command(event)
-            if _cmd_def_inner.name == "update":
-                return await self._handle_update_command(event)
-            if _cmd_def_inner.name == "version":
-                return await self._handle_version_command(event)
-
-        # Catch-all: any other recognized slash command reached the
-        # running-agent guard. Reject gracefully rather than falling
-        # through to interrupt + discard. Without this, commands
-        # like /model, /reasoning, /voice, /insights, /title,
-        # /resume, /retry, /undo, /compress, /usage,
-        # /reload-mcp, /sethome, /reset (all registered as Discord
-        # slash commands) would interrupt the agent AND get
-        # silently discarded by the slash-command safety net,
-        # producing a zero-char response. See #5057, #6252, #10370.
-        if _cmd_def_inner:
-            return (
-                f"⏳ Agent is running — `/{_cmd_def_inner.name}` can't run "
-                f"mid-turn. Wait for the current response or `/stop` first."
-            )
-
-        return self._handle_text_while_running(event, source, _quick_key)
-
-    def _evict_stale_running_agent(self, _quick_key: str) -> None:
-        """Free the session when its running agent has hung or crashed."""
-        # Staleness eviction: detect leaked locks from hung/crashed handlers.
-        # With inactivity-based timeout, active tasks can run for hours, so
-        # wall-clock age alone isn't sufficient.  Evict only when the agent
-        # has been *idle* beyond the inactivity threshold (or when the agent
-        # object has no activity tracker and wall-clock age is extreme).
-        _raw_stale_timeout = _float_env("JANUS_AGENT_TIMEOUT", 1800)
-        _stale_ts = self._running_agents_ts.get(_quick_key, 0)
-        if _quick_key in self._running_agents and _stale_ts:
-            _stale_age = time.time() - _stale_ts
-            _stale_agent = self._running_agents.get(_quick_key)
-            # Never evict the pending sentinel — it was just placed moments
-            # ago during the async setup phase before the real agent is
-            # created.  Sentinels have no get_activity_summary(), so the
-            # idle check below would always evaluate to inf >= timeout and
-            # immediately evict them, racing with the setup path.
-            _stale_idle = float("inf")  # assume idle if we can't check
-            _stale_detail = ""
-            if _stale_agent and hasattr(_stale_agent, "get_activity_summary"):
-                try:
-                    _sa = _stale_agent.get_activity_summary()
-                    _stale_idle = _sa.get("seconds_since_activity", float("inf"))
-                    _stale_detail = (
-                        f" | last_activity={_sa.get('last_activity_desc', 'unknown')} "
-                        f"({_stale_idle:.0f}s ago) "
-                        f"| iteration={_sa.get('api_call_count', 0)}/{_sa.get('max_iterations', 0)}"
-                    )
-                except Exception:
-                    pass
-            # Evict if: agent is idle beyond timeout, OR wall-clock age is
-            # extreme (10x timeout or 2h, whichever is larger — catches
-            # cases where the agent object was garbage-collected).
-            _wall_ttl = max(_raw_stale_timeout * 10, 7200) if _raw_stale_timeout > 0 else float("inf")
-            _should_evict = (
-                _stale_agent is not _AGENT_PENDING_SENTINEL
-                and (
-                    (_raw_stale_timeout > 0 and _stale_idle >= _raw_stale_timeout)
-                    or _stale_age > _wall_ttl
-                )
-            )
-            if _should_evict:
-                logger.warning(
-                    "Evicting stale _running_agents entry for %s "
-                    "(age: %.0fs, idle: %.0fs, timeout: %.0fs)%s",
-                    _quick_key, _stale_age, _stale_idle,
-                    _raw_stale_timeout, _stale_detail,
-                )
-                self._invalidate_session_run_generation(
-                    _quick_key,
-                    reason="stale_running_agent_eviction",
-                )
-                self._release_running_agent_state(_quick_key)
-
     async def _answer_slash_confirm(self, event: MessageEvent, _quick_key: str) -> Optional[str]:
         """Take the message as the answer to a pending confirmation; ``None`` if it is not."""
         # Intercept messages that are responses to a pending /reload-mcp
@@ -7101,10 +6703,396 @@ class GatewayRunner:
         # simultaneous updates. Do NOT interrupt for photo-only follow-ups here;
         # let the adapter-level batching/queueing logic absorb them.
 
-        self._evict_stale_running_agent(_quick_key)
+        # Staleness eviction: detect leaked locks from hung/crashed handlers.
+        # With inactivity-based timeout, active tasks can run for hours, so
+        # wall-clock age alone isn't sufficient.  Evict only when the agent
+        # has been *idle* beyond the inactivity threshold (or when the agent
+        # object has no activity tracker and wall-clock age is extreme).
+        _raw_stale_timeout = _float_env("JANUS_AGENT_TIMEOUT", 1800)
+        _stale_ts = self._running_agents_ts.get(_quick_key, 0)
+        if _quick_key in self._running_agents and _stale_ts:
+            _stale_age = time.time() - _stale_ts
+            _stale_agent = self._running_agents.get(_quick_key)
+            # Never evict the pending sentinel — it was just placed moments
+            # ago during the async setup phase before the real agent is
+            # created.  Sentinels have no get_activity_summary(), so the
+            # idle check below would always evaluate to inf >= timeout and
+            # immediately evict them, racing with the setup path.
+            _stale_idle = float("inf")  # assume idle if we can't check
+            _stale_detail = ""
+            if _stale_agent and hasattr(_stale_agent, "get_activity_summary"):
+                try:
+                    _sa = _stale_agent.get_activity_summary()
+                    _stale_idle = _sa.get("seconds_since_activity", float("inf"))
+                    _stale_detail = (
+                        f" | last_activity={_sa.get('last_activity_desc', 'unknown')} "
+                        f"({_stale_idle:.0f}s ago) "
+                        f"| iteration={_sa.get('api_call_count', 0)}/{_sa.get('max_iterations', 0)}"
+                    )
+                except Exception:
+                    pass
+            # Evict if: agent is idle beyond timeout, OR wall-clock age is
+            # extreme (10x timeout or 2h, whichever is larger — catches
+            # cases where the agent object was garbage-collected).
+            _wall_ttl = max(_raw_stale_timeout * 10, 7200) if _raw_stale_timeout > 0 else float("inf")
+            _should_evict = (
+                _stale_agent is not _AGENT_PENDING_SENTINEL
+                and (
+                    (_raw_stale_timeout > 0 and _stale_idle >= _raw_stale_timeout)
+                    or _stale_age > _wall_ttl
+                )
+            )
+            if _should_evict:
+                logger.warning(
+                    "Evicting stale _running_agents entry for %s "
+                    "(age: %.0fs, idle: %.0fs, timeout: %.0fs)%s",
+                    _quick_key, _stale_age, _stale_idle,
+                    _raw_stale_timeout, _stale_detail,
+                )
+                self._invalidate_session_run_generation(
+                    _quick_key,
+                    reason="stale_running_agent_eviction",
+                )
+                self._release_running_agent_state(_quick_key)
 
         if _quick_key in self._running_agents:
-            return await self._handle_message_while_running(event, source, _quick_key)
+            if event.get_command() == "status":
+                return await self._handle_status_command(event)
+
+            # Resolve the command once for all early-intercept checks below.
+            from janus_cli.commands import (
+                ACTIVE_SESSION_BYPASS_COMMANDS as _DEDICATED_HANDLERS,
+                resolve_command as _resolve_cmd_inner,
+            )
+            _evt_cmd = event.get_command()
+            _cmd_def_inner = _resolve_cmd_inner(_evt_cmd) if _evt_cmd else None
+
+            # Slash command access control on the running-agent fast-path.
+            # Mirrors the cold-path gate further below so non-admin users
+            # can't bypass gating just because an agent happens to be busy.
+            # /status above is intentionally pre-gate so users always see
+            # session state. /help and /whoami fall under the always-allowed
+            # floor inside _check_slash_access.
+            if _evt_cmd and _cmd_def_inner is not None:
+                _denied = self._check_slash_access(source, _cmd_def_inner.name)
+                if _denied is not None:
+                    return _denied
+
+            # Telegram sends /start for bot launches/deep-links. Treat it as a
+            # platform ping, not a user command: no help dump, no agent
+            # interrupt, no queued text.
+            if _cmd_def_inner and _cmd_def_inner.name == "start":
+                logger.info("Ignoring /start platform ping for active session %s", _quick_key)
+                return ""
+
+            if _cmd_def_inner and _cmd_def_inner.name == "restart":
+                return await self._handle_restart_command(event)
+
+            # /stop must hard-kill the session when an agent is running.
+            # A soft interrupt (agent.interrupt()) doesn't help when the agent
+            # is truly hung — the executor thread is blocked and never checks
+            # _interrupt_requested.  Force-clean _running_agents so the session
+            # is unlocked and subsequent messages are processed normally.
+            if _cmd_def_inner and _cmd_def_inner.name == "stop":
+                await self._interrupt_and_clear_session(
+                    _quick_key,
+                    source,
+                    interrupt_reason=_INTERRUPT_REASON_STOP,
+                    invalidation_reason="stop_command",
+                )
+                logger.info("STOP for session %s — agent interrupted, session lock released", _quick_key)
+                return EphemeralReply(t("gateway.stop.stopped"))
+
+            # /reset and /new must bypass the running-agent guard so they
+            # actually dispatch as commands instead of being queued as user
+            # text (which would be fed back to the agent with the same
+            # broken history — #2170).  Interrupt the agent first, then
+            # clear the adapter's pending queue so the stale "/reset" text
+            # doesn't get re-processed as a user message after the
+            # interrupt completes.
+            if _cmd_def_inner and _cmd_def_inner.name == "new":
+                # Clear any pending messages so the old text doesn't replay
+                await self._interrupt_and_clear_session(
+                    _quick_key,
+                    source,
+                    interrupt_reason=_INTERRUPT_REASON_RESET,
+                    invalidation_reason="new_command",
+                )
+                # Clean up the running agent entry so the reset handler
+                # doesn't think an agent is still active.
+                return await self._handle_reset_command(event)
+
+            # /queue <prompt> — queue without interrupting.
+            # Semantics: each /queue invocation produces its own full agent
+            # turn, processed in FIFO order after the current run (and any
+            # earlier /queue items) finishes.  Messages are NOT merged.
+            if event.get_command() in {"queue", "q"}:
+                queued_text = event.get_command_args().strip()
+                if not queued_text:
+                    return "Usage: /queue <prompt>"
+                adapter = self.adapters.get(source.platform)
+                if adapter:
+                    queued_event = MessageEvent(
+                        text=queued_text,
+                        message_type=MessageType.TEXT,
+                        source=event.source,
+                        message_id=event.message_id,
+                        channel_prompt=event.channel_prompt,
+                    )
+                    self._enqueue_fifo(_quick_key, queued_event, adapter)
+                depth = self._queue_depth(_quick_key, adapter=self.adapters.get(source.platform))
+                if depth <= 1:
+                    return "Queued for the next turn."
+                return f"Queued for the next turn. ({depth} queued)"
+
+            # /steer <prompt> — inject mid-run after the next tool call.
+            # Unlike /queue (turn boundary), /steer lands BETWEEN tool-call
+            # iterations inside the same agent run, by appending to the
+            # last tool result's content. No interrupt, no new user turn,
+            # no role-alternation violation.
+            if _cmd_def_inner and _cmd_def_inner.name == "steer":
+                steer_text = event.get_command_args().strip()
+                if not steer_text:
+                    return "Usage: /steer <prompt>"
+                running_agent = self._running_agents.get(_quick_key)
+                if running_agent is _AGENT_PENDING_SENTINEL:
+                    # Agent hasn't started yet — queue as turn-boundary fallback.
+                    adapter = self.adapters.get(source.platform)
+                    if adapter:
+                        queued_event = MessageEvent(
+                            text=steer_text,
+                            message_type=MessageType.TEXT,
+                            source=event.source,
+                            message_id=event.message_id,
+                            channel_prompt=event.channel_prompt,
+                        )
+                        adapter._pending_messages[_quick_key] = queued_event
+                    return "Agent still starting — /steer queued for the next turn."
+                if running_agent and hasattr(running_agent, "steer"):
+                    try:
+                        accepted = running_agent.steer(steer_text)
+                    except Exception as exc:
+                        logger.warning("Steer failed for session %s: %s", _quick_key, exc)
+                        return f"⚠️ Steer failed: {exc}"
+                    if accepted:
+                        preview = steer_text[:60] + ("..." if len(steer_text) > 60 else "")
+                        return f"⏩ Steer queued — arrives after the next tool call: '{preview}'"
+                    return "Steer rejected (empty payload)."
+                # Running agent is missing or lacks steer() — fall back to queue.
+                adapter = self.adapters.get(source.platform)
+                if adapter:
+                    queued_event = MessageEvent(
+                        text=steer_text,
+                        message_type=MessageType.TEXT,
+                        source=event.source,
+                        message_id=event.message_id,
+                        channel_prompt=event.channel_prompt,
+                    )
+                    adapter._pending_messages[_quick_key] = queued_event
+                return "No active agent — /steer queued for the next turn."
+
+            # /model must not be used while the agent is running.
+            if _cmd_def_inner and _cmd_def_inner.name == "model":
+                return "Agent is running — wait or /stop first, then switch models."
+
+            # /codex-runtime must not be used while the agent is running.
+            # Switching mid-turn would split a turn across two transports.
+            if _cmd_def_inner and _cmd_def_inner.name == "codex-runtime":
+                return ("Agent is running — wait or /stop first, then "
+                        "change runtime.")
+
+            # /approve and /deny must bypass the running-agent interrupt path.
+            # The agent thread is blocked on a threading.Event inside
+            # tools/approval.py — sending an interrupt won't unblock it.
+            # Route directly to the approval handler so the event is signalled.
+            if _cmd_def_inner and _cmd_def_inner.name in {"approve", "deny"}:
+                if _cmd_def_inner.name == "approve":
+                    return await self._handle_approve_command(event)
+                return await self._handle_deny_command(event)
+
+            # /agents (/tasks alias) should be query-only and never interrupt.
+            if _cmd_def_inner and _cmd_def_inner.name == "agents":
+                return await self._handle_agents_command(event)
+
+            # /background must bypass the running-agent guard — it starts a
+            # parallel task and must never interrupt the active conversation.
+            # /btw is an alias of /background and resolves to the same canonical
+            # name, so this branch handles both commands.
+            if _cmd_def_inner and _cmd_def_inner.name == "background":
+                return await self._handle_background_command(event)
+
+            # /kanban must bypass the guard. It writes to a profile-agnostic
+            # DB (kanban.db), not to the running agent's state. In fact
+            # /kanban unblock is often the only way to free a worker that
+            # has blocked waiting for a peer — letting that be dispatched
+            # mid-run is the whole point of the board.
+            if _cmd_def_inner and _cmd_def_inner.name == "kanban":
+                return await self._handle_kanban_command(event)
+
+            # /goal is safe mid-run for status/pause/clear (inspection and
+            # control-plane only — doesn't interrupt the running turn).
+            # Setting a new goal text mid-run is rejected with the same
+            # "wait or /stop" message as /model so we don't race a second
+            # continuation prompt against the current turn.
+            if _cmd_def_inner and _cmd_def_inner.name == "goal":
+                _goal_arg = (event.get_command_args() or "").strip().lower()
+                if not _goal_arg or _goal_arg in {"status", "pause", "resume", "clear", "stop", "done"}:
+                    return await self._handle_goal_command(event)
+                return "Agent is running — use /goal status / pause / clear mid-run, or /stop before setting a new goal."
+
+            # /subgoal is safe mid-run — it only modifies the goal's
+            # subgoals list, which the judge reads at the next turn
+            # boundary. No race with the running turn.
+            if _cmd_def_inner and _cmd_def_inner.name == "subgoal":
+                return await self._handle_subgoal_command(event)
+
+            # Session-level toggles that are safe to run mid-agent —
+            # /yolo can unblock a pending approval prompt, /verbose cycles
+            # the tool-progress display mode for the ongoing stream.
+            # Both modify session state without needing agent interaction
+            # and must not be queued (the safety net would discard them).
+            # /fast and /reasoning are config-only and take effect next
+            # message, so they fall through to the catch-all busy response
+            # below — users should wait and set them between turns.
+            if _cmd_def_inner and _cmd_def_inner.name in {"yolo", "verbose", "plan"}:
+                if _cmd_def_inner.name == "yolo":
+                    return await self._handle_yolo_command(event)
+                if _cmd_def_inner.name == "verbose":
+                    return await self._handle_verbose_command(event)
+                if _cmd_def_inner.name == "plan":
+                    return await self._handle_plan_command(event)
+                if _cmd_def_inner.name == "footer":
+                    return await self._handle_footer_command(event)
+
+            # Gateway-handled info/control commands with dedicated
+            # running-agent handlers.
+            if _cmd_def_inner and _cmd_def_inner.name in _DEDICATED_HANDLERS:
+                if _cmd_def_inner.name == "help":
+                    return await self._handle_help_command(event)
+                if _cmd_def_inner.name == "commands":
+                    return await self._handle_commands_command(event)
+                if _cmd_def_inner.name == "profile":
+                    return await self._handle_profile_command(event)
+                if _cmd_def_inner.name == "update":
+                    return await self._handle_update_command(event)
+                if _cmd_def_inner.name == "version":
+                    return await self._handle_version_command(event)
+
+            # Catch-all: any other recognized slash command reached the
+            # running-agent guard. Reject gracefully rather than falling
+            # through to interrupt + discard. Without this, commands
+            # like /model, /reasoning, /voice, /insights, /title,
+            # /resume, /retry, /undo, /compress, /usage,
+            # /reload-mcp, /sethome, /reset (all registered as Discord
+            # slash commands) would interrupt the agent AND get
+            # silently discarded by the slash-command safety net,
+            # producing a zero-char response. See #5057, #6252, #10370.
+            if _cmd_def_inner:
+                return (
+                    f"⏳ Agent is running — `/{_cmd_def_inner.name}` can't run "
+                    f"mid-turn. Wait for the current response or `/stop` first."
+                )
+
+            if event.message_type == MessageType.PHOTO:
+                logger.debug("PRIORITY photo follow-up for session %s — queueing without interrupt", _quick_key)
+                adapter = self.adapters.get(source.platform)
+                if adapter:
+                    merge_pending_message_event(adapter._pending_messages, _quick_key, event)
+                return None
+
+            _telegram_followup_grace = float(
+                os.getenv("JANUS_TELEGRAM_FOLLOWUP_GRACE_SECONDS", "3.0")
+            )
+            _started_at = self._running_agents_ts.get(_quick_key, 0)
+            if (
+                source.platform == Platform.TELEGRAM
+                and event.message_type == MessageType.TEXT
+                and _telegram_followup_grace > 0
+                and _started_at
+                and (time.time() - _started_at) <= _telegram_followup_grace
+            ):
+                logger.debug(
+                    "Telegram follow-up arrived %.2fs after run start for %s — queueing without interrupt",
+                    time.time() - _started_at,
+                    _quick_key,
+                )
+                adapter = self.adapters.get(source.platform)
+                if adapter:
+                    merge_pending_message_event(
+                        adapter._pending_messages,
+                        _quick_key,
+                        event,
+                        merge_text=True,
+                    )
+                return None
+
+            running_agent = self._running_agents.get(_quick_key)
+            if running_agent is _AGENT_PENDING_SENTINEL:
+                # Agent is being set up but not ready yet.
+                if event.get_command() == "stop":
+                    # Force-clean the sentinel so the session is unlocked.
+                    self._release_running_agent_state(_quick_key)
+                    logger.info("HARD STOP (pending) for session %s — sentinel cleared", _quick_key)
+                    return EphemeralReply("⚡ Force-stopped. The agent was still starting — session unlocked.")
+                # Queue the message so it will be picked up after the
+                # agent starts.
+                adapter = self.adapters.get(source.platform)
+                if adapter:
+                    merge_pending_message_event(
+                        adapter._pending_messages,
+                        _quick_key,
+                        event,
+                        merge_text=True,
+                    )
+                return None
+            if self._draining:
+                if self._queue_during_drain_enabled() and self._queue_for_after_restart(_quick_key, event):
+                    return f"⏳ Gateway {self._status_action_gerund()} — queued for the next turn after it comes back."
+                return f"⏳ Gateway is {self._status_action_gerund()} and is not accepting another turn right now."
+            if self._busy_input_mode == "queue":
+                logger.debug("PRIORITY queue follow-up for session %s", _quick_key)
+                self._queue_or_replace_pending_event(_quick_key, event)
+                return None
+            if self._busy_input_mode == "steer":
+                # Steer mode: inject text into the running agent mid-run via
+                # agent.steer().  Falls back to queue semantics if the payload
+                # is empty, the agent lacks steer(), or steer() rejects.
+                steer_text = (event.text or "").strip()
+                steered = False
+                if steer_text and hasattr(running_agent, "steer"):
+                    try:
+                        steered = bool(running_agent.steer(steer_text))
+                    except Exception as exc:
+                        logger.warning("PRIORITY steer failed for session %s: %s", _quick_key, exc)
+                        steered = False
+                if steered:
+                    logger.debug("PRIORITY steer for session %s", _quick_key)
+                    return None
+                logger.debug("PRIORITY steer-fallback-to-queue for session %s", _quick_key)
+                self._queue_or_replace_pending_event(_quick_key, event)
+                return None
+            # #30170 — Subagent protection (PRIORITY path). Same rationale
+            # as ``_handle_active_session_busy_message``: an interrupt
+            # cascades through ``_active_children`` and aborts in-flight
+            # delegate_task work. Demote to queue semantics when the
+            # parent is currently driving subagents so a conversational
+            # follow-up doesn't destroy minutes of subagent progress.
+            # /stop reaches its dedicated handler above, so the operator
+            # still has a clean escape hatch.
+            if self._agent_has_active_subagents(running_agent):
+                logger.info(
+                    "PRIORITY interrupt demoted to queue for session %s "
+                    "because the running agent has active subagents (#30170)",
+                    _quick_key,
+                )
+                self._queue_or_replace_pending_event(_quick_key, event)
+                return None
+            logger.debug("PRIORITY interrupt for session %s", _quick_key)
+            running_agent.interrupt(event.text)
+            # NOTE: self._pending_messages was write-only (never consumed).
+            # The actual interrupt message is delivered via adapter._pending_messages
+            # which is read by _run_agent. Removed to prevent unbounded growth.
+            return None
 
         # Check for commands
         command = event.get_command()
