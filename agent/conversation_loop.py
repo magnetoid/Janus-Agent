@@ -3773,6 +3773,699 @@ def _after_turn(
         logger.warning("on_session_end hook failed: %s", exc)
 
 
+def _report_step(agent, messages, api_call_count) -> None:
+    """Tell the gateway which tools ran before this model call."""
+    # Fire step_callback for gateway hooks (agent:step event)
+    if agent.step_callback is not None:
+        try:
+            prev_tools = []
+            for _idx, _m in enumerate(reversed(messages)):
+                if _m.get("role") == "assistant" and _m.get("tool_calls"):
+                    _fwd_start = len(messages) - _idx
+                    _results_by_id = {}
+                    for _tm in messages[_fwd_start:]:
+                        if _tm.get("role") != "tool":
+                            break
+                        _tcid = _tm.get("tool_call_id")
+                        if _tcid:
+                            _results_by_id[_tcid] = _tm.get("content", "")
+                    prev_tools = [
+                        {
+                            "name": tc["function"]["name"],
+                            "result": _results_by_id.get(tc.get("id")),
+                            "arguments": tc["function"].get("arguments"),
+                        }
+                        for tc in _m["tool_calls"]
+                        if isinstance(tc, dict)
+                    ]
+                    break
+            agent.step_callback(api_call_count, prev_tools)
+        except Exception as _step_err:
+            logger.debug("step_callback error (iteration %s): %s", api_call_count, _step_err)
+
+
+def _build_api_messages(
+    agent, messages, *, active_system_prompt, current_turn_user_idx,
+    memory_context, plugin_context,
+) -> List[Dict[str, Any]]:
+    """The messages to send: a copy with the system prompt, this turn's
+    context and the cache marks, in bytes that stay the same on every replay."""
+    # Prepare messages for API call
+    # If we have an ephemeral system prompt, prepend it to the messages
+    # Note: Reasoning is embedded in content via <think> tags for trajectory storage.
+    # However, providers like Moonshot AI require a separate 'reasoning_content' field
+    # on assistant messages with tool_calls. We handle both cases here.
+    request_logger = getattr(agent, "logger", None) or logging.getLogger(__name__)
+    repaired_tool_calls = agent._sanitize_tool_call_arguments(
+        messages,
+        logger=request_logger,
+        session_id=agent.session_id,
+    )
+    if repaired_tool_calls > 0:
+        request_logger.info(
+            "Sanitized %s corrupted tool_call arguments before request (session=%s)",
+            repaired_tool_calls,
+            agent.session_id or "-",
+        )
+
+    api_messages = []
+    for idx, msg in enumerate(messages):
+        api_msg = msg.copy()
+
+        # Inject ephemeral context into the current turn's user message.
+        # Sources: memory manager prefetch + plugin pre_llm_call hooks
+        # with target="user_message" (the default).  Both are
+        # API-call-time only — the original message in `messages` is
+        # never mutated, so nothing leaks into session persistence
+        # (memory-context is deliberately stripped on DB reload).
+        # Lesson recall does NOT ride here: it is persisted into the
+        # canonical user message at turn start (see the recall block
+        # above the tool loop) so its bytes replay cache-stably.
+        if idx == current_turn_user_idx and msg.get("role") == "user":
+            _injections = []
+            if memory_context:
+                _fenced = build_memory_context_block(memory_context)
+                if _fenced:
+                    _injections.append(_fenced)
+            if plugin_context:
+                _injections.append(plugin_context)
+            if _injections:
+                _base = api_msg.get("content", "")
+                if isinstance(_base, str):
+                    api_msg["content"] = _base + "\n\n" + "\n\n".join(_injections)
+
+        # For ALL assistant messages, pass reasoning back to the API
+        # This ensures multi-turn reasoning context is preserved
+        agent._copy_reasoning_content_for_api(msg, api_msg)
+
+        # Remove 'reasoning' field - it's for trajectory storage only
+        # We've copied it to 'reasoning_content' for the API above
+        if "reasoning" in api_msg:
+            api_msg.pop("reasoning")
+        # Remove finish_reason - not accepted by strict APIs (e.g. Mistral)
+        if "finish_reason" in api_msg:
+            api_msg.pop("finish_reason")
+        # Strip internal thinking-prefill marker
+        api_msg.pop("_thinking_prefill", None)
+        # Strip the persist-only text of an API-only user message
+        api_msg.pop("_persist_content", None)
+        # Strip Codex Responses API fields (call_id, response_item_id) for
+        # strict providers like Mistral, Fireworks, etc. that reject unknown fields.
+        # Uses new dicts so the internal messages list retains the fields
+        # for Codex Responses compatibility.
+        if agent._should_sanitize_tool_calls():
+            agent._sanitize_tool_calls_for_strict_api(api_msg, model=agent.model)
+        # Keep 'reasoning_details' - OpenRouter uses this for multi-turn reasoning context
+        # The signature field helps maintain reasoning continuity
+        api_messages.append(api_msg)
+
+    # Defensive: repair malformed role-alternation before API call.
+    # Catches cases where the history got wedged into a
+    # ``tool → user`` or ``user → user`` tail (e.g. a previous turn
+    # failed after its question was stored, or empty-response
+    # scaffolding was stripped and a new user message landed after an
+    # orphan tool result). Most providers return empty content on
+    # malformed sequences, which would otherwise retrigger the
+    # empty-retry loop indefinitely.
+    #
+    # Runs on this request's copy only. The stored ``messages`` keep
+    # their rows (and their indices: the session-DB flush cursor,
+    # current_turn_user_idx); the merge is deterministic from those
+    # rows, so the wire bytes are the same on every replay.
+    repaired_seq = agent._repair_message_sequence(api_messages)
+    if repaired_seq > 0:
+        request_logger.info(
+            "Repaired %s message-alternation violations before request (session=%s)",
+            repaired_seq,
+            agent.session_id or "-",
+        )
+
+    # Build the final system message: cached prompt + ephemeral system prompt.
+    # Ephemeral additions are API-call-time only (not persisted to session DB).
+    # External recall context is injected into the user message, not the system
+    # prompt, so the stable cache prefix remains unchanged.
+    #
+    # NOTE: Plugin context from pre_llm_call hooks is injected into the
+    # user message (see injection block above), NOT the system prompt.
+    # This is intentional — system prompt modifications break the prompt
+    # cache prefix.  The system prompt is reserved for Janus internals.
+    #
+    # Janus invariant: the system prompt is built ONCE per session
+    # (cached on ``_cached_system_prompt``) and replayed verbatim on
+    # every turn.  We send it as a single content string so the
+    # bytes are byte-stable across turns and upstream prompt caches
+    # stay warm.
+    effective_system = active_system_prompt or ""
+    if agent.ephemeral_system_prompt:
+        effective_system = (effective_system + "\n\n" + agent.ephemeral_system_prompt).strip()
+    if effective_system:
+        api_messages = [{"role": "system", "content": effective_system}] + api_messages
+
+    # Inject ephemeral prefill messages right after the system prompt
+    # but before conversation history. Same API-call-time-only pattern.
+    if agent.prefill_messages:
+        sys_offset = 1 if (api_messages and api_messages[0].get("role") == "system") else 0
+        for idx, pfm in enumerate(agent.prefill_messages):
+            api_messages.insert(sys_offset + idx, pfm.copy())
+
+    # Apply Anthropic prompt caching for Claude models on native
+    # Anthropic, OpenRouter, and third-party Anthropic-compatible
+    # gateways. Auto-detected: if ``_use_prompt_caching`` is set,
+    # inject cache_control breakpoints (system + last 3 messages)
+    # to reduce input token costs by ~75% on multi-turn
+    # conversations.
+    if agent._use_prompt_caching:
+        api_messages = apply_anthropic_cache_control(
+            api_messages,
+            cache_ttl=agent._cache_ttl,
+            native_anthropic=agent._use_native_cache_layout,
+        )
+
+    # Safety net: strip orphaned tool results / add stubs for missing
+    # results before sending to the API.  Runs unconditionally — not
+    # gated on context_compressor — so orphans from session loading or
+    # manual message manipulation are always caught.
+    api_messages = agent._sanitize_api_messages(api_messages)
+
+    # Drop thinking-only assistant turns (reasoning but no visible
+    # output and no tool_calls) and merge any adjacent user messages
+    # left behind. Prevents Anthropic 400s ("The final block in an
+    # assistant message cannot be `thinking`.") and equivalent errors
+    # from third-party Anthropic-compatible gateways that can't replay
+    # a thinking-only turn. Runs on the per-call copy only — the
+    # stored conversation history keeps the reasoning block for the
+    # UI transcript and session persistence.
+    api_messages = agent._drop_thinking_only_and_merge_users(api_messages)
+
+    # Normalize message whitespace and tool-call JSON for consistent
+    # prefix matching.  Ensures bit-perfect prefixes across turns,
+    # which enables KV cache reuse on local inference servers
+    # (llama.cpp, vLLM, Ollama) and improves cache hit rates for
+    # cloud providers.  Operates on api_messages (the API copy) so
+    # the original conversation history in `messages` is untouched.
+    for am in api_messages:
+        if isinstance(am.get("content"), str):
+            am["content"] = am["content"].strip()
+    for am in api_messages:
+        tcs = am.get("tool_calls")
+        if not tcs:
+            continue
+        new_tcs = []
+        for tc in tcs:
+            if isinstance(tc, dict) and "function" in tc:
+                try:
+                    args_obj = json.loads(tc["function"]["arguments"])
+                    tc = {**tc, "function": {
+                        **tc["function"],
+                        "arguments": json.dumps(
+                            args_obj, separators=(",", ":"),
+                            sort_keys=True,
+                        ),
+                    }}
+                except Exception:
+                    tc["function"]["arguments"] = _repair_tool_call_arguments(
+                        tc["function"]["arguments"],
+                        tc["function"].get("name", "?"),
+                    )
+            new_tcs.append(tc)
+        am["tool_calls"] = new_tcs
+
+    # Proactively strip any surrogate characters before the API call.
+    # Models served via Ollama (Kimi K2.5, GLM-5, Qwen) can return
+    # lone surrogates (U+D800-U+DFFF) that crash json.dumps() inside
+    # the OpenAI SDK. Sanitizing here prevents the 3-retry cycle.
+    _sanitize_messages_surrogates(api_messages)
+    return api_messages
+
+
+def _show_request(
+    agent, messages, api_messages, *, approx_tokens, total_chars, api_call_count,
+) -> Optional[KawaiiSpinner]:
+    """Show that the model is being asked. Returns the spinner, if one runs."""
+    # Thinking spinner for quiet mode (animated during API call)
+    thinking_spinner = None
+
+    if not agent.quiet_mode:
+        agent._vprint(f"\n{agent.log_prefix}🔄 Making API call #{api_call_count}/{agent.max_iterations}...")
+        agent._vprint(f"{agent.log_prefix}   📊 Request size: {len(api_messages)} messages, ~{approx_tokens:,} tokens (~{total_chars:,} chars)")
+        agent._vprint(f"{agent.log_prefix}   🔧 Available tools: {len(agent.tools) if agent.tools else 0}")
+    else:
+        # Animated thinking spinner in quiet mode
+        face = random.choice(KawaiiSpinner.get_thinking_faces())
+        verb = random.choice(KawaiiSpinner.get_thinking_verbs())
+        if agent.thinking_callback:
+            # CLI TUI mode: use prompt_toolkit widget instead of raw spinner
+            # (works in both streaming and non-streaming modes)
+            agent.thinking_callback(compose_spinner_message(face, f"{verb}..."))
+        elif not agent._has_stream_consumers() and agent._should_start_quiet_spinner():
+            # Raw KawaiiSpinner only when no streaming consumers and the
+            # spinner output has a safe sink.
+            spinner_type = random.choice(['brain', 'sparkle', 'pulse', 'moon', 'star'])
+            thinking_spinner = KawaiiSpinner(compose_spinner_message(face, f"{verb}..."), spinner_type=spinner_type, print_fn=agent._print_fn)
+            thinking_spinner.start()
+
+    # Log request details if verbose
+    if agent.verbose_logging:
+        logging.debug(f"API Request - Model: {agent.model}, Messages: {len(messages)}, Tools: {len(agent.tools) if agent.tools else 0}")
+        logging.debug(f"Last message role: {messages[-1]['role'] if messages else 'none'}")
+        logging.debug(f"Total message size: ~{approx_tokens:,} tokens")
+    return thinking_spinner
+
+
+def _apply_request_middleware(
+    agent, api_kwargs, *, task_id, turn_id, api_request_id, api_call_count,
+) -> tuple:
+    """Let middleware change the request. Returns it, the original and the trace."""
+    try:
+        from janus_cli.middleware import apply_llm_request_middleware
+
+        _llm_request_mw = apply_llm_request_middleware(
+            api_kwargs,
+            task_id=task_id,
+            turn_id=turn_id,
+            api_request_id=api_request_id,
+            session_id=agent.session_id or "",
+            platform=agent.platform or "",
+            model=agent.model,
+            provider=agent.provider,
+            base_url=agent.base_url,
+            api_mode=agent.api_mode,
+            api_call_count=api_call_count,
+        )
+        api_kwargs = _llm_request_mw.payload
+        _original_api_kwargs = _llm_request_mw.original_payload
+        _llm_middleware_trace = _llm_request_mw.trace
+    except Exception:
+        _original_api_kwargs = dict(api_kwargs)
+        _llm_middleware_trace = []
+    return api_kwargs, _original_api_kwargs, _llm_middleware_trace
+
+
+def _wants_streaming(agent) -> bool:
+    """Whether to stream the reply."""
+    # Always prefer the streaming path — even without stream
+    # consumers.  Streaming gives us fine-grained health
+    # checking (90s stale-stream detection, 60s read timeout)
+    # that the non-streaming path lacks.  Without this,
+    # subagents and other quiet-mode callers can hang
+    # indefinitely when the provider keeps the connection
+    # alive with SSE pings but never delivers a response.
+    # The streaming path is a no-op for callbacks when no
+    # consumers are registered, and falls back to non-
+    # streaming automatically if the provider doesn't
+    # support it.
+    _use_streaming = True
+    # Provider signaled "stream not supported" on a previous
+    # attempt — switch to non-streaming for the rest of this
+    # session instead of re-failing every retry.
+    if getattr(agent, "_disable_streaming", False):
+        _use_streaming = False
+    # CopilotACPClient communicates via subprocess stdio and
+    # returns a plain SimpleNamespace — not an iterable
+    # stream.  Mirror the ACP exclusion used for Responses
+    # API upgrade (lines ~1083-1085).
+    elif (
+        agent.provider == "copilot-acp"
+        or str(agent.base_url or "").lower().startswith("acp://copilot")
+        or str(agent.base_url or "").lower().startswith("acp+tcp://")
+    ):
+        _use_streaming = False
+    elif not agent._has_stream_consumers():
+        # No display/TTS consumer. Still prefer streaming for
+        # health checking, but skip for Mock clients in tests
+        # (mocks return SimpleNamespace, not stream iterators).
+        from unittest.mock import Mock
+        if isinstance(getattr(agent, "client", None), Mock):
+            _use_streaming = False
+    return _use_streaming
+
+
+def _send_request(
+    agent, api_kwargs, *, original_kwargs, middleware_trace, on_first_delta,
+    task_id, turn_id, api_request_id, api_call_count,
+):
+    """Ask the model, through the execution middleware. Returns its response."""
+    use_streaming = _wants_streaming(agent)
+
+    def _perform_api_call(next_api_kwargs):
+        if use_streaming:
+            return agent._interruptible_streaming_api_call(
+                next_api_kwargs, on_first_delta=on_first_delta
+            )
+        return agent._interruptible_api_call(next_api_kwargs)
+
+    from janus_cli.middleware import run_llm_execution_middleware
+
+    return run_llm_execution_middleware(
+        api_kwargs,
+        _perform_api_call,
+        original_request=original_kwargs,
+        task_id=task_id,
+        turn_id=turn_id,
+        api_request_id=api_request_id,
+        session_id=agent.session_id or "",
+        platform=agent.platform or "",
+        model=agent.model,
+        provider=agent.provider,
+        base_url=agent.base_url,
+        api_mode=agent.api_mode,
+        api_call_count=api_call_count,
+        middleware_trace=list(middleware_trace),
+    )
+
+
+def _read_finish_reason(agent, response, messages) -> str:
+    """Why the model stopped; "length" when the reply was cut off."""
+    # Check finish_reason before proceeding
+    if agent.api_mode == "codex_responses":
+        status = getattr(response, "status", None)
+        incomplete_details = getattr(response, "incomplete_details", None)
+        incomplete_reason = None
+        if isinstance(incomplete_details, dict):
+            incomplete_reason = incomplete_details.get("reason")
+        else:
+            incomplete_reason = getattr(incomplete_details, "reason", None)
+        if status == "incomplete" and incomplete_reason in {"max_output_tokens", "length"}:
+            finish_reason = "length"
+        else:
+            finish_reason = "stop"
+    elif agent.api_mode == "anthropic_messages":
+        _tfr = agent._get_transport()
+        finish_reason = _tfr.map_finish_reason(response.stop_reason)
+    elif agent.api_mode == "bedrock_converse":
+        # Bedrock response already normalized at dispatch — use transport
+        _bt_fr = agent._get_transport()
+        _bedrock_result = _bt_fr.normalize_response(response)
+        finish_reason = _bedrock_result.finish_reason
+    else:
+        _cc_fr = agent._get_transport()
+        _finish_result = _cc_fr.normalize_response(response)
+        finish_reason = _finish_result.finish_reason
+        assistant_message = _finish_result
+        if agent._should_treat_stop_as_truncated(
+            finish_reason,
+            assistant_message,
+            messages,
+        ):
+            agent._vprint(
+                f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
+                force=True,
+            )
+            finish_reason = "length"
+    return finish_reason
+
+
+def _classify_failure(
+    agent, api_error, api_messages, api_kwargs, *, status_code, approx_tokens,
+    task_id, turn_id, api_request_id, api_call_count, api_start_time,
+    retry_count, max_retries,
+):
+    """Decide what kind of failure this is, and tell the error hook."""
+    # ── Classify the error for structured recovery decisions ──
+    _compressor = getattr(agent, "context_compressor", None)
+    _ctx_len = getattr(_compressor, "context_length", 200000) if _compressor else 200000
+    classified = classify_api_error(
+        api_error,
+        provider=getattr(agent, "provider", "") or "",
+        model=getattr(agent, "model", "") or "",
+        approx_tokens=approx_tokens,
+        context_length=_ctx_len,
+        num_messages=len(api_messages) if api_messages else 0,
+    )
+    logger.debug(
+        "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
+        classified.reason.value, classified.status_code,
+        classified.retryable, classified.should_compress,
+        classified.should_rotate_credential, classified.should_fallback,
+    )
+    agent._invoke_api_request_error_hook(
+        task_id=task_id,
+        turn_id=turn_id,
+        api_request_id=api_request_id,
+        api_call_count=api_call_count,
+        api_start_time=api_start_time,
+        api_kwargs=api_kwargs,
+        error_type=type(api_error).__name__,
+        error_message=str(api_error),
+        status_code=status_code,
+        retry_count=retry_count,
+        max_retries=max_retries,
+        retryable=classified.retryable,
+        reason=classified.reason.value,
+    )
+    return classified
+
+
+def _wait_out_outage(
+    agent, api_error, classified, messages, conversation_history, *,
+    recovery_cycles_used, api_call_count,
+):
+    """Wait for the provider to come back. Returns a result if the user interrupts."""
+    _cycle_total = agent._auto_recovery_cycles
+    _cycle_wait = _recovery_cycle_wait(recovery_cycles_used)
+    agent._flush_status_buffer()
+    agent._emit_status(
+        f"⏳ Provider unavailable ({agent._summarize_api_error(api_error)}). "
+        f"Waiting {_cycle_wait:.0f}s, then recovery cycle "
+        f"{recovery_cycles_used}/{_cycle_total}..."
+    )
+    logger.warning(
+        "%sOutage recovery cycle %s/%s in %ss | reason=%s status=%s",
+        agent.log_prefix, recovery_cycles_used, _cycle_total,
+        _cycle_wait, classified.reason.value, classified.status_code,
+    )
+    if not _wait_for_recovery_cycle(
+        agent, _cycle_wait,
+        f"outage recovery cycle {recovery_cycles_used}/{_cycle_total}",
+    ):
+        agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during outage recovery wait, aborting.", force=True)
+        agent._persist_session(messages, conversation_history)
+        agent.clear_interrupt()
+        return {
+            "final_response": (
+                f"Operation interrupted while waiting for the provider "
+                f"(recovery cycle {recovery_cycles_used}/{_cycle_total})."
+            ),
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "interrupted": True,
+        }
+    return None
+
+
+def _normalize_reply(agent, response) -> tuple:
+    """The reply as one kind of object, its content as text, and why it ended."""
+    _transport = agent._get_transport()
+    _normalize_kwargs = {}
+    if agent.api_mode == "anthropic_messages":
+        _normalize_kwargs["strip_tool_prefix"] = agent._is_anthropic_oauth
+    normalized = _transport.normalize_response(response, **_normalize_kwargs)
+    assistant_message = normalized
+    finish_reason = normalized.finish_reason
+
+    # Normalize content to string — some OpenAI-compatible servers
+    # (llama-server, etc.) return content as a dict or list instead
+    # of a plain string, which crashes downstream .strip() calls.
+    if assistant_message.content is not None and not isinstance(assistant_message.content, str):
+        raw = assistant_message.content
+        if isinstance(raw, dict):
+            assistant_message.content = raw.get("text", "") or raw.get("content", "") or json.dumps(raw)
+        elif isinstance(raw, list):
+            # Multimodal content list — extract text parts
+            parts = []
+            for part in raw:
+                if isinstance(part, str):
+                    parts.append(part)
+                elif isinstance(part, dict) and part.get("type") == "text":
+                    parts.append(part.get("text", ""))
+                elif isinstance(part, dict) and "text" in part:
+                    parts.append(str(part["text"]))
+            assistant_message.content = "\n".join(parts)
+        else:
+            assistant_message.content = str(raw)
+    return assistant_message, finish_reason
+
+
+def _report_reply(
+    agent, response, assistant_message, finish_reason, api_messages, *,
+    task_id, turn_id, api_request_id, api_call_count, api_duration, api_start_time,
+) -> None:
+    """Pass the reply to the plugins, the screen and the progress callback."""
+    try:
+        from janus_cli.plugins import (
+            has_hook,
+            invoke_hook as _invoke_hook,
+        )
+        if has_hook("post_api_request"):
+            _assistant_tool_calls = (
+                getattr(assistant_message, "tool_calls", None) or []
+            )
+            _assistant_text = assistant_message.content or ""
+            _api_ended_at = api_start_time + api_duration
+            _invoke_hook(
+                "post_api_request",
+                task_id=task_id,
+                turn_id=turn_id,
+                api_request_id=api_request_id,
+                session_id=agent.session_id or "",
+                platform=agent.platform or "",
+                model=agent.model,
+                provider=agent.provider,
+                base_url=agent.base_url,
+                api_mode=agent.api_mode,
+                api_call_count=api_call_count,
+                api_duration=api_duration,
+                started_at=api_start_time,
+                ended_at=_api_ended_at,
+                finish_reason=finish_reason,
+                message_count=len(api_messages),
+                response_model=getattr(response, "model", None),
+                response=agent._api_response_payload_for_hook(
+                    response,
+                    assistant_message,
+                    finish_reason=finish_reason,
+                ),
+                usage=agent._usage_summary_for_api_request_hook(response),
+                assistant_message=assistant_message,
+                assistant_content_chars=len(_assistant_text),
+                assistant_tool_call_count=len(_assistant_tool_calls),
+            )
+    except Exception:
+        pass
+
+    # Handle assistant response
+    if assistant_message.content and not agent.quiet_mode:
+        if agent.verbose_logging:
+            agent._vprint(f"{agent.log_prefix}🤖 Assistant: {assistant_message.content}")
+        else:
+            agent._vprint(f"{agent.log_prefix}🤖 Assistant: {assistant_message.content[:100]}{'...' if len(assistant_message.content) > 100 else ''}")
+
+    # Notify progress callback of model's thinking (used by subagent
+    # delegation to relay the child's reasoning to the parent display).
+    if (assistant_message.content and agent.tool_progress_callback):
+        _think_text = assistant_message.content.strip()
+        # Strip reasoning XML tags that shouldn't leak to parent display
+        _think_text = re.sub(
+            r'</?(?:REASONING_SCRATCHPAD|think|reasoning)>', '', _think_text
+        ).strip()
+        # For subagents: relay first line to parent display (existing behaviour).
+        # For all agents with a structured callback: emit reasoning.available event.
+        first_line = _think_text.split('\n')[0][:80] if _think_text else ""
+        if first_line and getattr(agent, '_delegate_depth', 0) > 0:
+            try:
+                agent.tool_progress_callback("_thinking", first_line)
+            except Exception:
+                pass
+        elif _think_text:
+            try:
+                agent.tool_progress_callback("reasoning.available", "_thinking", _think_text[:500], None)
+            except Exception:
+                pass
+
+
+def _retry_incomplete_scratchpad(
+    agent, messages, conversation_history, *, task_id, api_call_count,
+):
+    """Ask again when the reasoning was cut off. Returns a result after two tries."""
+    agent._incomplete_scratchpad_retries += 1
+
+    agent._buffer_vprint(f"⚠️  Incomplete <REASONING_SCRATCHPAD> detected (opened but never closed)")
+
+    if agent._incomplete_scratchpad_retries <= 2:
+        agent._buffer_vprint(f"🔄 Retrying API call ({agent._incomplete_scratchpad_retries}/2)...")
+        # Don't add the broken message, just retry
+        return None
+    else:
+        # Max retries - discard this turn and save as partial
+        agent._flush_status_buffer()
+        agent._vprint(f"{agent.log_prefix}❌ Max retries (2) for incomplete scratchpad. Saving as partial.", force=True)
+        agent._incomplete_scratchpad_retries = 0
+
+        rolled_back_messages = agent._get_messages_up_to_last_assistant(messages)
+        agent._cleanup_task_resources(task_id)
+        agent._persist_session(messages, conversation_history)
+
+        return {
+            "final_response": None,
+            "messages": rolled_back_messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "partial": True,
+            "error": "Incomplete REASONING_SCRATCHPAD after 2 retries"
+        }
+
+
+def _find_unknown_tools(agent, assistant_message) -> List[str]:
+    """Correct misspelt tool names; list those that match no tool."""
+    # Validate tool call names - detect model hallucinations
+    # Repair mismatched tool names before validating
+    for tc in assistant_message.tool_calls:
+        if tc.function.name not in agent.valid_tool_names:
+            repaired = agent._repair_tool_call(tc.function.name)
+            if repaired:
+                print(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'")
+                tc.function.name = repaired
+    invalid_tool_calls = [
+        tc.function.name for tc in assistant_message.tool_calls
+        if tc.function.name not in agent.valid_tool_names
+    ]
+    return invalid_tool_calls
+
+
+def _record_final_message(agent, assistant_message, finish_reason, messages) -> Dict[str, Any]:
+    """Put the answer in the conversation, in place of the retry messages."""
+    final_msg = agent._build_assistant_message(assistant_message, finish_reason)
+
+    # Pop thinking-only prefill and empty-response retry
+    # scaffolding before appending the final response.  These
+    # internal turns are only for the next API retry and should
+    # not become durable transcript context.
+    while (
+        messages
+        and isinstance(messages[-1], dict)
+        and (
+            messages[-1].get("_thinking_prefill")
+            or messages[-1].get("_empty_recovery_synthetic")
+            or messages[-1].get("_empty_terminal_sentinel")
+        )
+    ):
+        messages.pop()
+
+    messages.append(final_msg)
+    return final_msg
+
+
+def _answer_open_tool_calls(messages, error_msg) -> None:
+    """Give every unanswered tool call an error result."""
+    # If an assistant message with tool_calls was already appended,
+    # the API expects a role="tool" result for every tool_call_id.
+    # Fill in error results for any that weren't answered yet.
+    for idx in range(len(messages) - 1, -1, -1):
+        msg = messages[idx]
+        if not isinstance(msg, dict):
+            break
+        if msg.get("role") == "tool":
+            continue
+        if msg.get("role") == "assistant" and msg.get("tool_calls"):
+            answered_ids = {
+                m["tool_call_id"]
+                for m in messages[idx + 1:]
+                if isinstance(m, dict) and m.get("role") == "tool"
+            }
+            for tc in msg["tool_calls"]:
+                if not tc or not isinstance(tc, dict): continue
+                if tc["id"] not in answered_ids:
+                    err_msg = {
+                        "role": "tool",
+                        "name": _ra().AIAgent._get_tool_call_name_static(tc),
+                        "tool_call_id": tc["id"],
+                        "content": f"Error executing tool: {error_msg}",
+                    }
+                    messages.append(err_msg)
+        break
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -4036,33 +4729,7 @@ def _run_conversation_inner(
                 agent._safe_print(f"\n⚠️  Iteration budget exhausted ({agent.iteration_budget.used}/{agent.iteration_budget.max_total} iterations used)")
             break
 
-        # Fire step_callback for gateway hooks (agent:step event)
-        if agent.step_callback is not None:
-            try:
-                prev_tools = []
-                for _idx, _m in enumerate(reversed(messages)):
-                    if _m.get("role") == "assistant" and _m.get("tool_calls"):
-                        _fwd_start = len(messages) - _idx
-                        _results_by_id = {}
-                        for _tm in messages[_fwd_start:]:
-                            if _tm.get("role") != "tool":
-                                break
-                            _tcid = _tm.get("tool_call_id")
-                            if _tcid:
-                                _results_by_id[_tcid] = _tm.get("content", "")
-                        prev_tools = [
-                            {
-                                "name": tc["function"]["name"],
-                                "result": _results_by_id.get(tc.get("id")),
-                                "arguments": tc["function"].get("arguments"),
-                            }
-                            for tc in _m["tool_calls"]
-                            if isinstance(tc, dict)
-                        ]
-                        break
-                agent.step_callback(api_call_count, prev_tools)
-            except Exception as _step_err:
-                logger.debug("step_callback error (iteration %s): %s", api_call_count, _step_err)
+        _report_step(agent, messages, api_call_count)
 
         # Track tool-calling iterations for skill nudge.
         # Counter resets whenever skill_manage is actually used.
@@ -4088,191 +4755,11 @@ def _run_conversation_inner(
 
         unsent_check = None  # it goes out with this call
 
-        # Prepare messages for API call
-        # If we have an ephemeral system prompt, prepend it to the messages
-        # Note: Reasoning is embedded in content via <think> tags for trajectory storage.
-        # However, providers like Moonshot AI require a separate 'reasoning_content' field
-        # on assistant messages with tool_calls. We handle both cases here.
-        request_logger = getattr(agent, "logger", None) or logging.getLogger(__name__)
-        repaired_tool_calls = agent._sanitize_tool_call_arguments(
-            messages,
-            logger=request_logger,
-            session_id=agent.session_id,
+        api_messages = _build_api_messages(
+            agent, messages, active_system_prompt=active_system_prompt,
+            current_turn_user_idx=current_turn_user_idx,
+            memory_context=_ext_prefetch_cache, plugin_context=_plugin_user_context,
         )
-        if repaired_tool_calls > 0:
-            request_logger.info(
-                "Sanitized %s corrupted tool_call arguments before request (session=%s)",
-                repaired_tool_calls,
-                agent.session_id or "-",
-            )
-
-        api_messages = []
-        for idx, msg in enumerate(messages):
-            api_msg = msg.copy()
-
-            # Inject ephemeral context into the current turn's user message.
-            # Sources: memory manager prefetch + plugin pre_llm_call hooks
-            # with target="user_message" (the default).  Both are
-            # API-call-time only — the original message in `messages` is
-            # never mutated, so nothing leaks into session persistence
-            # (memory-context is deliberately stripped on DB reload).
-            # Lesson recall does NOT ride here: it is persisted into the
-            # canonical user message at turn start (see the recall block
-            # above the tool loop) so its bytes replay cache-stably.
-            if idx == current_turn_user_idx and msg.get("role") == "user":
-                _injections = []
-                if _ext_prefetch_cache:
-                    _fenced = build_memory_context_block(_ext_prefetch_cache)
-                    if _fenced:
-                        _injections.append(_fenced)
-                if _plugin_user_context:
-                    _injections.append(_plugin_user_context)
-                if _injections:
-                    _base = api_msg.get("content", "")
-                    if isinstance(_base, str):
-                        api_msg["content"] = _base + "\n\n" + "\n\n".join(_injections)
-
-            # For ALL assistant messages, pass reasoning back to the API
-            # This ensures multi-turn reasoning context is preserved
-            agent._copy_reasoning_content_for_api(msg, api_msg)
-
-            # Remove 'reasoning' field - it's for trajectory storage only
-            # We've copied it to 'reasoning_content' for the API above
-            if "reasoning" in api_msg:
-                api_msg.pop("reasoning")
-            # Remove finish_reason - not accepted by strict APIs (e.g. Mistral)
-            if "finish_reason" in api_msg:
-                api_msg.pop("finish_reason")
-            # Strip internal thinking-prefill marker
-            api_msg.pop("_thinking_prefill", None)
-            # Strip the persist-only text of an API-only user message
-            api_msg.pop("_persist_content", None)
-            # Strip Codex Responses API fields (call_id, response_item_id) for
-            # strict providers like Mistral, Fireworks, etc. that reject unknown fields.
-            # Uses new dicts so the internal messages list retains the fields
-            # for Codex Responses compatibility.
-            if agent._should_sanitize_tool_calls():
-                agent._sanitize_tool_calls_for_strict_api(api_msg, model=agent.model)
-            # Keep 'reasoning_details' - OpenRouter uses this for multi-turn reasoning context
-            # The signature field helps maintain reasoning continuity
-            api_messages.append(api_msg)
-
-        # Defensive: repair malformed role-alternation before API call.
-        # Catches cases where the history got wedged into a
-        # ``tool → user`` or ``user → user`` tail (e.g. a previous turn
-        # failed after its question was stored, or empty-response
-        # scaffolding was stripped and a new user message landed after an
-        # orphan tool result). Most providers return empty content on
-        # malformed sequences, which would otherwise retrigger the
-        # empty-retry loop indefinitely.
-        #
-        # Runs on this request's copy only. The stored ``messages`` keep
-        # their rows (and their indices: the session-DB flush cursor,
-        # current_turn_user_idx); the merge is deterministic from those
-        # rows, so the wire bytes are the same on every replay.
-        repaired_seq = agent._repair_message_sequence(api_messages)
-        if repaired_seq > 0:
-            request_logger.info(
-                "Repaired %s message-alternation violations before request (session=%s)",
-                repaired_seq,
-                agent.session_id or "-",
-            )
-
-        # Build the final system message: cached prompt + ephemeral system prompt.
-        # Ephemeral additions are API-call-time only (not persisted to session DB).
-        # External recall context is injected into the user message, not the system
-        # prompt, so the stable cache prefix remains unchanged.
-        #
-        # NOTE: Plugin context from pre_llm_call hooks is injected into the
-        # user message (see injection block above), NOT the system prompt.
-        # This is intentional — system prompt modifications break the prompt
-        # cache prefix.  The system prompt is reserved for Janus internals.
-        #
-        # Janus invariant: the system prompt is built ONCE per session
-        # (cached on ``_cached_system_prompt``) and replayed verbatim on
-        # every turn.  We send it as a single content string so the
-        # bytes are byte-stable across turns and upstream prompt caches
-        # stay warm.
-        effective_system = active_system_prompt or ""
-        if agent.ephemeral_system_prompt:
-            effective_system = (effective_system + "\n\n" + agent.ephemeral_system_prompt).strip()
-        if effective_system:
-            api_messages = [{"role": "system", "content": effective_system}] + api_messages
-
-        # Inject ephemeral prefill messages right after the system prompt
-        # but before conversation history. Same API-call-time-only pattern.
-        if agent.prefill_messages:
-            sys_offset = 1 if (api_messages and api_messages[0].get("role") == "system") else 0
-            for idx, pfm in enumerate(agent.prefill_messages):
-                api_messages.insert(sys_offset + idx, pfm.copy())
-
-        # Apply Anthropic prompt caching for Claude models on native
-        # Anthropic, OpenRouter, and third-party Anthropic-compatible
-        # gateways. Auto-detected: if ``_use_prompt_caching`` is set,
-        # inject cache_control breakpoints (system + last 3 messages)
-        # to reduce input token costs by ~75% on multi-turn
-        # conversations.
-        if agent._use_prompt_caching:
-            api_messages = apply_anthropic_cache_control(
-                api_messages,
-                cache_ttl=agent._cache_ttl,
-                native_anthropic=agent._use_native_cache_layout,
-            )
-
-        # Safety net: strip orphaned tool results / add stubs for missing
-        # results before sending to the API.  Runs unconditionally — not
-        # gated on context_compressor — so orphans from session loading or
-        # manual message manipulation are always caught.
-        api_messages = agent._sanitize_api_messages(api_messages)
-
-        # Drop thinking-only assistant turns (reasoning but no visible
-        # output and no tool_calls) and merge any adjacent user messages
-        # left behind. Prevents Anthropic 400s ("The final block in an
-        # assistant message cannot be `thinking`.") and equivalent errors
-        # from third-party Anthropic-compatible gateways that can't replay
-        # a thinking-only turn. Runs on the per-call copy only — the
-        # stored conversation history keeps the reasoning block for the
-        # UI transcript and session persistence.
-        api_messages = agent._drop_thinking_only_and_merge_users(api_messages)
-
-        # Normalize message whitespace and tool-call JSON for consistent
-        # prefix matching.  Ensures bit-perfect prefixes across turns,
-        # which enables KV cache reuse on local inference servers
-        # (llama.cpp, vLLM, Ollama) and improves cache hit rates for
-        # cloud providers.  Operates on api_messages (the API copy) so
-        # the original conversation history in `messages` is untouched.
-        for am in api_messages:
-            if isinstance(am.get("content"), str):
-                am["content"] = am["content"].strip()
-        for am in api_messages:
-            tcs = am.get("tool_calls")
-            if not tcs:
-                continue
-            new_tcs = []
-            for tc in tcs:
-                if isinstance(tc, dict) and "function" in tc:
-                    try:
-                        args_obj = json.loads(tc["function"]["arguments"])
-                        tc = {**tc, "function": {
-                            **tc["function"],
-                            "arguments": json.dumps(
-                                args_obj, separators=(",", ":"),
-                                sort_keys=True,
-                            ),
-                        }}
-                    except Exception:
-                        tc["function"]["arguments"] = _repair_tool_call_arguments(
-                            tc["function"]["arguments"],
-                            tc["function"].get("name", "?"),
-                        )
-                new_tcs.append(tc)
-            am["tool_calls"] = new_tcs
-
-        # Proactively strip any surrogate characters before the API call.
-        # Models served via Ollama (Kimi K2.5, GLM-5, Qwen) can return
-        # lone surrogates (U+D800-U+DFFF) that crash json.dumps() inside
-        # the OpenAI SDK. Sanitizing here prevents the 3-retry cycle.
-        _sanitize_messages_surrogates(api_messages)
 
         # Calculate approximate request size for logging
         total_chars = sum(len(str(msg)) for msg in api_messages)
@@ -4298,34 +4785,11 @@ def _run_conversation_inner(
                 pass
             break
         
-        # Thinking spinner for quiet mode (animated during API call)
-        thinking_spinner = None
-        
-        if not agent.quiet_mode:
-            agent._vprint(f"\n{agent.log_prefix}🔄 Making API call #{api_call_count}/{agent.max_iterations}...")
-            agent._vprint(f"{agent.log_prefix}   📊 Request size: {len(api_messages)} messages, ~{approx_tokens:,} tokens (~{total_chars:,} chars)")
-            agent._vprint(f"{agent.log_prefix}   🔧 Available tools: {len(agent.tools) if agent.tools else 0}")
-        else:
-            # Animated thinking spinner in quiet mode
-            face = random.choice(KawaiiSpinner.get_thinking_faces())
-            verb = random.choice(KawaiiSpinner.get_thinking_verbs())
-            if agent.thinking_callback:
-                # CLI TUI mode: use prompt_toolkit widget instead of raw spinner
-                # (works in both streaming and non-streaming modes)
-                agent.thinking_callback(compose_spinner_message(face, f"{verb}..."))
-            elif not agent._has_stream_consumers() and agent._should_start_quiet_spinner():
-                # Raw KawaiiSpinner only when no streaming consumers and the
-                # spinner output has a safe sink.
-                spinner_type = random.choice(['brain', 'sparkle', 'pulse', 'moon', 'star'])
-                thinking_spinner = KawaiiSpinner(compose_spinner_message(face, f"{verb}..."), spinner_type=spinner_type, print_fn=agent._print_fn)
-                thinking_spinner.start()
-        
-        # Log request details if verbose
-        if agent.verbose_logging:
-            logging.debug(f"API Request - Model: {agent.model}, Messages: {len(messages)}, Tools: {len(agent.tools) if agent.tools else 0}")
-            logging.debug(f"Last message role: {messages[-1]['role'] if messages else 'none'}")
-            logging.debug(f"Total message size: ~{approx_tokens:,} tokens")
-        
+        thinking_spinner = _show_request(
+            agent, messages, api_messages, approx_tokens=approx_tokens,
+            total_chars=total_chars, api_call_count=api_call_count,
+        )
+
         api_start_time = time.time()
         retry_count = 0
         max_retries = agent._api_max_retries
@@ -4359,28 +4823,10 @@ def _run_conversation_inner(
                     _sanitize_structure_non_ascii(api_kwargs)
                 if agent.api_mode == "codex_responses":
                     api_kwargs = agent._get_transport().preflight_kwargs(api_kwargs, allow_stream=False)
-                try:
-                    from janus_cli.middleware import apply_llm_request_middleware
-
-                    _llm_request_mw = apply_llm_request_middleware(
-                        api_kwargs,
-                        task_id=effective_task_id,
-                        turn_id=turn_id,
-                        api_request_id=api_request_id,
-                        session_id=agent.session_id or "",
-                        platform=agent.platform or "",
-                        model=agent.model,
-                        provider=agent.provider,
-                        base_url=agent.base_url,
-                        api_mode=agent.api_mode,
-                        api_call_count=api_call_count,
-                    )
-                    api_kwargs = _llm_request_mw.payload
-                    _original_api_kwargs = _llm_request_mw.original_payload
-                    _llm_middleware_trace = _llm_request_mw.trace
-                except Exception:
-                    _original_api_kwargs = dict(api_kwargs)
-                    _llm_middleware_trace = []
+                api_kwargs, _original_api_kwargs, _llm_middleware_trace = _apply_request_middleware(
+                    agent, api_kwargs, task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, api_call_count=api_call_count,
+                )
 
                 _announce_api_request(
                     agent, api_kwargs, api_messages, messages,
@@ -4394,17 +4840,6 @@ def _run_conversation_inner(
                 if env_var_enabled("JANUS_DUMP_REQUESTS"):
                     agent._dump_api_request_debug(api_kwargs, reason="preflight")
 
-                # Always prefer the streaming path — even without stream
-                # consumers.  Streaming gives us fine-grained health
-                # checking (90s stale-stream detection, 60s read timeout)
-                # that the non-streaming path lacks.  Without this,
-                # subagents and other quiet-mode callers can hang
-                # indefinitely when the provider keeps the connection
-                # alive with SSE pings but never delivers a response.
-                # The streaming path is a no-op for callbacks when no
-                # consumers are registered, and falls back to non-
-                # streaming automatically if the provider doesn't
-                # support it.
                 def _stop_spinner():
                     nonlocal thinking_spinner
                     if thinking_spinner:
@@ -4413,56 +4848,13 @@ def _run_conversation_inner(
                     if agent.thinking_callback:
                         agent.thinking_callback("")
 
-                _use_streaming = True
-                # Provider signaled "stream not supported" on a previous
-                # attempt — switch to non-streaming for the rest of this
-                # session instead of re-failing every retry.
-                if getattr(agent, "_disable_streaming", False):
-                    _use_streaming = False
-                # CopilotACPClient communicates via subprocess stdio and
-                # returns a plain SimpleNamespace — not an iterable
-                # stream.  Mirror the ACP exclusion used for Responses
-                # API upgrade (lines ~1083-1085).
-                elif (
-                    agent.provider == "copilot-acp"
-                    or str(agent.base_url or "").lower().startswith("acp://copilot")
-                    or str(agent.base_url or "").lower().startswith("acp+tcp://")
-                ):
-                    _use_streaming = False
-                elif not agent._has_stream_consumers():
-                    # No display/TTS consumer. Still prefer streaming for
-                    # health checking, but skip for Mock clients in tests
-                    # (mocks return SimpleNamespace, not stream iterators).
-                    from unittest.mock import Mock
-                    if isinstance(getattr(agent, "client", None), Mock):
-                        _use_streaming = False
-
-                def _perform_api_call(next_api_kwargs):
-                    if _use_streaming:
-                        return agent._interruptible_streaming_api_call(
-                            next_api_kwargs, on_first_delta=_stop_spinner
-                        )
-                    return agent._interruptible_api_call(next_api_kwargs)
-
-                from janus_cli.middleware import run_llm_execution_middleware
-
-                response = run_llm_execution_middleware(
-                    api_kwargs,
-                    _perform_api_call,
-                    original_request=_original_api_kwargs,
-                    task_id=effective_task_id,
-                    turn_id=turn_id,
-                    api_request_id=api_request_id,
-                    session_id=agent.session_id or "",
-                    platform=agent.platform or "",
-                    model=agent.model,
-                    provider=agent.provider,
-                    base_url=agent.base_url,
-                    api_mode=agent.api_mode,
-                    api_call_count=api_call_count,
-                    middleware_trace=list(_llm_middleware_trace),
+                response = _send_request(
+                    agent, api_kwargs, original_kwargs=_original_api_kwargs,
+                    middleware_trace=_llm_middleware_trace, on_first_delta=_stop_spinner,
+                    task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, api_call_count=api_call_count,
                 )
-                
+
                 api_duration = time.time() - api_start_time
                 
                 # Stop thinking spinner silently -- the response box or tool
@@ -4565,42 +4957,7 @@ def _run_conversation_inner(
                         return _result
                     continue  # Retry the API call
 
-                # Check finish_reason before proceeding
-                if agent.api_mode == "codex_responses":
-                    status = getattr(response, "status", None)
-                    incomplete_details = getattr(response, "incomplete_details", None)
-                    incomplete_reason = None
-                    if isinstance(incomplete_details, dict):
-                        incomplete_reason = incomplete_details.get("reason")
-                    else:
-                        incomplete_reason = getattr(incomplete_details, "reason", None)
-                    if status == "incomplete" and incomplete_reason in {"max_output_tokens", "length"}:
-                        finish_reason = "length"
-                    else:
-                        finish_reason = "stop"
-                elif agent.api_mode == "anthropic_messages":
-                    _tfr = agent._get_transport()
-                    finish_reason = _tfr.map_finish_reason(response.stop_reason)
-                elif agent.api_mode == "bedrock_converse":
-                    # Bedrock response already normalized at dispatch — use transport
-                    _bt_fr = agent._get_transport()
-                    _bedrock_result = _bt_fr.normalize_response(response)
-                    finish_reason = _bedrock_result.finish_reason
-                else:
-                    _cc_fr = agent._get_transport()
-                    _finish_result = _cc_fr.normalize_response(response)
-                    finish_reason = _finish_result.finish_reason
-                    assistant_message = _finish_result
-                    if agent._should_treat_stop_as_truncated(
-                        finish_reason,
-                        assistant_message,
-                        messages,
-                    ):
-                        agent._vprint(
-                            f"{agent.log_prefix}⚠️  Treating suspicious Ollama/GLM stop response as truncated",
-                            force=True,
-                        )
-                        finish_reason = "length"
+                finish_reason = _read_finish_reason(agent, response, messages)
 
                 if finish_reason == "length":
                     _result, restart_with_length_continuation = _recover_truncated(
@@ -4673,37 +5030,13 @@ def _run_conversation_inner(
                 status_code = getattr(api_error, "status_code", None)
                 error_context = agent._extract_api_error_context(api_error)
 
-                # ── Classify the error for structured recovery decisions ──
-                _compressor = getattr(agent, "context_compressor", None)
-                _ctx_len = getattr(_compressor, "context_length", 200000) if _compressor else 200000
-                classified = classify_api_error(
-                    api_error,
-                    provider=getattr(agent, "provider", "") or "",
-                    model=getattr(agent, "model", "") or "",
-                    approx_tokens=approx_tokens,
-                    context_length=_ctx_len,
-                    num_messages=len(api_messages) if api_messages else 0,
-                )
-                logger.debug(
-                    "Error classified: reason=%s status=%s retryable=%s compress=%s rotate=%s fallback=%s",
-                    classified.reason.value, classified.status_code,
-                    classified.retryable, classified.should_compress,
-                    classified.should_rotate_credential, classified.should_fallback,
-                )
-                agent._invoke_api_request_error_hook(
-                    task_id=effective_task_id,
-                    turn_id=turn_id,
-                    api_request_id=api_request_id,
-                    api_call_count=api_call_count,
-                    api_start_time=api_start_time,
-                    api_kwargs=api_kwargs,
-                    error_type=type(api_error).__name__,
-                    error_message=str(api_error),
-                    status_code=status_code,
-                    retry_count=retry_count,
+                classified = _classify_failure(
+                    agent, api_error, api_messages, api_kwargs,
+                    status_code=status_code, approx_tokens=approx_tokens,
+                    task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, api_call_count=api_call_count,
+                    api_start_time=api_start_time, retry_count=retry_count,
                     max_retries=max_retries,
-                    retryable=classified.retryable,
-                    reason=classified.reason.value,
                 )
 
                 recovered_with_pool, has_retried_429 = agent._recover_with_credential_pool(
@@ -4954,36 +5287,13 @@ def _run_conversation_inner(
                         and recovery_cycles_used < getattr(agent, "_auto_recovery_cycles", 0)
                     ):
                         recovery_cycles_used += 1
-                        _cycle_total = agent._auto_recovery_cycles
-                        _cycle_wait = _recovery_cycle_wait(recovery_cycles_used)
-                        agent._flush_status_buffer()
-                        agent._emit_status(
-                            f"⏳ Provider unavailable ({agent._summarize_api_error(api_error)}). "
-                            f"Waiting {_cycle_wait:.0f}s, then recovery cycle "
-                            f"{recovery_cycles_used}/{_cycle_total}..."
+                        _result = _wait_out_outage(
+                            agent, api_error, classified, messages, conversation_history,
+                            recovery_cycles_used=recovery_cycles_used,
+                            api_call_count=api_call_count,
                         )
-                        logger.warning(
-                            "%sOutage recovery cycle %s/%s in %ss | reason=%s status=%s",
-                            agent.log_prefix, recovery_cycles_used, _cycle_total,
-                            _cycle_wait, classified.reason.value, classified.status_code,
-                        )
-                        if not _wait_for_recovery_cycle(
-                            agent, _cycle_wait,
-                            f"outage recovery cycle {recovery_cycles_used}/{_cycle_total}",
-                        ):
-                            agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during outage recovery wait, aborting.", force=True)
-                            agent._persist_session(messages, conversation_history)
-                            agent.clear_interrupt()
-                            return {
-                                "final_response": (
-                                    f"Operation interrupted while waiting for the provider "
-                                    f"(recovery cycle {recovery_cycles_used}/{_cycle_total})."
-                                ),
-                                "messages": messages,
-                                "api_calls": api_call_count,
-                                "completed": False,
-                                "interrupted": True,
-                            }
+                        if _result is not None:
+                            return _result
                         # The primary (or an earlier fallback) may be the
                         # one that came back: start the chain over.
                         agent._restore_primary_runtime()
@@ -5048,135 +5358,25 @@ def _run_conversation_inner(
             break
 
         try:
-            _transport = agent._get_transport()
-            _normalize_kwargs = {}
-            if agent.api_mode == "anthropic_messages":
-                _normalize_kwargs["strip_tool_prefix"] = agent._is_anthropic_oauth
-            normalized = _transport.normalize_response(response, **_normalize_kwargs)
-            assistant_message = normalized
-            finish_reason = normalized.finish_reason
-            
-            # Normalize content to string — some OpenAI-compatible servers
-            # (llama-server, etc.) return content as a dict or list instead
-            # of a plain string, which crashes downstream .strip() calls.
-            if assistant_message.content is not None and not isinstance(assistant_message.content, str):
-                raw = assistant_message.content
-                if isinstance(raw, dict):
-                    assistant_message.content = raw.get("text", "") or raw.get("content", "") or json.dumps(raw)
-                elif isinstance(raw, list):
-                    # Multimodal content list — extract text parts
-                    parts = []
-                    for part in raw:
-                        if isinstance(part, str):
-                            parts.append(part)
-                        elif isinstance(part, dict) and part.get("type") == "text":
-                            parts.append(part.get("text", ""))
-                        elif isinstance(part, dict) and "text" in part:
-                            parts.append(str(part["text"]))
-                    assistant_message.content = "\n".join(parts)
-                else:
-                    assistant_message.content = str(raw)
+            assistant_message, finish_reason = _normalize_reply(agent, response)
 
-            try:
-                from janus_cli.plugins import (
-                    has_hook,
-                    invoke_hook as _invoke_hook,
-                )
-                if has_hook("post_api_request"):
-                    _assistant_tool_calls = (
-                        getattr(assistant_message, "tool_calls", None) or []
-                    )
-                    _assistant_text = assistant_message.content or ""
-                    _api_ended_at = api_start_time + api_duration
-                    _invoke_hook(
-                        "post_api_request",
-                        task_id=effective_task_id,
-                        turn_id=turn_id,
-                        api_request_id=api_request_id,
-                        session_id=agent.session_id or "",
-                        platform=agent.platform or "",
-                        model=agent.model,
-                        provider=agent.provider,
-                        base_url=agent.base_url,
-                        api_mode=agent.api_mode,
-                        api_call_count=api_call_count,
-                        api_duration=api_duration,
-                        started_at=api_start_time,
-                        ended_at=_api_ended_at,
-                        finish_reason=finish_reason,
-                        message_count=len(api_messages),
-                        response_model=getattr(response, "model", None),
-                        response=agent._api_response_payload_for_hook(
-                            response,
-                            assistant_message,
-                            finish_reason=finish_reason,
-                        ),
-                        usage=agent._usage_summary_for_api_request_hook(response),
-                        assistant_message=assistant_message,
-                        assistant_content_chars=len(_assistant_text),
-                        assistant_tool_call_count=len(_assistant_tool_calls),
-                    )
-            except Exception:
-                pass
+            _report_reply(
+                agent, response, assistant_message, finish_reason, api_messages,
+                task_id=effective_task_id, turn_id=turn_id,
+                api_request_id=api_request_id, api_call_count=api_call_count,
+                api_duration=api_duration, api_start_time=api_start_time,
+            )
 
-            # Handle assistant response
-            if assistant_message.content and not agent.quiet_mode:
-                if agent.verbose_logging:
-                    agent._vprint(f"{agent.log_prefix}🤖 Assistant: {assistant_message.content}")
-                else:
-                    agent._vprint(f"{agent.log_prefix}🤖 Assistant: {assistant_message.content[:100]}{'...' if len(assistant_message.content) > 100 else ''}")
-
-            # Notify progress callback of model's thinking (used by subagent
-            # delegation to relay the child's reasoning to the parent display).
-            if (assistant_message.content and agent.tool_progress_callback):
-                _think_text = assistant_message.content.strip()
-                # Strip reasoning XML tags that shouldn't leak to parent display
-                _think_text = re.sub(
-                    r'</?(?:REASONING_SCRATCHPAD|think|reasoning)>', '', _think_text
-                ).strip()
-                # For subagents: relay first line to parent display (existing behaviour).
-                # For all agents with a structured callback: emit reasoning.available event.
-                first_line = _think_text.split('\n')[0][:80] if _think_text else ""
-                if first_line and getattr(agent, '_delegate_depth', 0) > 0:
-                    try:
-                        agent.tool_progress_callback("_thinking", first_line)
-                    except Exception:
-                        pass
-                elif _think_text:
-                    try:
-                        agent.tool_progress_callback("reasoning.available", "_thinking", _think_text[:500], None)
-                    except Exception:
-                        pass
-            
             # Check for incomplete <REASONING_SCRATCHPAD> (opened but never closed)
             # This means the model ran out of output tokens mid-reasoning — retry up to 2 times
             if has_incomplete_scratchpad(assistant_message.content or ""):
-                agent._incomplete_scratchpad_retries += 1
-                
-                agent._buffer_vprint(f"⚠️  Incomplete <REASONING_SCRATCHPAD> detected (opened but never closed)")
-                
-                if agent._incomplete_scratchpad_retries <= 2:
-                    agent._buffer_vprint(f"🔄 Retrying API call ({agent._incomplete_scratchpad_retries}/2)...")
-                    # Don't add the broken message, just retry
-                    continue
-                else:
-                    # Max retries - discard this turn and save as partial
-                    agent._flush_status_buffer()
-                    agent._vprint(f"{agent.log_prefix}❌ Max retries (2) for incomplete scratchpad. Saving as partial.", force=True)
-                    agent._incomplete_scratchpad_retries = 0
-                    
-                    rolled_back_messages = agent._get_messages_up_to_last_assistant(messages)
-                    agent._cleanup_task_resources(effective_task_id)
-                    agent._persist_session(messages, conversation_history)
-                    
-                    return {
-                        "final_response": None,
-                        "messages": rolled_back_messages,
-                        "api_calls": api_call_count,
-                        "completed": False,
-                        "partial": True,
-                        "error": "Incomplete REASONING_SCRATCHPAD after 2 retries"
-                    }
+                _result = _retry_incomplete_scratchpad(
+                    agent, messages, conversation_history,
+                    task_id=effective_task_id, api_call_count=api_call_count,
+                )
+                if _result is not None:
+                    return _result
+                continue
             
             # Reset incomplete scratchpad counter on clean response
             agent._incomplete_scratchpad_retries = 0
@@ -5201,18 +5401,7 @@ def _run_conversation_inner(
                     for tc in assistant_message.tool_calls:
                         logging.debug(f"Tool call: {tc.function.name} with args: {tc.function.arguments[:200]}...")
                 
-                # Validate tool call names - detect model hallucinations
-                # Repair mismatched tool names before validating
-                for tc in assistant_message.tool_calls:
-                    if tc.function.name not in agent.valid_tool_names:
-                        repaired = agent._repair_tool_call(tc.function.name)
-                        if repaired:
-                            print(f"{agent.log_prefix}🔧 Auto-repaired tool name: '{tc.function.name}' -> '{repaired}'")
-                            tc.function.name = repaired
-                invalid_tool_calls = [
-                    tc.function.name for tc in assistant_message.tool_calls
-                    if tc.function.name not in agent.valid_tool_names
-                ]
+                invalid_tool_calls = _find_unknown_tools(agent, assistant_message)
                 if invalid_tool_calls:
                     _result = _refuse_unknown_tools(
                         agent, assistant_message, finish_reason, invalid_tool_calls,
@@ -5356,24 +5545,7 @@ def _run_conversation_inner(
                 
                 final_response = agent._strip_think_blocks(final_response).strip()
                 
-                final_msg = agent._build_assistant_message(assistant_message, finish_reason)
-
-                # Pop thinking-only prefill and empty-response retry
-                # scaffolding before appending the final response.  These
-                # internal turns are only for the next API retry and should
-                # not become durable transcript context.
-                while (
-                    messages
-                    and isinstance(messages[-1], dict)
-                    and (
-                        messages[-1].get("_thinking_prefill")
-                        or messages[-1].get("_empty_recovery_synthetic")
-                        or messages[-1].get("_empty_terminal_sentinel")
-                    )
-                ):
-                    messages.pop()
-
-                messages.append(final_msg)
+                final_msg = _record_final_message(agent, assistant_message, finish_reason, messages)
 
                 _check = completion_gate.review(
                     agent, original_user_message, final_response,
@@ -5411,33 +5583,8 @@ def _run_conversation_inner(
             # traceback automatically and emits at ERROR.
             logger.exception("Outer loop error in API call #%d", api_call_count)
             
-            # If an assistant message with tool_calls was already appended,
-            # the API expects a role="tool" result for every tool_call_id.
-            # Fill in error results for any that weren't answered yet.
-            for idx in range(len(messages) - 1, -1, -1):
-                msg = messages[idx]
-                if not isinstance(msg, dict):
-                    break
-                if msg.get("role") == "tool":
-                    continue
-                if msg.get("role") == "assistant" and msg.get("tool_calls"):
-                    answered_ids = {
-                        m["tool_call_id"]
-                        for m in messages[idx + 1:]
-                        if isinstance(m, dict) and m.get("role") == "tool"
-                    }
-                    for tc in msg["tool_calls"]:
-                        if not tc or not isinstance(tc, dict): continue
-                        if tc["id"] not in answered_ids:
-                            err_msg = {
-                                "role": "tool",
-                                "name": _ra().AIAgent._get_tool_call_name_static(tc),
-                                "tool_call_id": tc["id"],
-                                "content": f"Error executing tool: {error_msg}",
-                            }
-                            messages.append(err_msg)
-                break
-            
+            _answer_open_tool_calls(messages, error_msg)
+
             # Non-tool errors don't need a synthetic message injected.
             # The error is already printed to the user (line above), and
             # the retry loop continues.  Injecting a fake user/assistant
