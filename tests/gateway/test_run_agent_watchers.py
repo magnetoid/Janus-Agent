@@ -114,6 +114,7 @@ def turn(monkeypatch, tmp_path):
                 self.session_id = settings["session_id"]
                 self.tools = []
                 self.interrupted_with = []
+                self.idle = 0
 
             def interrupt(self, text=None):
                 self.interrupted_with.append(text)
@@ -123,7 +124,7 @@ def turn(monkeypatch, tmp_path):
                     "api_call_count": 3,
                     "max_iterations": 90,
                     "current_tool": "terminal",
-                    "seconds_since_activity": 0,
+                    "seconds_since_activity": self.idle,
                 }
 
             def run_conversation(self, message, conversation_history=None, task_id=None, **_kwargs):
@@ -557,3 +558,193 @@ async def test_missing_credentials_are_reported_without_starting_an_agent(turn):
     result = await turn(ran.append, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
     assert "no key" in result["final_response"]
     assert ran == []
+
+
+@pytest.fixture
+def quick_polls(monkeypatch):
+    """The wait for the agent looks at it every 5 seconds; make that 20 ms."""
+    wait = asyncio.wait
+
+    def quick(tasks, *, timeout=None, **kwargs):
+        return wait(tasks, timeout=0.02 if timeout == 5.0 else timeout, **kwargs)
+
+    monkeypatch.setattr(asyncio, "wait", quick)
+
+
+@pytest.mark.asyncio
+async def test_idle_agent_is_warned_about_once_then_stopped(turn, quick_polls, monkeypatch):
+    monkeypatch.setenv("JANUS_AGENT_TIMEOUT", "120")
+    monkeypatch.setenv("JANUS_AGENT_TIMEOUT_WARNING", "60")
+
+    def work(agent):
+        agent.idle = 61
+        assert _wait_for(lambda: turn.adapter.sent)
+        time.sleep(0.1)
+        agent.idle = 121
+        assert _wait_for(lambda: agent.interrupted_with)
+
+    result = await turn(work)
+    assert len(turn.adapter.sent) == 1
+    assert "No activity for 1 min" in turn.adapter.sent[0]
+    assert result["failed"] is True
+    assert "inactive for 2 min" in result["final_response"]
+    assert "`terminal`" in result["final_response"] and "3/90" in result["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_without_a_limit_an_idle_agent_is_left_alone(turn, quick_polls, monkeypatch):
+    monkeypatch.setenv("JANUS_AGENT_TIMEOUT", "0")
+
+    def work(agent):
+        agent.idle = 10**6
+        time.sleep(0.2)
+        assert agent.interrupted_with == []
+
+    assert (await turn(work))["final_response"] == "done"
+    assert turn.adapter.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("limit", ["0", "120"])
+async def test_interrupt_arrives_even_if_its_watcher_died(turn, quick_polls, monkeypatch, limit):
+    monkeypatch.setenv("JANUS_AGENT_TIMEOUT", limit)
+    runner = turn.make_runner(_Adapter())
+    runner._monitor_for_interrupt = AsyncMock()
+    texts = []
+
+    def work(agent):
+        turn.adapter._pending_messages[KEY] = MessageEvent(text="change of plan", source=None)
+        event = asyncio.Event()
+        event.set()
+        turn.adapter._active_sessions[KEY] = event
+        assert _wait_for(lambda: agent.interrupted_with)
+        time.sleep(0.1)
+        texts.extend(agent.interrupted_with)
+        turn.adapter._pending_messages.clear()
+
+    await turn(work, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
+    assert texts == ["change of plan"]
+
+
+async def _turns(turn, first_result, *, runner=None, **kwargs):
+    """Run a turn whose agent returns ``first_result``; give every message an agent got."""
+    runner = runner or turn.make_runner(_Adapter())
+    messages = []
+
+    def work(agent):
+        messages.append(agent.message)
+        if len(messages) > 1:
+            return {"final_response": "second"}
+        return first_result() if callable(first_result) else first_result
+
+    result = await turn(work, runner=runner, adapter=runner.adapters[Platform.TELEGRAM], **kwargs)
+    return messages, result
+
+
+@pytest.mark.asyncio
+async def test_late_steer_becomes_the_next_message(turn):
+    messages, result = await _turns(turn, {"pending_steer": "also check the logs"})
+    assert messages == ["hello", "also check the logs"]
+    assert result["final_response"] == "second"
+    assert turn.adapter.sent == ["done"]  # the first answer is not lost
+
+
+@pytest.mark.asyncio
+async def test_interrupting_message_is_next_and_the_cut_off_answer_is_dropped(turn):
+    messages, result = await _turns(
+        turn, {"interrupted": True, "interrupt_message": "do this instead"}
+    )
+    assert messages == ["hello", "do this instead"]
+    assert result["final_response"] == "second"
+    assert turn.adapter.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("text", ["/new", gateway_runner._INTERRUPT_REASON_TIMEOUT])
+async def test_commands_and_stop_reasons_never_reach_the_model(turn, text):
+    messages, result = await _turns(turn, {"interrupted": True, "interrupt_message": text})
+    assert messages == ["hello"]
+    assert result["final_response"] == "done"
+
+
+def _queue(turn, text="next question"):
+    source = SessionSource(platform=Platform.TELEGRAM, chat_id="c1", chat_type="dm", user_id="u1")
+    event = MessageEvent(text=text, source=source)
+    turn.adapter._pending_messages[KEY] = event
+    return event
+
+
+@pytest.mark.asyncio
+async def test_queued_message_runs_after_the_first_answer_is_sent(turn):
+    messages, result = await _turns(turn, lambda: _queue(turn) and {})
+    assert messages == ["hello", "next question"]
+    assert turn.adapter.sent == ["done"]
+    assert result["final_response"] == "second"
+
+
+@pytest.mark.asyncio
+async def test_previewed_answer_is_not_sent_again_before_the_next_turn(turn):
+    messages, _ = await _turns(turn, lambda: _queue(turn) and {"response_previewed": True})
+    assert messages == ["hello", "next question"]
+    assert turn.adapter.sent == []
+
+
+@pytest.mark.asyncio
+async def test_queued_message_is_dropped_while_the_gateway_stops(turn):
+    runner = turn.make_runner(_Adapter())
+    runner._draining = True
+    runner._restart_requested = False
+    runner._update_runtime_status = Mock()
+    messages, _ = await _turns(turn, lambda: _queue(turn) and {}, runner=runner)
+    assert messages == ["hello"]
+
+
+@pytest.mark.asyncio
+async def test_too_many_turns_in_a_row_put_the_message_back(turn):
+    runner = turn.make_runner(_Adapter())
+    messages, result = await _turns(
+        turn, lambda: _queue(turn) and {}, runner=runner,
+        _interrupt_depth=runner._MAX_INTERRUPT_DEPTH,
+    )
+    assert messages == ["hello"]
+    assert result["final_response"] == "done"
+    assert turn.adapter._pending_messages[KEY].text == "next question"
+
+
+@pytest.mark.asyncio
+async def test_next_step_of_a_finished_goal_is_dropped(turn):
+    runner = turn.make_runner(_Adapter())
+    runner._is_goal_continuation_event = lambda _event: True
+    runner._goal_still_active_for_session = lambda _session: False
+    messages, result = await _turns(turn, lambda: _queue(turn) and {}, runner=runner)
+    assert messages == ["hello"]
+    assert result["final_response"] == "done"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failed", [False, True])
+async def test_agent_on_a_fallback_model_is_not_kept_unless_the_run_failed(turn, failed):
+    runner = turn.make_runner(_Adapter())
+    runner._evict_cached_agent = Mock()
+
+    def work(agent):
+        agent.model = "some/fallback"
+        return {"failed": failed}
+
+    await turn(work, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
+    assert runner._evict_cached_agent.called is not failed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fails", [False, True])
+async def test_no_watcher_outlives_the_turn(turn, fails):
+    def work(_agent):
+        if fails:
+            raise RuntimeError("boom")
+
+    try:
+        await turn(work)
+    except RuntimeError:
+        assert fails
+    assert asyncio.all_tasks() == {asyncio.current_task()}
+    assert KEY not in turn.runner._running_agents

@@ -17722,6 +17722,515 @@ class GatewayRunner:
 
         return _stream_consumer, _stream_delta_cb, _interim_assistant_cb
 
+    async def _stop_turn_tasks(
+        self, session_key: str, run_generation: Optional[int], stream_consumer_holder: list,
+        progress_task: Any, stream_task: Any, tracking_task: Any, interrupt_monitor: Any,
+        _notify_task: Any,
+    ) -> None:
+        """End the tasks that accompanied a turn and free the session's running slot."""
+        # Stop progress sender, interrupt monitor, and notification task
+        if progress_task:
+            progress_task.cancel()
+        interrupt_monitor.cancel()
+        _notify_task.cancel()
+
+        # Wait for stream consumer to finish its final edit
+        if stream_task:
+            # If the agent never created a stream consumer (e.g. non-
+            # streaming code path, or a test stub returning synchronously)
+            # there is nothing to flush — cancel immediately instead of
+            # waiting out the 5s timeout on a task that's just polling for
+            # a consumer that will never arrive.  This was a 5-second
+            # cost per non-streaming test run.
+            _has_stream_consumer = (
+                stream_consumer_holder
+                and stream_consumer_holder[0] is not None
+            )
+            if not _has_stream_consumer:
+                stream_task.cancel()
+                try:
+                    await stream_task
+                except asyncio.CancelledError:
+                    pass
+            else:
+                try:
+                    await asyncio.wait_for(stream_task, timeout=5.0)
+                except (asyncio.TimeoutError, asyncio.CancelledError):
+                    stream_task.cancel()
+                    try:
+                        await stream_task
+                    except asyncio.CancelledError:
+                        pass
+
+        # Clean up tracking
+        tracking_task.cancel()
+        if session_key:
+            # Only release the slot if this run's generation still owns
+            # it.  A /stop or /new that bumped the generation while we
+            # were unwinding has already installed its own state; this
+            # guard prevents an old run from clobbering it on the way
+            # out.
+            self._release_running_agent_state(
+                session_key, run_generation=run_generation
+            )
+        if self._draining:
+            self._update_runtime_status("draining")
+
+        # Wait for cancelled tasks
+        for task in [progress_task, interrupt_monitor, tracking_task, _notify_task]:
+            if task:
+                try:
+                    await task
+                except asyncio.CancelledError:
+                    pass
+
+    @staticmethod
+    async def _deliver_before_followup(
+        source: SessionSource, session_key: str, run_generation: Optional[int], adapter: Any,
+        result: dict, stream_consumer_holder: list, stream_task: Any, _status_thread_metadata: Any,
+    ) -> None:
+        """Send a finished turn's answer, unless streamed, before the next turn starts."""
+        # Queued message after normal completion — deliver the first
+        # response before processing the queued follow-up.
+        # Skip if streaming already delivered it.
+        _sc = stream_consumer_holder[0]
+        if _sc and stream_task:
+            try:
+                await asyncio.wait_for(stream_task, timeout=5.0)
+            except (asyncio.TimeoutError, asyncio.CancelledError):
+                stream_task.cancel()
+                try:
+                    await stream_task
+                except asyncio.CancelledError:
+                    pass
+            except Exception as e:
+                logger.debug("Stream consumer wait before queued message failed: %s", e)
+        _previewed = bool(result.get("response_previewed"))
+        _already_streamed = bool(
+            (_sc and getattr(_sc, "final_response_sent", False))
+            or _previewed
+            or (_sc and getattr(_sc, "final_content_delivered", False))
+        )
+        first_response = result.get("final_response", "")
+        if first_response and not _already_streamed:
+            try:
+                logger.info(
+                    "Queued follow-up for session %s: final stream delivery not confirmed; sending first response before continuing.",
+                    session_key or "?",
+                )
+                await adapter.send(
+                    source.chat_id,
+                    first_response,
+                    metadata=_status_thread_metadata,
+                )
+            except Exception as e:
+                logger.warning("Failed to send first response before queued message: %s", e)
+        elif first_response:
+            logger.info(
+                "Queued follow-up for session %s: skipping resend because final streamed delivery was confirmed.",
+                session_key or "?",
+            )
+        # Release deferred bg-review notifications now that the
+        # first response has been delivered.  Pop from the
+        # adapter's callback dict (prevents double-fire in
+        # base.py's finally block) and call it.
+        if getattr(type(adapter), "pop_post_delivery_callback", None) is not None:
+            _bg_cb = adapter.pop_post_delivery_callback(
+                session_key,
+                generation=run_generation,
+            )
+            if callable(_bg_cb):
+                try:
+                    _bg_result = _bg_cb()
+                    if inspect.isawaitable(_bg_result):
+                        await _bg_result
+                except Exception:
+                    pass
+        elif adapter and hasattr(adapter, "_post_delivery_callbacks"):
+            _bg_cb = adapter._post_delivery_callbacks.pop(session_key, None)
+            if callable(_bg_cb):
+                try:
+                    _bg_result = _bg_cb()
+                    if inspect.isawaitable(_bg_result):
+                        await _bg_result
+                except Exception:
+                    pass
+
+    async def _run_followup_turn(
+        self, pending_event: Any, pending: str, adapter: Any, result: dict, response: Any,
+        context_prompt: str, history: List[Dict[str, Any]], source: SessionSource, session_id: str,
+        session_key: str, run_generation: Optional[int], _interrupt_depth: int,
+        result_holder: list, stream_consumer_holder: list, stream_task: Any,
+        _status_thread_metadata: Any,
+    ) -> Any:
+        """Run the next turn with the message that arrived during this one."""
+        logger.debug("Processing pending message: '%s...'", pending[:40])
+
+        # Clear the adapter's interrupt event so the next _run_agent call
+        # doesn't immediately re-trigger the interrupt before the new agent
+        # even makes its first API call (this was causing an infinite loop).
+        if adapter and hasattr(adapter, '_active_sessions') and session_key and session_key in adapter._active_sessions:
+            adapter._active_sessions[session_key].clear()
+
+        # Cap recursion depth to prevent resource exhaustion when the
+        # user sends multiple messages while the agent keeps failing. (#816)
+        if _interrupt_depth >= self._MAX_INTERRUPT_DEPTH:
+            logger.warning(
+                "Interrupt recursion depth %d reached for session %s — "
+                "queueing message instead of recursing.",
+                _interrupt_depth, session_key,
+            )
+            adapter = self.adapters.get(source.platform)
+            if adapter and pending_event:
+                merge_pending_message_event(adapter._pending_messages, session_key, pending_event)
+            elif adapter and hasattr(adapter, 'queue_message'):
+                adapter.queue_message(session_key, pending)
+            return result_holder[0] or {"final_response": response, "messages": history}
+
+        was_interrupted = result.get("interrupted")
+        if not was_interrupted:
+            await self._deliver_before_followup(
+                source, session_key, run_generation, adapter, result, stream_consumer_holder,
+                stream_task, _status_thread_metadata,
+            )
+        # else: interrupted — discard the interrupted response ("Operation
+        # interrupted." is just noise; the user already knows they sent a
+        # new message).
+
+        updated_history = result.get("messages", history)
+        next_source = source
+        next_message = pending
+        next_message_id = None
+        next_channel_prompt = None
+        if pending_event is not None:
+            next_source = getattr(pending_event, "source", None) or source
+            if self._is_goal_continuation_event(pending_event) and not self._goal_still_active_for_session(session_id):
+                logger.info(
+                    "Discarding stale goal continuation for session %s — goal is no longer active",
+                    session_key or "?",
+                )
+                return result
+            next_message = await self._prepare_inbound_message_text(
+                event=pending_event,
+                source=next_source,
+                history=updated_history,
+            )
+            if next_message is None:
+                return result
+            next_message_id = self._reply_anchor_for_event(pending_event)
+            next_channel_prompt = getattr(pending_event, "channel_prompt", None)
+
+        # Restart typing indicator so the user sees activity while
+        # the follow-up turn runs.  The outer _process_message_background
+        # typing task is still alive but may be stale.
+        _followup_adapter = self.adapters.get(source.platform)
+        if _followup_adapter:
+            try:
+                await _followup_adapter.send_typing(
+                    source.chat_id,
+                    metadata=_status_thread_metadata,
+                )
+            except Exception:
+                pass
+
+        followup_result = await self._run_agent(
+            message=next_message,
+            context_prompt=context_prompt,
+            history=updated_history,
+            source=next_source,
+            session_id=session_id,
+            session_key=session_key,
+            run_generation=run_generation,
+            _interrupt_depth=_interrupt_depth + 1,
+            event_message_id=next_message_id,
+            channel_prompt=next_channel_prompt,
+        )
+        return _preserve_queued_followup_history_offset(result, followup_result)
+
+    def _take_followup_message(
+        self, session_key: str, adapter: Any, result: Any,
+    ) -> tuple:
+        """The message to run next, if any: queued, interrupting, or a late /steer."""
+        # Get pending message from adapter.
+        # Use session_key (not source.chat_id) to match adapter's storage keys.
+        pending_event = None
+        pending = None
+        if result and adapter and session_key:
+            pending_event = _dequeue_pending_event(adapter, session_key)
+            # /queue overflow: after consuming the adapter's "next-up"
+            # slot, promote the next queued event into it so the
+            # recursive run's drain will see it.  This keeps the slot
+            # occupied for the full FIFO chain, which (a) preserves
+            # order, and (b) causes any mid-chain /queue to correctly
+            # route to overflow rather than jumping the queue.
+            pending_event = self._promote_queued_event(session_key, adapter, pending_event)
+            if result.get("interrupted") and not pending_event and result.get("interrupt_message"):
+                interrupt_message = result.get("interrupt_message")
+                if _is_control_interrupt_message(interrupt_message):
+                    logger.info(
+                        "Ignoring control interrupt message for session %s: %s",
+                        session_key or "?",
+                        interrupt_message,
+                    )
+                else:
+                    pending = interrupt_message
+            elif pending_event:
+                pending = pending_event.text or _build_media_placeholder(pending_event)
+                logger.debug("Processing queued message after agent completion: '%s...'", pending[:40])
+
+        # Leftover /steer: if a steer arrived after the last tool batch
+        # (e.g. during the final API call), the agent couldn't inject it
+        # and returned it in result["pending_steer"]. Deliver it as the
+        # next user turn so it isn't silently dropped.
+        if result and not pending and not pending_event:
+            _leftover_steer = result.get("pending_steer")
+            if _leftover_steer:
+                pending = _leftover_steer
+                logger.debug("Delivering leftover /steer as next turn: '%s...'", pending[:40])
+
+        # Safety net: if the pending text is a slash command (e.g. "/stop",
+        # "/new"), discard it — commands should never be passed to the agent
+        # as user input.  The primary fix is in base.py (commands bypass the
+        # active-session guard), but this catches edge cases where command
+        # text leaks through the interrupt_message fallback.
+        if pending and pending.strip().startswith("/"):
+            _pending_parts = pending.strip().split(None, 1)
+            _pending_cmd_word = _pending_parts[0][1:].lower() if _pending_parts else ""
+            if _pending_cmd_word:
+                try:
+                    from janus_cli.commands import resolve_command as _rc_pending
+                    if _rc_pending(_pending_cmd_word):
+                        logger.info(
+                            "Discarding command '/%s' from pending queue — "
+                            "commands must not be passed as agent input",
+                            _pending_cmd_word,
+                        )
+                        pending_event = None
+                        pending = None
+                except Exception:
+                    pass
+
+        if self._draining and (pending_event or pending):
+            logger.info(
+                "Discarding pending follow-up for session %s during gateway %s",
+                session_key or "?",
+                self._status_action_label(),
+            )
+            pending_event = None
+            pending = None
+
+        return pending_event, pending
+
+    def _evict_agent_on_fallback_model(
+        self, session_key: str, agent_holder: list, result_holder: list,
+    ) -> None:
+        """Drop the cached agent if this run moved to a fallback model."""
+        # Track fallback model state: if the agent switched to a
+        # fallback model during this run, persist it so /model shows
+        # the actually-active model instead of the config default.
+        # Skip eviction when the run failed — evicting a failed agent
+        # forces MCP reinit on the next message for no benefit (the
+        # same error will recur).  This was the root cause of #7130:
+        # a bad model ID triggered fallback → eviction → recreation →
+        # MCP reinit → same 400 → loop, burning 91% CPU for hours.
+        _agent = agent_holder[0]
+        _result_for_fb = result_holder[0]
+        _run_failed = _result_for_fb.get("failed") if _result_for_fb else False
+        if _agent is not None and hasattr(_agent, 'model') and not _run_failed:
+            _cfg_model = _resolve_gateway_model()
+            if _agent.model != _cfg_model and not self._is_intentional_model_switch(session_key, _agent.model):
+                # Fallback activated on a successful run — evict cached
+                # agent so the next message retries the primary model.
+                self._evict_cached_agent(session_key)
+
+    @staticmethod
+    def _stop_idle_agent(
+        session_key: str, agent_holder: list, result_holder: list, tools_holder: list,
+        _agent_timeout: float,
+    ) -> dict:
+        """Interrupt an agent that has been idle too long; returns what to tell the user."""
+        # Build a diagnostic summary from the agent's activity tracker.
+        _timed_out_agent = agent_holder[0]
+        _activity = {}
+        if _timed_out_agent and hasattr(_timed_out_agent, "get_activity_summary"):
+            try:
+                _activity = _timed_out_agent.get_activity_summary()
+            except Exception:
+                pass
+
+        _last_desc = _activity.get("last_activity_desc", "unknown")
+        _secs_ago = _activity.get("seconds_since_activity", 0)
+        _cur_tool = _activity.get("current_tool")
+        _iter_n = _activity.get("api_call_count", 0)
+        _iter_max = _activity.get("max_iterations", 0)
+
+        logger.error(
+            "Agent idle for %.0fs (timeout %.0fs) in session %s "
+            "| last_activity=%s | iteration=%s/%s | tool=%s",
+            _secs_ago, _agent_timeout, session_key,
+            _last_desc, _iter_n, _iter_max,
+            _cur_tool or "none",
+        )
+
+        # Interrupt the agent if it's still running so the thread
+        # pool worker is freed.
+        if _timed_out_agent and hasattr(_timed_out_agent, "interrupt"):
+            _timed_out_agent.interrupt(_INTERRUPT_REASON_TIMEOUT)
+
+        _timeout_mins = int(_agent_timeout // 60) or 1
+
+        # Construct a user-facing message with diagnostic context.
+        _diag_lines = [
+            f"⏱️ Agent inactive for {_timeout_mins} min — no tool calls "
+            f"or API responses."
+        ]
+        if _cur_tool:
+            _diag_lines.append(
+                f"The agent appears stuck on tool `{_cur_tool}` "
+                f"({_secs_ago:.0f}s since last activity, "
+                f"iteration {_iter_n}/{_iter_max})."
+            )
+        else:
+            _diag_lines.append(
+                f"Last activity: {_last_desc} ({_secs_ago:.0f}s ago, "
+                f"iteration {_iter_n}/{_iter_max}). "
+                "The agent may have been waiting on an API response."
+            )
+        _diag_lines.append(
+            "To increase the limit, set agent.gateway_timeout in config.yaml "
+            "(value in seconds, 0 = no limit) and restart the gateway.\n"
+            "Try again, or use /reset to start fresh."
+        )
+
+        response = {
+            "final_response": "\n".join(_diag_lines),
+            "messages": result_holder[0].get("messages", []) if result_holder[0] else [],
+            "api_calls": _iter_n,
+            "tools": tools_holder[0] or [],
+            "history_offset": 0,
+            "failed": True,
+        }
+
+        return response
+
+    async def _wait_for_agent(
+        self, run_sync: Callable[[], Any], source: SessionSource, session_key: str, agent_holder: list,
+        _interrupt_detected: asyncio.Event, interrupt_monitor: Any, _status_thread_metadata: Any,
+    ) -> tuple:
+        """Run the agent in a worker thread until it finishes or is idle for too long."""
+        # Run in thread pool to not block.  Use an *inactivity*-based
+        # timeout instead of a wall-clock limit: the agent can run for
+        # hours if it's actively calling tools / receiving stream tokens,
+        # but a hung API call or stuck tool with no activity for the
+        # configured duration is caught and killed.  (#4815)
+        #
+        # Config: agent.gateway_timeout in config.yaml, or
+        # JANUS_AGENT_TIMEOUT env var (env var takes precedence).
+        # Default 1800s (30 min inactivity).  0 = unlimited.
+        _agent_timeout_raw = _float_env("JANUS_AGENT_TIMEOUT", 1800)
+        _agent_timeout = _agent_timeout_raw if _agent_timeout_raw > 0 else None
+        _agent_warning_raw = _float_env("JANUS_AGENT_TIMEOUT_WARNING", 900)
+        _agent_warning = _agent_warning_raw if _agent_warning_raw > 0 else None
+        _warning_fired = False
+        _executor_task = asyncio.ensure_future(
+            self._run_in_executor_with_context(run_sync)
+        )
+
+        _inactivity_timeout = False
+        _POLL_INTERVAL = 5.0
+
+        if _agent_timeout is None:
+            # Unlimited — still poll periodically for backup interrupt
+            # detection in case monitor_for_interrupt() silently died.
+            response = None
+            while True:
+                done, _ = await asyncio.wait(
+                    {_executor_task}, timeout=_POLL_INTERVAL
+                )
+                if done:
+                    response = _executor_task.result()
+                    break
+                # Backup interrupt check: if the monitor task died or
+                # missed the interrupt, catch it here.
+                if not _interrupt_detected.is_set() and session_key:
+                    _backup_adapter = self.adapters.get(source.platform)
+                    _backup_agent = agent_holder[0]
+                    if (_backup_adapter and _backup_agent
+                            and hasattr(_backup_adapter, 'has_pending_interrupt')
+                            and _backup_adapter.has_pending_interrupt(session_key)):
+                        _bp_event = _backup_adapter._pending_messages.get(session_key)
+                        _bp_text = _bp_event.text if _bp_event else None
+                        logger.info(
+                            "Backup interrupt detected for session %s "
+                            "(monitor task state: %s)",
+                            session_key,
+                            "done" if interrupt_monitor.done() else "running",
+                        )
+                        _backup_agent.interrupt(_bp_text)
+                        _interrupt_detected.set()
+        else:
+            # Poll loop: check the agent's built-in activity tracker
+            # (updated by _touch_activity() on every tool call, API
+            # call, and stream delta) every few seconds.
+            response = None
+            while True:
+                done, _ = await asyncio.wait(
+                    {_executor_task}, timeout=_POLL_INTERVAL
+                )
+                if done:
+                    response = _executor_task.result()
+                    break
+                # Agent still running — check inactivity.
+                _agent_ref = agent_holder[0]
+                _idle_secs = 0.0
+                if _agent_ref and hasattr(_agent_ref, "get_activity_summary"):
+                    try:
+                        _act = _agent_ref.get_activity_summary()
+                        _idle_secs = _act.get("seconds_since_activity", 0.0)
+                    except Exception:
+                        pass
+                # Staged warning: fire once before escalating to full timeout.
+                if (not _warning_fired and _agent_warning is not None
+                        and _idle_secs >= _agent_warning):
+                    _warning_fired = True
+                    _warn_adapter = self.adapters.get(source.platform)
+                    if _warn_adapter:
+                        _elapsed_warn = int(_agent_warning // 60) or 1
+                        _remaining_mins = int((_agent_timeout - _agent_warning) // 60) or 1
+                        try:
+                            await _warn_adapter.send(
+                                source.chat_id,
+                                f"⚠️ No activity for {_elapsed_warn} min. "
+                                f"If the agent does not respond soon, it will "
+                                f"be timed out in {_remaining_mins} min. "
+                                f"You can continue waiting or use /reset.",
+                                metadata=_status_thread_metadata,
+                            )
+                        except Exception as _warn_err:
+                            logger.debug("Inactivity warning send error: %s", _warn_err)
+                if _idle_secs >= _agent_timeout:
+                    _inactivity_timeout = True
+                    break
+                # Backup interrupt check (same as unlimited path).
+                if not _interrupt_detected.is_set() and session_key:
+                    _backup_adapter = self.adapters.get(source.platform)
+                    _backup_agent = agent_holder[0]
+                    if (_backup_adapter and _backup_agent
+                            and hasattr(_backup_adapter, 'has_pending_interrupt')
+                            and _backup_adapter.has_pending_interrupt(session_key)):
+                        _bp_event = _backup_adapter._pending_messages.get(session_key)
+                        _bp_text = _bp_event.text if _bp_event else None
+                        logger.info(
+                            "Backup interrupt detected for session %s "
+                            "(monitor task state: %s)",
+                            session_key,
+                            "done" if interrupt_monitor.done() else "running",
+                        )
+                        _backup_agent.interrupt(_bp_text)
+                        _interrupt_detected.set()
+
+        return response, _inactivity_timeout, _agent_timeout
+
     async def _run_agent(
         self,
         message: str,
@@ -18248,470 +18757,35 @@ class GatewayRunner:
         )
 
         try:
-            # Run in thread pool to not block.  Use an *inactivity*-based
-            # timeout instead of a wall-clock limit: the agent can run for
-            # hours if it's actively calling tools / receiving stream tokens,
-            # but a hung API call or stuck tool with no activity for the
-            # configured duration is caught and killed.  (#4815)
-            #
-            # Config: agent.gateway_timeout in config.yaml, or
-            # JANUS_AGENT_TIMEOUT env var (env var takes precedence).
-            # Default 1800s (30 min inactivity).  0 = unlimited.
-            _agent_timeout_raw = _float_env("JANUS_AGENT_TIMEOUT", 1800)
-            _agent_timeout = _agent_timeout_raw if _agent_timeout_raw > 0 else None
-            _agent_warning_raw = _float_env("JANUS_AGENT_TIMEOUT_WARNING", 900)
-            _agent_warning = _agent_warning_raw if _agent_warning_raw > 0 else None
-            _warning_fired = False
-            _executor_task = asyncio.ensure_future(
-                self._run_in_executor_with_context(run_sync)
+            response, _inactivity_timeout, _agent_timeout = await self._wait_for_agent(
+                run_sync, source, session_key, agent_holder, _interrupt_detected, interrupt_monitor,
+                _status_thread_metadata,
             )
 
-            _inactivity_timeout = False
-            _POLL_INTERVAL = 5.0
-
-            if _agent_timeout is None:
-                # Unlimited — still poll periodically for backup interrupt
-                # detection in case monitor_for_interrupt() silently died.
-                response = None
-                while True:
-                    done, _ = await asyncio.wait(
-                        {_executor_task}, timeout=_POLL_INTERVAL
-                    )
-                    if done:
-                        response = _executor_task.result()
-                        break
-                    # Backup interrupt check: if the monitor task died or
-                    # missed the interrupt, catch it here.
-                    if not _interrupt_detected.is_set() and session_key:
-                        _backup_adapter = self.adapters.get(source.platform)
-                        _backup_agent = agent_holder[0]
-                        if (_backup_adapter and _backup_agent
-                                and hasattr(_backup_adapter, 'has_pending_interrupt')
-                                and _backup_adapter.has_pending_interrupt(session_key)):
-                            _bp_event = _backup_adapter._pending_messages.get(session_key)
-                            _bp_text = _bp_event.text if _bp_event else None
-                            logger.info(
-                                "Backup interrupt detected for session %s "
-                                "(monitor task state: %s)",
-                                session_key,
-                                "done" if interrupt_monitor.done() else "running",
-                            )
-                            _backup_agent.interrupt(_bp_text)
-                            _interrupt_detected.set()
-            else:
-                # Poll loop: check the agent's built-in activity tracker
-                # (updated by _touch_activity() on every tool call, API
-                # call, and stream delta) every few seconds.
-                response = None
-                while True:
-                    done, _ = await asyncio.wait(
-                        {_executor_task}, timeout=_POLL_INTERVAL
-                    )
-                    if done:
-                        response = _executor_task.result()
-                        break
-                    # Agent still running — check inactivity.
-                    _agent_ref = agent_holder[0]
-                    _idle_secs = 0.0
-                    if _agent_ref and hasattr(_agent_ref, "get_activity_summary"):
-                        try:
-                            _act = _agent_ref.get_activity_summary()
-                            _idle_secs = _act.get("seconds_since_activity", 0.0)
-                        except Exception:
-                            pass
-                    # Staged warning: fire once before escalating to full timeout.
-                    if (not _warning_fired and _agent_warning is not None
-                            and _idle_secs >= _agent_warning):
-                        _warning_fired = True
-                        _warn_adapter = self.adapters.get(source.platform)
-                        if _warn_adapter:
-                            _elapsed_warn = int(_agent_warning // 60) or 1
-                            _remaining_mins = int((_agent_timeout - _agent_warning) // 60) or 1
-                            try:
-                                await _warn_adapter.send(
-                                    source.chat_id,
-                                    f"⚠️ No activity for {_elapsed_warn} min. "
-                                    f"If the agent does not respond soon, it will "
-                                    f"be timed out in {_remaining_mins} min. "
-                                    f"You can continue waiting or use /reset.",
-                                    metadata=_status_thread_metadata,
-                                )
-                            except Exception as _warn_err:
-                                logger.debug("Inactivity warning send error: %s", _warn_err)
-                    if _idle_secs >= _agent_timeout:
-                        _inactivity_timeout = True
-                        break
-                    # Backup interrupt check (same as unlimited path).
-                    if not _interrupt_detected.is_set() and session_key:
-                        _backup_adapter = self.adapters.get(source.platform)
-                        _backup_agent = agent_holder[0]
-                        if (_backup_adapter and _backup_agent
-                                and hasattr(_backup_adapter, 'has_pending_interrupt')
-                                and _backup_adapter.has_pending_interrupt(session_key)):
-                            _bp_event = _backup_adapter._pending_messages.get(session_key)
-                            _bp_text = _bp_event.text if _bp_event else None
-                            logger.info(
-                                "Backup interrupt detected for session %s "
-                                "(monitor task state: %s)",
-                                session_key,
-                                "done" if interrupt_monitor.done() else "running",
-                            )
-                            _backup_agent.interrupt(_bp_text)
-                            _interrupt_detected.set()
-
             if _inactivity_timeout:
-                # Build a diagnostic summary from the agent's activity tracker.
-                _timed_out_agent = agent_holder[0]
-                _activity = {}
-                if _timed_out_agent and hasattr(_timed_out_agent, "get_activity_summary"):
-                    try:
-                        _activity = _timed_out_agent.get_activity_summary()
-                    except Exception:
-                        pass
-
-                _last_desc = _activity.get("last_activity_desc", "unknown")
-                _secs_ago = _activity.get("seconds_since_activity", 0)
-                _cur_tool = _activity.get("current_tool")
-                _iter_n = _activity.get("api_call_count", 0)
-                _iter_max = _activity.get("max_iterations", 0)
-
-                logger.error(
-                    "Agent idle for %.0fs (timeout %.0fs) in session %s "
-                    "| last_activity=%s | iteration=%s/%s | tool=%s",
-                    _secs_ago, _agent_timeout, session_key,
-                    _last_desc, _iter_n, _iter_max,
-                    _cur_tool or "none",
+                response = self._stop_idle_agent(
+                    session_key, agent_holder, result_holder, tools_holder, _agent_timeout
                 )
 
-                # Interrupt the agent if it's still running so the thread
-                # pool worker is freed.
-                if _timed_out_agent and hasattr(_timed_out_agent, "interrupt"):
-                    _timed_out_agent.interrupt(_INTERRUPT_REASON_TIMEOUT)
-
-                _timeout_mins = int(_agent_timeout // 60) or 1
-
-                # Construct a user-facing message with diagnostic context.
-                _diag_lines = [
-                    f"⏱️ Agent inactive for {_timeout_mins} min — no tool calls "
-                    f"or API responses."
-                ]
-                if _cur_tool:
-                    _diag_lines.append(
-                        f"The agent appears stuck on tool `{_cur_tool}` "
-                        f"({_secs_ago:.0f}s since last activity, "
-                        f"iteration {_iter_n}/{_iter_max})."
-                    )
-                else:
-                    _diag_lines.append(
-                        f"Last activity: {_last_desc} ({_secs_ago:.0f}s ago, "
-                        f"iteration {_iter_n}/{_iter_max}). "
-                        "The agent may have been waiting on an API response."
-                    )
-                _diag_lines.append(
-                    "To increase the limit, set agent.gateway_timeout in config.yaml "
-                    "(value in seconds, 0 = no limit) and restart the gateway.\n"
-                    "Try again, or use /reset to start fresh."
-                )
-
-                response = {
-                    "final_response": "\n".join(_diag_lines),
-                    "messages": result_holder[0].get("messages", []) if result_holder[0] else [],
-                    "api_calls": _iter_n,
-                    "tools": tools_holder[0] or [],
-                    "history_offset": 0,
-                    "failed": True,
-                }
-
-            # Track fallback model state: if the agent switched to a
-            # fallback model during this run, persist it so /model shows
-            # the actually-active model instead of the config default.
-            # Skip eviction when the run failed — evicting a failed agent
-            # forces MCP reinit on the next message for no benefit (the
-            # same error will recur).  This was the root cause of #7130:
-            # a bad model ID triggered fallback → eviction → recreation →
-            # MCP reinit → same 400 → loop, burning 91% CPU for hours.
-            _agent = agent_holder[0]
-            _result_for_fb = result_holder[0]
-            _run_failed = _result_for_fb.get("failed") if _result_for_fb else False
-            if _agent is not None and hasattr(_agent, 'model') and not _run_failed:
-                _cfg_model = _resolve_gateway_model()
-                if _agent.model != _cfg_model and not self._is_intentional_model_switch(session_key, _agent.model):
-                    # Fallback activated on a successful run — evict cached
-                    # agent so the next message retries the primary model.
-                    self._evict_cached_agent(session_key)
+            self._evict_agent_on_fallback_model(session_key, agent_holder, result_holder)
 
             # Check if we were interrupted OR have a queued message (/queue).
             result = result_holder[0]
             adapter = self.adapters.get(source.platform)
             
-            # Get pending message from adapter.
-            # Use session_key (not source.chat_id) to match adapter's storage keys.
-            pending_event = None
-            pending = None
-            if result and adapter and session_key:
-                pending_event = _dequeue_pending_event(adapter, session_key)
-                # /queue overflow: after consuming the adapter's "next-up"
-                # slot, promote the next queued event into it so the
-                # recursive run's drain will see it.  This keeps the slot
-                # occupied for the full FIFO chain, which (a) preserves
-                # order, and (b) causes any mid-chain /queue to correctly
-                # route to overflow rather than jumping the queue.
-                pending_event = self._promote_queued_event(session_key, adapter, pending_event)
-                if result.get("interrupted") and not pending_event and result.get("interrupt_message"):
-                    interrupt_message = result.get("interrupt_message")
-                    if _is_control_interrupt_message(interrupt_message):
-                        logger.info(
-                            "Ignoring control interrupt message for session %s: %s",
-                            session_key or "?",
-                            interrupt_message,
-                        )
-                    else:
-                        pending = interrupt_message
-                elif pending_event:
-                    pending = pending_event.text or _build_media_placeholder(pending_event)
-                    logger.debug("Processing queued message after agent completion: '%s...'", pending[:40])
-
-            # Leftover /steer: if a steer arrived after the last tool batch
-            # (e.g. during the final API call), the agent couldn't inject it
-            # and returned it in result["pending_steer"]. Deliver it as the
-            # next user turn so it isn't silently dropped.
-            if result and not pending and not pending_event:
-                _leftover_steer = result.get("pending_steer")
-                if _leftover_steer:
-                    pending = _leftover_steer
-                    logger.debug("Delivering leftover /steer as next turn: '%s...'", pending[:40])
-
-            # Safety net: if the pending text is a slash command (e.g. "/stop",
-            # "/new"), discard it — commands should never be passed to the agent
-            # as user input.  The primary fix is in base.py (commands bypass the
-            # active-session guard), but this catches edge cases where command
-            # text leaks through the interrupt_message fallback.
-            if pending and pending.strip().startswith("/"):
-                _pending_parts = pending.strip().split(None, 1)
-                _pending_cmd_word = _pending_parts[0][1:].lower() if _pending_parts else ""
-                if _pending_cmd_word:
-                    try:
-                        from janus_cli.commands import resolve_command as _rc_pending
-                        if _rc_pending(_pending_cmd_word):
-                            logger.info(
-                                "Discarding command '/%s' from pending queue — "
-                                "commands must not be passed as agent input",
-                                _pending_cmd_word,
-                            )
-                            pending_event = None
-                            pending = None
-                    except Exception:
-                        pass
-
-            if self._draining and (pending_event or pending):
-                logger.info(
-                    "Discarding pending follow-up for session %s during gateway %s",
-                    session_key or "?",
-                    self._status_action_label(),
-                )
-                pending_event = None
-                pending = None
+            pending_event, pending = self._take_followup_message(session_key, adapter, result)
 
             if pending_event or pending:
-                logger.debug("Processing pending message: '%s...'", pending[:40])
-
-                # Clear the adapter's interrupt event so the next _run_agent call
-                # doesn't immediately re-trigger the interrupt before the new agent
-                # even makes its first API call (this was causing an infinite loop).
-                if adapter and hasattr(adapter, '_active_sessions') and session_key and session_key in adapter._active_sessions:
-                    adapter._active_sessions[session_key].clear()
-
-                # Cap recursion depth to prevent resource exhaustion when the
-                # user sends multiple messages while the agent keeps failing. (#816)
-                if _interrupt_depth >= self._MAX_INTERRUPT_DEPTH:
-                    logger.warning(
-                        "Interrupt recursion depth %d reached for session %s — "
-                        "queueing message instead of recursing.",
-                        _interrupt_depth, session_key,
-                    )
-                    adapter = self.adapters.get(source.platform)
-                    if adapter and pending_event:
-                        merge_pending_message_event(adapter._pending_messages, session_key, pending_event)
-                    elif adapter and hasattr(adapter, 'queue_message'):
-                        adapter.queue_message(session_key, pending)
-                    return result_holder[0] or {"final_response": response, "messages": history}
-
-                was_interrupted = result.get("interrupted")
-                if not was_interrupted:
-                    # Queued message after normal completion — deliver the first
-                    # response before processing the queued follow-up.
-                    # Skip if streaming already delivered it.
-                    _sc = stream_consumer_holder[0]
-                    if _sc and stream_task:
-                        try:
-                            await asyncio.wait_for(stream_task, timeout=5.0)
-                        except (asyncio.TimeoutError, asyncio.CancelledError):
-                            stream_task.cancel()
-                            try:
-                                await stream_task
-                            except asyncio.CancelledError:
-                                pass
-                        except Exception as e:
-                            logger.debug("Stream consumer wait before queued message failed: %s", e)
-                    _previewed = bool(result.get("response_previewed"))
-                    _already_streamed = bool(
-                        (_sc and getattr(_sc, "final_response_sent", False))
-                        or _previewed
-                        or (_sc and getattr(_sc, "final_content_delivered", False))
-                    )
-                    first_response = result.get("final_response", "")
-                    if first_response and not _already_streamed:
-                        try:
-                            logger.info(
-                                "Queued follow-up for session %s: final stream delivery not confirmed; sending first response before continuing.",
-                                session_key or "?",
-                            )
-                            await adapter.send(
-                                source.chat_id,
-                                first_response,
-                                metadata=_status_thread_metadata,
-                            )
-                        except Exception as e:
-                            logger.warning("Failed to send first response before queued message: %s", e)
-                    elif first_response:
-                        logger.info(
-                            "Queued follow-up for session %s: skipping resend because final streamed delivery was confirmed.",
-                            session_key or "?",
-                        )
-                    # Release deferred bg-review notifications now that the
-                    # first response has been delivered.  Pop from the
-                    # adapter's callback dict (prevents double-fire in
-                    # base.py's finally block) and call it.
-                    if getattr(type(adapter), "pop_post_delivery_callback", None) is not None:
-                        _bg_cb = adapter.pop_post_delivery_callback(
-                            session_key,
-                            generation=run_generation,
-                        )
-                        if callable(_bg_cb):
-                            try:
-                                _bg_result = _bg_cb()
-                                if inspect.isawaitable(_bg_result):
-                                    await _bg_result
-                            except Exception:
-                                pass
-                    elif adapter and hasattr(adapter, "_post_delivery_callbacks"):
-                        _bg_cb = adapter._post_delivery_callbacks.pop(session_key, None)
-                        if callable(_bg_cb):
-                            try:
-                                _bg_result = _bg_cb()
-                                if inspect.isawaitable(_bg_result):
-                                    await _bg_result
-                            except Exception:
-                                pass
-                # else: interrupted — discard the interrupted response ("Operation
-                # interrupted." is just noise; the user already knows they sent a
-                # new message).
-
-                updated_history = result.get("messages", history)
-                next_source = source
-                next_message = pending
-                next_message_id = None
-                next_channel_prompt = None
-                if pending_event is not None:
-                    next_source = getattr(pending_event, "source", None) or source
-                    if self._is_goal_continuation_event(pending_event) and not self._goal_still_active_for_session(session_id):
-                        logger.info(
-                            "Discarding stale goal continuation for session %s — goal is no longer active",
-                            session_key or "?",
-                        )
-                        return result
-                    next_message = await self._prepare_inbound_message_text(
-                        event=pending_event,
-                        source=next_source,
-                        history=updated_history,
-                    )
-                    if next_message is None:
-                        return result
-                    next_message_id = self._reply_anchor_for_event(pending_event)
-                    next_channel_prompt = getattr(pending_event, "channel_prompt", None)
-
-                # Restart typing indicator so the user sees activity while
-                # the follow-up turn runs.  The outer _process_message_background
-                # typing task is still alive but may be stale.
-                _followup_adapter = self.adapters.get(source.platform)
-                if _followup_adapter:
-                    try:
-                        await _followup_adapter.send_typing(
-                            source.chat_id,
-                            metadata=_status_thread_metadata,
-                        )
-                    except Exception:
-                        pass
-
-                followup_result = await self._run_agent(
-                    message=next_message,
-                    context_prompt=context_prompt,
-                    history=updated_history,
-                    source=next_source,
-                    session_id=session_id,
-                    session_key=session_key,
-                    run_generation=run_generation,
-                    _interrupt_depth=_interrupt_depth + 1,
-                    event_message_id=next_message_id,
-                    channel_prompt=next_channel_prompt,
+                return await self._run_followup_turn(
+                    pending_event, pending, adapter, result, response, context_prompt, history, source,
+                    session_id, session_key, run_generation, _interrupt_depth, result_holder,
+                    stream_consumer_holder, stream_task, _status_thread_metadata,
                 )
-                return _preserve_queued_followup_history_offset(result, followup_result)
         finally:
-            # Stop progress sender, interrupt monitor, and notification task
-            if progress_task:
-                progress_task.cancel()
-            interrupt_monitor.cancel()
-            _notify_task.cancel()
-
-            # Wait for stream consumer to finish its final edit
-            if stream_task:
-                # If the agent never created a stream consumer (e.g. non-
-                # streaming code path, or a test stub returning synchronously)
-                # there is nothing to flush — cancel immediately instead of
-                # waiting out the 5s timeout on a task that's just polling for
-                # a consumer that will never arrive.  This was a 5-second
-                # cost per non-streaming test run.
-                _has_stream_consumer = (
-                    stream_consumer_holder
-                    and stream_consumer_holder[0] is not None
-                )
-                if not _has_stream_consumer:
-                    stream_task.cancel()
-                    try:
-                        await stream_task
-                    except asyncio.CancelledError:
-                        pass
-                else:
-                    try:
-                        await asyncio.wait_for(stream_task, timeout=5.0)
-                    except (asyncio.TimeoutError, asyncio.CancelledError):
-                        stream_task.cancel()
-                        try:
-                            await stream_task
-                        except asyncio.CancelledError:
-                            pass
-            
-            # Clean up tracking
-            tracking_task.cancel()
-            if session_key:
-                # Only release the slot if this run's generation still owns
-                # it.  A /stop or /new that bumped the generation while we
-                # were unwinding has already installed its own state; this
-                # guard prevents an old run from clobbering it on the way
-                # out.
-                self._release_running_agent_state(
-                    session_key, run_generation=run_generation
-                )
-            if self._draining:
-                self._update_runtime_status("draining")
-            
-            # Wait for cancelled tasks
-            for task in [progress_task, interrupt_monitor, tracking_task, _notify_task]:
-                if task:
-                    try:
-                        await task
-                    except asyncio.CancelledError:
-                        pass
+            await self._stop_turn_tasks(
+                session_key, run_generation, stream_consumer_holder, progress_task, stream_task,
+                tracking_task, interrupt_monitor, _notify_task,
+            )
 
         # If streaming already delivered the response, mark it so the
         # caller's send() is skipped (avoiding duplicate messages).
