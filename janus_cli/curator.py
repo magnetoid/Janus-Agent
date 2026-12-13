@@ -10,10 +10,33 @@ the argparse subparsers on demand.
 from __future__ import annotations
 
 import argparse
+import io
+import shlex
 import sys
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
+
+
+# Where output goes for a command run from a chat; unset means the terminal.
+# Not redirect_stdout: that swaps the streams of the whole process, and so does
+# the review thread that ``run`` leaves behind. A thread starts without this.
+_chat_output: ContextVar[Optional[io.StringIO]] = ContextVar("curator_chat_output", default=None)
+
+
+def _echo(*args, file=None) -> None:
+    """``print``, or into the chat reply when the command came from a chat."""
+    chat = _chat_output.get()
+    print(*args, file=file if chat is None else chat)
+
+
+class _Parser(argparse.ArgumentParser):
+    """Sends help and usage errors the same way as all other output."""
+
+    def _print_message(self, message, file=None):
+        chat = _chat_output.get()
+        super()._print_message(message, file if chat is None else chat)
 
 
 def _fmt_ts(ts: Optional[str]) -> str:
@@ -52,35 +75,35 @@ def _cmd_status(args) -> int:
         "PAUSED" if paused else
         "DISABLED"
     )
-    print(f"curator: {status_line}")
-    print(f"  runs:           {runs}")
-    print(f"  last run:       {_fmt_ts(last_run)}")
+    _echo(f"curator: {status_line}")
+    _echo(f"  runs:           {runs}")
+    _echo(f"  last run:       {_fmt_ts(last_run)}")
     # Summary may be multi-line when the curator archived skills (the rename
     # map gets appended as `name → umbrella` lines). Indent continuation
     # lines so the block reads as one logical field.
     if "\n" in summary:
         first, *rest = summary.splitlines()
-        print(f"  last summary:   {first}")
+        _echo(f"  last summary:   {first}")
         for line in rest:
-            print(f"                  {line}")
+            _echo(f"                  {line}")
     else:
-        print(f"  last summary:   {summary}")
+        _echo(f"  last summary:   {summary}")
     _report = state.get("last_report_path")
     if _report:
         suffix = "" if Path(_report).exists() else " (missing)"
-        print(f"  last report:    {_report}{suffix}")
+        _echo(f"  last report:    {_report}{suffix}")
     _ih = curator.get_interval_hours()
     _interval_label = (
         f"{_ih // 24}d" if _ih % 24 == 0 and _ih >= 24
         else f"{_ih}h"
     )
-    print(f"  interval:       every {_interval_label}")
-    print(f"  stale after:    {curator.get_stale_after_days()}d unused")
-    print(f"  archive after:  {curator.get_archive_after_days()}d unused")
+    _echo(f"  interval:       every {_interval_label}")
+    _echo(f"  stale after:    {curator.get_stale_after_days()}d unused")
+    _echo(f"  archive after:  {curator.get_archive_after_days()}d unused")
 
     rows = skill_usage.agent_created_report()
     if not rows:
-        print("\nno agent-created skills")
+        _echo("\nno agent-created skills")
         return 0
 
     by_state = {"active": [], "stale": [], "archived": []}
@@ -91,13 +114,13 @@ def _cmd_status(args) -> int:
         if r.get("pinned"):
             pinned.append(r["name"])
 
-    print(f"\nagent-created skills: {len(rows)} total")
+    _echo(f"\nagent-created skills: {len(rows)} total")
     for state_name in ("active", "stale", "archived"):
         bucket = by_state.get(state_name, [])
-        print(f"  {state_name:10s} {len(bucket)}")
+        _echo(f"  {state_name:10s} {len(bucket)}")
 
     if pinned:
-        print(f"\npinned ({len(pinned)}): {', '.join(pinned)}")
+        _echo(f"\npinned ({len(pinned)}): {', '.join(pinned)}")
 
     # Show top 5 least-recently-active skills. Views and edits are activity too:
     # curator should not report a skill as "never used" right after skill_view()
@@ -107,10 +130,10 @@ def _cmd_status(args) -> int:
         key=lambda r: r.get("last_activity_at") or r.get("created_at") or "",
     )[:5]
     if active:
-        print("\nleast recently active (top 5):")
+        _echo("\nleast recently active (top 5):")
         for r in active:
             last = _fmt_ts(r.get("last_activity_at"))
-            print(
+            _echo(
                 f"  {r['name']:40s}  "
                 f"activity={r.get('activity_count', 0):3d}  "
                 f"use={r.get('use_count', 0):3d}  "
@@ -133,10 +156,10 @@ def _cmd_status(args) -> int:
             reverse=True,
         )[:5]
         if most_active and (most_active[0].get("activity_count") or 0) > 0:
-            print("\nmost active (top 5):")
+            _echo("\nmost active (top 5):")
             for r in most_active:
                 last = _fmt_ts(r.get("last_activity_at"))
-                print(
+                _echo(
                     f"  {r['name']:40s}  "
                     f"activity={r.get('activity_count', 0):3d}  "
                     f"use={r.get('use_count', 0):3d}  "
@@ -150,10 +173,10 @@ def _cmd_status(args) -> int:
             key=lambda r: (r.get("activity_count") or 0, r.get("last_activity_at") or ""),
         )[:5]
         if least_active:
-            print("\nleast active (top 5):")
+            _echo("\nleast active (top 5):")
             for r in least_active:
                 last = _fmt_ts(r.get("last_activity_at"))
-                print(
+                _echo(
                     f"  {r['name']:40s}  "
                     f"activity={r.get('activity_count', 0):3d}  "
                     f"use={r.get('use_count', 0):3d}  "
@@ -168,19 +191,19 @@ def _cmd_status(args) -> int:
 def _cmd_run(args) -> int:
     from agent import curator
     if not curator.is_enabled():
-        print("curator: disabled via config; enable with `curator.enabled: true`")
+        _echo("curator: disabled via config; enable with `curator.enabled: true`")
         return 1
 
     dry = bool(getattr(args, "dry_run", False))
     background = bool(getattr(args, "background", False))
     synchronous = bool(getattr(args, "synchronous", False)) or not background
     if dry:
-        print("curator: running DRY-RUN (report only, no mutations)...")
+        _echo("curator: running DRY-RUN (report only, no mutations)...")
     else:
-        print("curator: running review pass...")
+        _echo("curator: running review pass...")
 
     def _on_summary(msg: str) -> None:
-        print(msg)
+        _echo(msg)
 
     result = curator.run_curator_review(
         on_summary=_on_summary,
@@ -190,27 +213,27 @@ def _cmd_run(args) -> int:
     auto = result.get("auto_transitions", {})
     if auto:
         if dry:
-            print(
+            _echo(
                 f"auto (preview): {auto.get('checked', 0)} candidate skill(s) "
                 "— no transitions applied in dry-run"
             )
         else:
-            print(
+            _echo(
                 f"auto: checked={auto.get('checked', 0)} "
                 f"stale={auto.get('marked_stale', 0)} "
                 f"archived={auto.get('archived', 0)} "
                 f"reactivated={auto.get('reactivated', 0)}"
             )
     if not synchronous:
-        print("llm pass running in background — check `janus curator status` later")
+        _echo("llm pass running in background — check `janus curator status` later")
     if dry:
         if synchronous:
-            print(
+            _echo(
                 "dry-run: no changes applied. Read the report with "
                 "`janus curator status` and run `janus curator run` (no flag) to apply."
             )
         else:
-            print(
+            _echo(
                 "dry-run: no changes applied. When the report lands, read it with "
                 "`janus curator status` and run `janus curator run` (no flag) to apply."
             )
@@ -220,47 +243,47 @@ def _cmd_run(args) -> int:
 def _cmd_pause(args) -> int:
     from agent import curator
     curator.set_paused(True)
-    print("curator: paused")
+    _echo("curator: paused")
     return 0
 
 
 def _cmd_resume(args) -> int:
     from agent import curator
     curator.set_paused(False)
-    print("curator: resumed")
+    _echo("curator: resumed")
     return 0
 
 
 def _cmd_pin(args) -> int:
     from tools import skill_usage
     if not skill_usage.is_agent_created(args.skill):
-        print(
+        _echo(
             f"curator: '{args.skill}' is bundled or hub-installed — cannot pin "
             "(only agent-created skills participate in curation)"
         )
         return 1
     skill_usage.set_pinned(args.skill, True)
-    print(f"curator: pinned '{args.skill}' (will bypass auto-transitions)")
+    _echo(f"curator: pinned '{args.skill}' (will bypass auto-transitions)")
     return 0
 
 
 def _cmd_unpin(args) -> int:
     from tools import skill_usage
     if not skill_usage.is_agent_created(args.skill):
-        print(
+        _echo(
             f"curator: '{args.skill}' is bundled or hub-installed — "
             "there's nothing to unpin (curator only tracks agent-created skills)"
         )
         return 1
     skill_usage.set_pinned(args.skill, False)
-    print(f"curator: unpinned '{args.skill}'")
+    _echo(f"curator: unpinned '{args.skill}'")
     return 0
 
 
 def _cmd_restore(args) -> int:
     from tools import skill_usage
     ok, msg = skill_usage.restore_skill(args.skill)
-    print(f"curator: {msg}")
+    _echo(f"curator: {msg}")
     return 0 if ok else 1
 
 
@@ -272,13 +295,13 @@ def _cmd_archive(args) -> int:
     """
     from tools import skill_usage
     if skill_usage.get_record(args.skill).get("pinned"):
-        print(
+        _echo(
             f"curator: '{args.skill}' is pinned — unpin first with "
             f"`janus curator unpin {args.skill}`"
         )
         return 1
     ok, msg = skill_usage.archive_skill(args.skill)
-    print(f"curator: {msg}")
+    _echo(f"curator: {msg}")
     return 0 if ok else 1
 
 
@@ -311,7 +334,7 @@ def _cmd_prune(args) -> int:
     from tools import skill_usage
     days = getattr(args, "days", 90)
     if days < 1:
-        print(f"curator: --days must be >= 1 (got {days})", file=sys.stderr)
+        _echo(f"curator: --days must be >= 1 (got {days})", file=sys.stderr)
         return 2
 
     dry_run = bool(getattr(args, "dry_run", False))
@@ -329,26 +352,30 @@ def _cmd_prune(args) -> int:
         candidates.append((r["name"], idle))
 
     if not candidates:
-        print(f"curator: nothing to prune (no unpinned skills idle >= {days}d)")
+        _echo(f"curator: nothing to prune (no unpinned skills idle >= {days}d)")
         return 0
 
     candidates.sort(key=lambda c: -c[1])
-    print(f"curator: {len(candidates)} skill(s) idle >= {days}d:")
+    _echo(f"curator: {len(candidates)} skill(s) idle >= {days}d:")
     for name, idle in candidates:
-        print(f"  {name:40s} idle {idle}d")
+        _echo(f"  {name:40s} idle {idle}d")
 
     if dry_run:
-        print("\n(dry run — no changes made)")
+        _echo("\n(dry run — no changes made)")
         return 0
+
+    if not skip_confirm and getattr(args, "no_prompt", False):
+        _echo("\nNothing changed. To archive them, send the command again with -y.")
+        return 1
 
     if not skip_confirm:
         try:
             reply = input(f"\nArchive {len(candidates)} skill(s)? [y/N] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            print("\ncurator: aborted")
+            _echo("\ncurator: aborted")
             return 1
         if reply not in {"y", "yes"}:
-            print("curator: aborted")
+            _echo("curator: aborted")
             return 1
 
     archived = 0
@@ -360,11 +387,11 @@ def _cmd_prune(args) -> int:
         else:
             failures.append((name, msg))
 
-    print(f"\ncurator: archived {archived}/{len(candidates)}")
+    _echo(f"\ncurator: archived {archived}/{len(candidates)}")
     if failures:
-        print("failures:")
+        _echo("failures:")
         for name, msg in failures:
-            print(f"  {name}: {msg}")
+            _echo(f"  {name}: {msg}")
         return 1
     return 0
 
@@ -374,7 +401,7 @@ def _cmd_backup(args) -> int:
     automatic pre-run snapshot, just user-initiated."""
     from agent import curator_backup
     if not curator_backup.is_enabled():
-        print(
+        _echo(
             "curator: backups are disabled via config "
             "(`curator.backup.enabled: false`); re-enable to snapshot"
         )
@@ -382,9 +409,9 @@ def _cmd_backup(args) -> int:
     reason = getattr(args, "reason", None) or "manual"
     snap = curator_backup.snapshot_skills(reason=reason)
     if snap is None:
-        print("curator: snapshot failed — check logs (backup disabled or IO error)")
+        _echo("curator: snapshot failed — check logs (backup disabled or IO error)")
         return 1
-    print(f"curator: snapshot created at ~/.janus/skills/.curator_backups/{snap.name}")
+    _echo(f"curator: snapshot created at ~/.janus/skills/.curator_backups/{snap.name}")
     return 0
 
 
@@ -399,7 +426,7 @@ def _cmd_rollback(args) -> int:
     from agent import curator_backup
 
     if getattr(args, "list", False):
-        print(curator_backup.summarize_backups())
+        _echo(curator_backup.summarize_backups())
         return 0
 
     backup_id = getattr(args, "backup_id", None)
@@ -407,36 +434,36 @@ def _cmd_rollback(args) -> int:
     if target_path is None:
         rows = curator_backup.list_backups()
         if not rows:
-            print(
+            _echo(
                 "curator: no snapshots exist yet. Take one with "
                 "`janus curator backup` or wait for the next curator run."
             )
         else:
-            print(
+            _echo(
                 f"curator: no snapshot matching "
                 f"{'id ' + repr(backup_id) if backup_id else 'your query'}."
             )
-            print("Available:")
-            print(curator_backup.summarize_backups())
+            _echo("Available:")
+            _echo(curator_backup.summarize_backups())
         return 1
 
     manifest = curator_backup._read_manifest(target_path)
-    print(f"Rollback target: {target_path.name}")
+    _echo(f"Rollback target: {target_path.name}")
     if manifest:
-        print(f"  reason:      {manifest.get('reason', '?')}")
-        print(f"  created_at:  {manifest.get('created_at', '?')}")
-        print(f"  skill files: {manifest.get('skill_files', '?')}")
+        _echo(f"  reason:      {manifest.get('reason', '?')}")
+        _echo(f"  created_at:  {manifest.get('created_at', '?')}")
+        _echo(f"  skill files: {manifest.get('skill_files', '?')}")
         cron = manifest.get("cron_jobs") or {}
         if isinstance(cron, dict):
             if cron.get("backed_up"):
-                print(
+                _echo(
                     f"  cron jobs:   {cron.get('jobs_count', 0)} "
                     f"(will be restored for skill-link fields only)"
                 )
             else:
                 reason = cron.get("reason", "not captured")
-                print(f"  cron jobs:   not in snapshot ({reason})")
-    print(
+                _echo(f"  cron jobs:   not in snapshot ({reason})")
+    _echo(
         "\nThis will replace the current ~/.janus/skills/ tree (a safety "
         "snapshot of the current state is taken first so this is undoable). "
         "Cron jobs that still exist will have their skills/skill fields "
@@ -444,20 +471,23 @@ def _cmd_rollback(args) -> int:
     )
 
     if not getattr(args, "yes", False):
+        if getattr(args, "no_prompt", False):
+            _echo("\nNothing changed. To roll back, send the command again with -y.")
+            return 1
         try:
             ans = input("Proceed? [y/N] ").strip().lower()
         except (EOFError, KeyboardInterrupt):
-            print("\ncancelled")
+            _echo("\ncancelled")
             return 1
         if ans not in {"y", "yes"}:
-            print("cancelled")
+            _echo("cancelled")
             return 1
 
     ok, msg, _ = curator_backup.rollback(backup_id=target_path.name)
     if ok:
-        print(f"curator: {msg}")
+        _echo(f"curator: {msg}")
         return 0
-    print(f"curator: rollback failed — {msg}")
+    _echo(f"curator: rollback failed — {msg}")
     return 1
 
 
@@ -466,10 +496,10 @@ def _cmd_list_archived(args) -> int:
     from tools import skill_usage
     names = skill_usage.list_archived_skill_names()
     if not names:
-        print("curator: no archived skills")
+        _echo("curator: no archived skills")
         return 0
     for name in names:
-        print(name)
+        _echo(name)
     return 0
 
 
@@ -592,6 +622,34 @@ def cli_main(argv=None) -> int:
         parser.print_help()
         return 0
     return int(fn(args) or 0)
+
+
+def run_slash(rest: str) -> str:
+    """Run a ``/curator ...`` command from a chat and return what it printed.
+
+    ``rest`` is everything after ``/curator``; empty means ``status``. Nobody
+    is at the keyboard, so a command that would ask for confirmation says what
+    it would do and how to confirm, and a review always runs in the background.
+    """
+    parser = _Parser(prog="/curator")
+    register_cli(parser)
+    out = io.StringIO()
+    token = _chat_output.set(out)
+    try:
+        args = parser.parse_args(shlex.split(rest) or ["status"])
+        args.no_prompt = True
+        if args.curator_command == "run":
+            args.background, args.synchronous = True, False
+        args.func(args)
+    except SystemExit:
+        pass  # argparse: --help, or a usage error it has already reported
+    except ValueError as exc:
+        _echo(f"{parser.format_usage()}curator: {exc}")
+    except Exception as exc:
+        _echo(f"curator: {exc}")
+    finally:
+        _chat_output.reset(token)
+    return out.getvalue().strip()
 
 
 if __name__ == "__main__":  # pragma: no cover

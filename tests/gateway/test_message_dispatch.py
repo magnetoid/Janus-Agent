@@ -195,3 +195,42 @@ async def test_plain_text_during_a_run_interrupts_it():
     assert await runner._handle_message(_event("wait, stop that")) is None
     agent.interrupt.assert_called_once_with("wait, stop that")
     runner._handle_message_with_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("command", [c for c in COMMANDS if c not in ("steer", "queue")])
+async def test_known_command_is_never_sent_to_the_model(command):
+    """A command the gateway lists must be answered by the gateway.
+
+    /steer and /queue carry a message for the agent, so they may reach it.
+    """
+    runner = _make_runner()
+    await runner._handle_message(_event(f"/{command}"))
+    runner._handle_message_with_agent.assert_not_called()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "text, passed_on",
+    [
+        ("/sessions", "/resume"),
+        ("/sessions list", "/resume"),
+        ("/sessions LS", "/resume"),
+        ("/sessions 2", "/resume 2"),
+        ("/sessions my old chat", "/resume my old chat"),
+    ],
+)
+async def test_sessions_lists_or_resumes_like_resume(text, passed_on):
+    runner = _make_runner()
+    runner._handle_sessions_command = GatewayRunner._handle_sessions_command.__get__(runner)
+    seen = []
+
+    async def resume(event):
+        seen.append(event.text)
+        return "resumed"
+
+    runner._handle_resume_command = resume
+    event = _event(text)
+    assert await runner._handle_message(event) == "resumed"
+    assert seen == [passed_on]
+    assert event.text == text
