@@ -1,4 +1,4 @@
-"""What ``GatewayRunner._run_agent`` does around a turn while the agent works.
+"""What ``GatewayRunner._run_agent`` does around a turn of the agent.
 
 A fake agent runs in the real worker thread and uses the callbacks the gateway
 gave it; the adapter records what reaches the chat.
@@ -6,10 +6,12 @@ gave it; the adapter records what reaches the chat.
 
 import asyncio
 import sys
+import threading
 import time
 import types
+from collections import OrderedDict
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -69,7 +71,10 @@ def _wait_for(condition, timeout=5.0):
 
 @pytest.fixture
 def turn(monkeypatch, tmp_path):
-    """``await turn(work)`` runs one turn whose agent does ``work(agent)``."""
+    """``await turn(work)`` runs one turn whose agent does ``work(agent)``.
+
+    A dict returned by ``work`` is added to the agent's result.
+    """
     monkeypatch.setattr(gateway_runner, "_janus_home", tmp_path)
     monkeypatch.setattr(gateway_runner, "_resolve_runtime_agent_kwargs", lambda: {"api_key": "fake"})
     config = {"display": {"tool_progress": "all"}}
@@ -89,6 +94,13 @@ def turn(monkeypatch, tmp_path):
         runner._running_agents_ts = {}
         runner._session_run_generation = {}
         runner._draining = False
+        runner.session_store = SimpleNamespace(
+            _entries={},
+            _save=Mock(),
+            mark_turn_in_flight=Mock(return_value="token"),
+            touch_turn_in_flight=Mock(return_value=True),
+            end_turn_in_flight=Mock(),
+        )
         runner.hooks = SimpleNamespace(loaded_hooks=True, emit=AsyncMock())
         runner.config = SimpleNamespace(
             thread_sessions_per_user=False, group_sessions_per_user=False, stt_enabled=False
@@ -97,7 +109,9 @@ def turn(monkeypatch, tmp_path):
 
     async def run(work, *, adapter=None, runner=None, display=None, **kwargs):
         class Agent:
-            def __init__(self, **_kwargs):
+            def __init__(self, **settings):
+                self.settings = settings
+                self.session_id = settings["session_id"]
                 self.tools = []
                 self.interrupted_with = []
 
@@ -113,8 +127,9 @@ def turn(monkeypatch, tmp_path):
                 }
 
             def run_conversation(self, message, conversation_history=None, task_id=None, **_kwargs):
-                work(self)
-                return {"final_response": "done", "messages": [], "api_calls": 1}
+                self.message = message
+                extra = work(self) or {}
+                return {"final_response": "done", "messages": [], "api_calls": 1, **extra}
 
         fake = types.ModuleType("run_agent")
         fake.AIAgent = Agent
@@ -125,9 +140,9 @@ def turn(monkeypatch, tmp_path):
         source = SessionSource(
             platform=run.adapter.platform, chat_id="c1", chat_type="dm", user_id="u1"
         )
+        turn_args = {"message": "hello", "context_prompt": "", "history": [], **kwargs}
         return await run.runner._run_agent(
-            message="hello", context_prompt="", history=[], source=source,
-            session_id="s1", session_key=KEY, **kwargs,
+            source=source, session_id="s1", session_key=KEY, **turn_args
         )
 
     run.make_runner = make_runner
@@ -282,3 +297,263 @@ async def test_repeated_tool_call_is_counted_not_repeated(turn):
     shown = turn.adapter.edits[-1][1] if turn.adapter.edits else turn.adapter.sent[-1]
     assert shown.count("pwd") == 1
     assert "×3" in shown
+
+
+@pytest.mark.asyncio
+async def test_second_turn_reuses_the_agent_until_its_settings_change(turn):
+    """A new agent means a new system prompt, so the prompt cache is lost."""
+    runner = turn.make_runner(_Adapter())
+    runner._agent_cache, runner._agent_cache_lock = OrderedDict(), threading.Lock()
+    agents = []
+    for prompt in ("a", "a", "b"):
+        await turn(agents.append, runner=runner, adapter=runner.adapters[Platform.TELEGRAM],
+                   context_prompt=prompt)
+    assert agents[0] is agents[1]
+    assert agents[2] is not agents[0]
+    assert agents[2].settings["ephemeral_system_prompt"] == "b"
+
+
+@pytest.mark.asyncio
+async def test_answer_to_a_question_returns_to_the_agent(turn):
+    from tools import clarify_gateway
+
+    answers = []
+
+    def work(agent):
+        asking = threading.Thread(
+            target=lambda: answers.append(agent.clarify_callback("Which one?", ["red", "blue"]))
+        )
+        asking.start()
+        assert _wait_for(lambda: turn.adapter.sent)
+        pending = clarify_gateway.get_pending_for_session(KEY)
+        clarify_gateway.resolve_gateway_clarify(pending.clarify_id, "blue")
+        asking.join(5)
+
+    await turn(work)
+    assert "Which one?" in turn.adapter.sent[0] and "red" in turn.adapter.sent[0]
+    assert answers == ["blue"]
+
+
+@pytest.mark.asyncio
+async def test_question_that_cannot_be_sent_does_not_block(turn):
+    from tools import clarify_gateway
+
+    adapter = _Adapter()
+    adapter.send_clarify = AsyncMock(return_value=SendResult(success=False, error="down"))
+    answers = []
+    await turn(lambda agent: answers.append(agent.clarify_callback("Which?", None)), adapter=adapter)
+    assert "could not be delivered" in answers[0]
+    assert not clarify_gateway.has_pending(KEY)
+
+
+def _ask_approval(_agent):
+    from tools import approval
+
+    approval._gateway_notify_cbs[KEY](
+        {"command": "rm -rf build", "description": "deletes files", "request_id": "r1"}
+    )
+
+
+@pytest.mark.asyncio
+async def test_approval_is_asked_in_text_and_unregistered_after_the_turn(turn):
+    from tools import approval
+
+    await turn(_ask_approval)
+    assert "rm -rf build" in turn.adapter.sent[0]
+    assert "deletes files" in turn.adapter.sent[0] and "/approve" in turn.adapter.sent[0]
+    assert "c1" in turn.adapter._typing_paused
+    assert KEY not in approval._gateway_notify_cbs
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("buttons_work", [True, False])
+async def test_approval_buttons_are_used_and_text_is_the_fallback(turn, buttons_work):
+    asked = []
+
+    class WithButtons(_Adapter):
+        async def send_exec_approval(self, **kwargs):
+            asked.append(kwargs)
+            return SendResult(success=buttons_work, error=None if buttons_work else "no")
+
+    await turn(_ask_approval, adapter=WithButtons())
+    assert asked[0]["command"] == "rm -rf build"
+    assert asked[0]["session_key"] == KEY
+    assert asked[0]["metadata"]["approval_request_id"] == "r1"
+    assert len(turn.adapter.sent) == (0 if buttons_work else 1)
+
+
+@pytest.mark.asyncio
+async def test_notices_go_to_the_chat(turn):
+    from agent.notices import AgentNotice
+
+    def work(agent):
+        agent.notice_callback(AgentNotice(text="credits are low", level="warn"))
+        assert _wait_for(lambda: turn.adapter.sent)
+
+    await turn(work)
+    assert "credits are low" in turn.adapter.sent[0]
+
+
+@pytest.mark.asyncio
+async def test_background_review_waits_for_the_answer(turn):
+    """Its message must not arrive before the answer it reviews."""
+
+    def work(agent):
+        agent.background_review_callback("memory updated")
+        time.sleep(0.1)
+        turn.agent = agent
+
+    await turn(work)
+    assert turn.adapter.sent == []
+    turn.adapter.pop_post_delivery_callback(KEY)()
+    turn.agent.background_review_callback("skill updated")
+    for _ in range(50):
+        await asyncio.sleep(0.01)
+        if len(turn.adapter.sent) == 2:
+            break
+    assert turn.adapter.sent == ["memory updated", "skill updated"]
+
+
+@pytest.mark.asyncio
+async def test_waiting_notes_are_put_before_the_message_once(turn):
+    runner = turn.make_runner(_Adapter())
+    runner._pending_model_notes = {KEY: "[model changed]"}
+    runner._pending_skills_reload_notes = {KEY: "[skills reloaded]"}
+    messages = []
+    for _ in range(2):
+        await turn(lambda agent: messages.append(agent.message), runner=runner,
+                   adapter=runner.adapters[Platform.TELEGRAM])
+    assert messages == ["[skills reloaded]\n\n[model changed]\n\nhello", "hello"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("resume_pending", [True, False])
+async def test_interrupted_turn_is_announced_to_the_model(turn, resume_pending):
+    runner = turn.make_runner(_Adapter())
+    if resume_pending:
+        runner.session_store._entries[KEY] = SimpleNamespace(
+            resume_pending=True, resume_reason="restart_timeout", session_id="s1"
+        )
+    history = [
+        {"role": "user", "content": "go"},
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": "t1", "type": "function", "function": {"name": "terminal", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "ok"},
+    ]
+    messages = []
+    await turn(lambda agent: messages.append(agent.message), runner=runner, history=history,
+               adapter=runner.adapters[Platform.TELEGRAM])
+    assert messages[0].startswith("[System note: Your previous turn")
+    assert ("in this session was interrupted" in messages[0]) is resume_pending
+    assert messages[0].endswith("\n\nhello")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("readable", [True, False])
+async def test_images_are_attached_once_and_text_is_the_fallback(turn, tmp_path, readable):
+    image = tmp_path / "a.png"
+    if readable:
+        image.write_bytes(b"\x89PNG\r\n\x1a\n" + b"0" * 32)
+    runner = turn.make_runner(_Adapter())
+    runner._pending_native_image_paths_by_session = {KEY: [str(image)]}
+    messages = []
+    for _ in range(2):
+        await turn(lambda agent: messages.append(agent.message), runner=runner,
+                   adapter=runner.adapters[Platform.TELEGRAM])
+    if readable:
+        assert {part["type"] for part in messages[0]} == {"text", "image_url"}
+    else:
+        assert messages[0] == "hello"
+    assert messages[1] == "hello"
+
+
+@pytest.mark.asyncio
+async def test_turn_is_marked_as_running_and_the_mark_is_kept_fresh(turn, monkeypatch):
+    """After a crash the mark makes the next start continue this turn."""
+    monkeypatch.setattr(gateway_runner, "TURN_IN_FLIGHT_HEARTBEAT_S", 0.02)
+    runner = turn.make_runner(_Adapter())
+    store = runner.session_store
+
+    def work(_agent):
+        assert _wait_for(lambda: store.touch_turn_in_flight.call_count >= 2)
+        store.end_turn_in_flight.assert_not_called()
+
+    await turn(work, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
+    store.mark_turn_in_flight.assert_called_once_with(KEY)
+    store.touch_turn_in_flight.assert_called_with(KEY, "token")
+    store.end_turn_in_flight.assert_called_once_with(KEY, "token")
+
+
+@pytest.mark.asyncio
+async def test_mark_is_removed_when_the_agent_fails(turn):
+    runner = turn.make_runner(_Adapter())
+
+    def work(_agent):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        await turn(work, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
+    runner.session_store.end_turn_in_flight.assert_called_once_with(KEY, "token")
+
+
+def _spoken(path):
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [
+            {"id": path, "type": "function",
+             "function": {"name": "text_to_speech", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": path, "content": f"MEDIA:{path}"},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_new_audio_is_added_to_the_answer_and_old_audio_is_not(turn):
+    """After a compression the old messages cannot be told apart by position."""
+    old, new = _spoken("/tmp/old.ogg"), _spoken("/tmp/new.ogg")
+    history = [{"role": "user", "content": "x"}, *old, {"role": "assistant", "content": "y"}]
+    history.append({"role": "user", "content": "z"})
+    result = await turn(lambda _agent: {"messages": [*old, *new]}, history=history)
+    assert result["final_response"].count("/tmp/new.ogg") == 1
+    assert "/tmp/old.ogg" not in result["final_response"]
+
+
+@pytest.mark.asyncio
+async def test_session_split_by_compression_is_followed(turn):
+    runner = turn.make_runner(_Adapter())
+    entry = SimpleNamespace(session_id="s1", resume_pending=False)
+    runner.session_store._entries[KEY] = entry
+
+    def work(agent):
+        agent.session_id = "s2"
+
+    history = [{"role": "user", "content": "x"}, {"role": "assistant", "content": "y"}]
+    result = await turn(work, runner=runner, history=history,
+                        adapter=runner.adapters[Platform.TELEGRAM])
+    assert entry.session_id == "s2"
+    runner.session_store._save.assert_called_once()
+    assert result["session_id"] == "s2"
+    assert result["history_offset"] == 0  # write every message of the compressed session
+
+
+@pytest.mark.asyncio
+async def test_first_answer_gives_the_session_a_title(turn, monkeypatch):
+    from agent import title_generator
+
+    calls = []
+    monkeypatch.setattr(title_generator, "maybe_auto_title", lambda *a, **k: calls.append((a, k)))
+    runner = turn.make_runner(_Adapter())
+    runner._session_db = Mock()
+    runner._is_telegram_topic_lane = lambda _source: False
+    await turn(lambda _agent: None, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
+    (db, session_id, message, answer, _messages), options = calls[0]
+    assert (db, session_id, message, answer) == (runner._session_db, "s1", "hello", "done")
+    assert "title_callback" not in options
+
+
+@pytest.mark.asyncio
+async def test_missing_credentials_are_reported_without_starting_an_agent(turn):
+    runner = turn.make_runner(_Adapter())
+    runner._resolve_session_agent_runtime = Mock(side_effect=RuntimeError("no key"))
+    ran = []
+    result = await turn(ran.append, runner=runner, adapter=runner.adapters[Platform.TELEGRAM])
+    assert "no key" in result["final_response"]
+    assert ran == []
