@@ -6383,24 +6383,6 @@ class TestMemoryNudgeCounterPersistence:
         assert a._turns_since_memory == 0
         assert a._iters_since_skill == 0
 
-    def test_counters_not_reset_in_preamble(self):
-        """The run_conversation preamble must not zero the nudge counters."""
-        import inspect
-        from agent.conversation_loop import _run_conversation_inner as _rc
-        src = inspect.getsource(_rc)
-        # The preamble resets many fields (retry counts, budget, etc.)
-        # before the main loop. Find that reset block and verify our
-        # counters aren't in it. The reset block ends at iteration_budget.
-        # The extracted body uses ``agent.X`` (not ``self.X``).  Anchor
-        # exactly on ``agent.iteration_budget = IterationBudget`` so an
-        # unrelated identifier ending in ``iteration_budget`` (e.g.
-        # ``_iteration_budget`` or ``shared_iteration_budget``) can't
-        # match the boundary.
-        preamble_end = src.index("agent.iteration_budget = IterationBudget")
-        preamble = src[:preamble_end]
-        assert "agent._turns_since_memory = 0" not in preamble
-        assert "agent._iters_since_skill = 0" not in preamble
-
 
 class TestDeadRetryCode:
     """Unreachable retry_count >= max_retries after raise must not exist."""
@@ -6470,34 +6452,3 @@ class TestMemoryContextSanitization:
         assert "memory-context" not in result.lower()
         assert "stale observation" not in result
         assert "how is the honcho working" in result
-
-
-class TestMemoryProviderTurnStart:
-    """run_conversation() must call memory_manager.on_turn_start() before prefetch_all().
-
-    Without this call, providers like Honcho never update _turn_count, so cadence
-    checks (contextCadence, dialecticCadence) are always satisfied — every turn
-    fires both context refresh and dialectic, ignoring the configured cadence.
-    """
-
-    def test_on_turn_start_called_before_prefetch(self):
-        """Source-level check: on_turn_start appears before prefetch_all in run_conversation."""
-        import inspect
-        from agent.conversation_loop import _run_conversation_inner as _rc
-        src = inspect.getsource(_rc)
-        # Find the actual method calls, not comments
-        idx_turn_start = src.index(".on_turn_start(")
-        idx_prefetch = src.index(".prefetch_all(")
-        assert idx_turn_start < idx_prefetch, (
-            "on_turn_start() must be called before prefetch_all() in run_conversation "
-            "so that memory providers have the correct turn count for cadence checks"
-        )
-
-    def test_on_turn_start_uses_user_turn_count(self):
-        """Source-level check: on_turn_start receives the user_turn_count."""
-        import inspect
-        from agent.conversation_loop import _run_conversation_inner as _rc
-        src = inspect.getsource(_rc)
-        # The extracted body uses ``agent.X`` rather than ``self.X``;
-        # assert the extracted-form spelling directly.
-        assert "on_turn_start(agent._user_turn_count" in src

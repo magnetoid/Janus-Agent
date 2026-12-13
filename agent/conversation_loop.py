@@ -3163,6 +3163,616 @@ def _recover_empty_reply(
     return final_response, "empty_response_exhausted", True
 
 
+def _prepare_process(agent) -> None:
+    """Set what outside code reads during the turn: main model, session, primary."""
+    # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
+    # Installed once, transparent when streams are healthy, prevents crash on write.
+    _install_safe_stdio()
+
+    agent._ensure_db_session()
+
+    # Tell auxiliary_client what the live main provider/model are for
+    # this turn. Used by tools whose behaviour depends on the active
+    # main model (e.g. vision_analyze's native fast path) so they see
+    # the CLI/gateway override instead of the stale config.yaml
+    # default. Idempotent — fine to call every turn.
+    try:
+        from agent.auxiliary_client import set_runtime_main
+        set_runtime_main(
+            getattr(agent, "provider", "") or "",
+            getattr(agent, "model", "") or "",
+            base_url=getattr(agent, "base_url", "") or "",
+            api_key=getattr(agent, "api_key", "") or "",
+            api_mode=getattr(agent, "api_mode", "") or "",
+        )
+    except Exception:
+        pass
+
+    # Tag all log records on this thread with the session ID so
+    # ``janus logs --session <id>`` can filter a single conversation.
+    set_session_context(agent.session_id)
+
+    # Bind the skill write-origin ContextVar for this thread so tool
+    # handlers (e.g. skill_manage create) can tell whether they are
+    # running inside the background agent-improvement review fork vs.
+    # a foreground user-directed turn. Set at the top of each call;
+    # the review fork runs on its own thread with a fresh context,
+    # so the foreground value here does not leak into it.
+    set_current_write_origin(getattr(agent, "_memory_write_origin", "assistant_tool"))
+
+    # If the previous turn activated fallback, restore the primary
+    # runtime so this turn gets a fresh attempt with the preferred model.
+    # No-op when _fallback_activated is False (gateway, first turn, etc.).
+    agent._restore_primary_runtime()
+
+
+def _reset_for_turn(agent, stream_callback, task_id) -> tuple:
+    """Forget the last turn's counters. Returns the task id and the turn id."""
+    # Store stream callback for _interruptible_api_call to pick up
+    agent._stream_callback = stream_callback
+    # Generate unique task_id if not provided to isolate VMs between concurrent tasks
+    effective_task_id = task_id or str(uuid.uuid4())
+    # Expose the active task_id so tools running mid-turn (e.g. delegate_task
+    # in delegate_tool.py) can identify this agent for the cross-agent file
+    # state registry.  Set BEFORE any tool dispatch so snapshots taken at
+    # child-launch time see the parent's real id, not None.
+    agent._current_task_id = effective_task_id
+    turn_id = f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
+    agent._current_turn_id = turn_id
+    agent._current_api_request_id = ""
+    # Thread the turn id onto every log record emitted on this thread for the
+    # rest of the turn.  Reset the request id too — otherwise the previous
+    # turn's last API call id tags this turn's lines until the first API call.
+    set_turn_context(turn_id=turn_id, request_id="")
+
+    # Reset retry counters and iteration budget at the start of each turn
+    # so subagent usage from a previous turn doesn't eat into the next one.
+    agent._invalid_tool_retries = 0
+    agent._invalid_json_retries = 0
+    agent._empty_content_retries = 0
+    agent._incomplete_scratchpad_retries = 0
+    agent._codex_incomplete_retries = 0
+    agent._thinking_prefill_retries = 0
+    agent._post_tool_empty_retried = False
+    agent._last_content_with_tools = None
+    agent._last_content_tools_all_housekeeping = False
+    agent._mute_post_response = False
+    agent._unicode_sanitization_passes = 0
+    agent._tool_guardrails.reset_for_turn()
+    agent._tool_guardrail_halt_decision = None
+    # True until the server rejects an image_url content part with an error
+    # like "Only 'text' content type is supported."  Set to False on first
+    # rejection and kept False for the rest of the session so we never re-send
+    # images to a text-only endpoint.  Scoped per `_run()` call, not per instance.
+    agent._vision_supported = True
+
+    # Pre-turn connection health check: detect and clean up dead TCP
+    # connections left over from provider outages or dropped streams.
+    # This prevents the next API call from hanging on a zombie socket.
+    if agent.api_mode != "anthropic_messages":
+        try:
+            if agent._cleanup_dead_connections():
+                agent._emit_status(
+                    "🔌 Detected stale connections from a previous provider "
+                    "issue — cleaned up automatically. Proceeding with fresh "
+                    "connection."
+                )
+        except Exception:
+            pass
+    # Replay compression warning through status_callback for gateway
+    # platforms (the callback was not wired during __init__).
+    if agent._compression_warning:
+        agent._replay_compression_warning()
+        agent._compression_warning = None  # send once
+
+    # NOTE: _turns_since_memory and _iters_since_skill are NOT reset here.
+    # They are initialized in __init__ and must persist across run_conversation
+    # calls so that nudge logic accumulates correctly in CLI mode.
+    agent.iteration_budget = IterationBudget(agent.max_iterations)
+    return effective_task_id, turn_id
+
+
+def _restore_session_state(agent, conversation_history) -> None:
+    """Rebuild what a new agent object lost: todos and the review counters."""
+    # Hydrate todo store from conversation history (gateway creates a fresh
+    # AIAgent per message, so the in-memory store is empty -- we need to
+    # recover the todo state from the most recent todo tool response in history)
+    if conversation_history and not agent._todo_store.has_items():
+        agent._hydrate_todo_store(conversation_history)
+
+    # Hydrate per-session nudge counters from persisted history.
+    # Gateway creates a fresh AIAgent per inbound message (cache miss /
+    # 1h idle eviction / config-signature mismatch / process restart), so
+    # _turns_since_memory and _user_turn_count start at 0 every turn and
+    # the memory.nudge_interval trigger may never be reached. Reconstruct
+    # an effective count from prior user turns in conversation_history.
+    # Idempotent: a cached agent that already accumulated counters keeps
+    # them; only a freshly-built agent with empty in-memory state hydrates.
+    # See issue #22357.
+    if conversation_history and agent._user_turn_count == 0:
+        prior_user_turns = sum(
+            1 for m in conversation_history if m.get("role") == "user" and not is_check_message(m)
+        )
+        if prior_user_turns > 0:
+            agent._user_turn_count = prior_user_turns
+            if agent._memory_nudge_interval > 0 and agent._turns_since_memory == 0:
+                # % preserves original 1-in-N cadence rather than firing a
+                # review immediately on resume (which would surprise users
+                # whose session happened to land just past a multiple of N).
+                agent._turns_since_memory = prior_user_turns % agent._memory_nudge_interval
+
+
+def _memory_review_due(agent) -> bool:
+    """Count this turn toward the memory review."""
+    # Track memory nudge trigger (turn-based, checked here).
+    # Skill trigger is checked AFTER the agent loop completes, based on
+    # how many tool iterations THIS turn used.
+    _should_review_memory = False
+    if (agent._memory_nudge_interval > 0
+            and "memory" in agent.valid_tool_names
+            and agent._memory_store):
+        agent._turns_since_memory += 1
+        if agent._turns_since_memory >= agent._memory_nudge_interval:
+            _should_review_memory = True
+            agent._turns_since_memory = 0
+    return _should_review_memory
+
+
+def _plugin_context(
+    agent, messages, conversation_history, original_user_message, *, task_id, turn_id,
+) -> str:
+    """Text that plugins add to the user's message, for this turn only."""
+    # Plugin hook: pre_llm_call
+    # Fired once per turn before the tool-calling loop.  Plugins can
+    # return a dict with a ``context`` key (or a plain string) whose
+    # value is appended to the current turn's user message.
+    #
+    # Context is ALWAYS injected into the user message, never the
+    # system prompt.  This preserves the prompt cache prefix — the
+    # system prompt stays identical across turns so cached tokens
+    # are reused.  The system prompt is Janus's territory; plugins
+    # contribute context alongside the user's input.
+    #
+    # All injected context is ephemeral (not persisted to session DB).
+    _plugin_user_context = ""
+    try:
+        from janus_cli.plugins import invoke_hook as _invoke_hook
+        _pre_results = _invoke_hook(
+            "pre_llm_call",
+            session_id=agent.session_id,
+            task_id=task_id,
+            turn_id=turn_id,
+            user_message=original_user_message,
+            conversation_history=list(messages),
+            is_first_turn=(not bool(conversation_history)),
+            model=agent.model,
+            platform=getattr(agent, "platform", None) or "",
+            sender_id=getattr(agent, "_user_id", None) or "",
+        )
+        _ctx_parts: list[str] = []
+        for r in _pre_results:
+            if isinstance(r, dict) and r.get("context"):
+                _ctx_parts.append(str(r["context"]))
+            elif isinstance(r, str) and r.strip():
+                _ctx_parts.append(r)
+        if _ctx_parts:
+            _plugin_user_context = "\n\n".join(_ctx_parts)
+    except Exception as exc:
+        logger.warning("pre_llm_call hook failed: %s", exc)
+    return _plugin_user_context
+
+
+def _start_evidence(agent, original_user_message, task_id) -> CompletionGate:
+    """Start recording what the turn does. Returns the gate that checks it."""
+    # Per-turn file-mutation verifier state.  Keyed by resolved path;
+    # each failed ``write_file`` / ``patch`` call records the error
+    # preview.  Later successful writes to the same path remove the
+    # entry (the model recovered).  At end-of-turn, any entries still
+    # present are surfaced in an advisory footer so the model cannot
+    # over-claim success while the file is actually unchanged on disk.
+    agent._turn_failed_file_mutations: Dict[str, Dict[str, Any]] = {}
+
+    # What this turn's tools did, recorded by the tool executor.
+    from agent.evidence import TurnEvidence
+
+    agent._turn_evidence = TurnEvidence()
+    if not getattr(agent, "_delegate_depth", 0):
+        from agent.completion_gate import user_criteria
+        from agent.plan_mode import take_criteria
+
+        agent._completion_criteria = user_criteria() + take_criteria(
+            agent.session_id or task_id, original_user_message)
+    completion_gate = agent._completion_gate = CompletionGate.from_config()
+    return completion_gate
+
+
+def _bind_interrupts(agent) -> None:
+    """Tie interrupts to this thread, keeping one that came during startup."""
+    # Record the execution thread so interrupt()/clear_interrupt() can
+    # scope the tool-level interrupt signal to THIS agent's thread only.
+    # Must be set before any thread-scoped interrupt syncing.
+    agent._execution_thread_id = threading.current_thread().ident
+
+    # Always clear stale per-thread state from a previous turn. If an
+    # interrupt arrived before startup finished, preserve it and bind it
+    # to this execution thread now instead of dropping it on the floor.
+    _ra()._set_interrupt(False, agent._execution_thread_id)
+    if agent._interrupt_requested:
+        _ra()._set_interrupt(True, agent._execution_thread_id)
+        agent._interrupt_thread_signal_pending = False
+    else:
+        agent._interrupt_message = None
+        agent._interrupt_thread_signal_pending = False
+
+
+def _recall_memories(agent, messages, current_turn_user_idx, original_user_message) -> str:
+    """Add matching lessons to the user's message. Returns what the memory
+    provider knows about it."""
+    # Notify memory providers of the new turn so cadence tracking works.
+    # Must happen BEFORE prefetch_all() so providers know which turn it is
+    # and can gate context/dialectic refresh via contextCadence/dialecticCadence.
+    if agent._memory_manager:
+        try:
+            _turn_msg = original_user_message if isinstance(original_user_message, str) else ""
+            agent._memory_manager.on_turn_start(agent._user_turn_count, _turn_msg)
+        except Exception:
+            pass
+
+    # External memory provider: prefetch once before the tool loop.
+    # Reuse the cached result on every iteration to avoid re-calling
+    # prefetch_all() on each tool call (10 tool calls = 10x latency + cost).
+    # Use original_user_message (clean input) — user_message may contain
+    # injected skill content that bloats / breaks provider queries.
+    _ext_prefetch_cache = ""
+    if agent._memory_manager:
+        try:
+            _query = original_user_message if isinstance(original_user_message, str) else ""
+            _ext_prefetch_cache = agent._memory_manager.prefetch_all(_query) or ""
+        except Exception:
+            pass
+
+    # Reflexion lesson recall — the push half of the learning loop. Computed
+    # ONCE per turn (like the prefetch above); rides the current user message,
+    # never the system prompt. Local-file read only.
+    #
+    # PERSISTED into the canonical message (same pattern as skill preloads),
+    # NOT injected into the per-call API copy: an API-copy-only suffix makes
+    # this turn's user bytes differ from their replay on every later turn,
+    # tearing the provider prompt-cache prefix at this message on EVERY
+    # subsequent turn — and the gateway rebuilds history from the session DB
+    # each turn, so only persisted bytes can ever be replay-stable there
+    # (sanitize_context leaves <lessons-context> intact on reload).
+    # Accretion is bounded by recall_context_for_turn's per-session dedup:
+    # a lesson already surfaced to this session is never injected again.
+    _lessons_context = ""
+    try:
+        from agent.lessons import recall_context_for_turn
+        _lessons_context = recall_context_for_turn(
+            original_user_message if isinstance(original_user_message, str) else "",
+            session_id=agent.session_id or "",
+        )
+    except Exception:
+        _lessons_context = ""
+    if _lessons_context:
+        try:
+            _cur_msg = messages[current_turn_user_idx]
+            if (_cur_msg.get("role") == "user"
+                    and isinstance(_cur_msg.get("content"), str)
+                    and _lessons_context not in _cur_msg["content"]):
+                _cur_msg["content"] = (
+                    _cur_msg["content"] + "\n\n" + _lessons_context)
+        except (IndexError, KeyError, TypeError):
+            pass
+    return _ext_prefetch_cache
+
+
+def _turn_cost_limit(agent) -> Optional[float]:
+    """The most this session may cost, in USD; None for no limit."""
+    # B-PR2: per-session USD ceiling (None = unlimited). Read once; enforced at
+    # the turn boundary below — halting only, never a mid-turn prompt/toolset change.
+    _cost_limit_usd = cost_ledger.session_cost_limit_usd()
+    # A delegation profile's budget_usd caps this child's own spend; the
+    # tighter of it and the global per-session ceiling applies.
+    _child_cap = getattr(agent, "_session_cost_limit_usd_override", None)
+    if isinstance(_child_cap, (int, float)) and _child_cap > 0:
+        _cost_limit_usd = _child_cap if _cost_limit_usd is None else min(_cost_limit_usd, _child_cap)
+    return _cost_limit_usd
+
+
+def _log_turn_end(
+    agent, messages, final_response, *, exit_reason, interrupted, api_call_count,
+) -> None:
+    """Log why the turn ended."""
+    # ── Turn-exit diagnostic log ─────────────────────────────────────
+    # Always logged at INFO so agent.log captures WHY every turn ended.
+    # When the last message is a tool result (agent was mid-work), log
+    # at WARNING — this is the "just stops" scenario users report.
+    _last_msg_role = messages[-1].get("role") if messages else None
+    _last_tool_name = None
+    if _last_msg_role == "tool":
+        # Walk back to find the assistant message with the tool call
+        for _m in reversed(messages):
+            if _m.get("role") == "assistant" and _m.get("tool_calls"):
+                _tcs = _m["tool_calls"]
+                if _tcs and isinstance(_tcs[0], dict):
+                    _last_tool_name = _tcs[-1].get("function", {}).get("name")
+                break
+
+    _turn_tool_count = sum(
+        1 for m in messages
+        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")
+    )
+    _resp_len = len(final_response) if final_response else 0
+    _budget_used = agent.iteration_budget.used if agent.iteration_budget else 0
+    _budget_max = agent.iteration_budget.max_total if agent.iteration_budget else 0
+
+    _diag_msg = (
+        "Turn ended: reason=%s model=%s api_calls=%d/%d budget=%d/%d "
+        "tool_turns=%d last_msg_role=%s response_len=%d session=%s"
+    )
+    _diag_args = (
+        exit_reason, agent.model, api_call_count, agent.max_iterations,
+        _budget_used, _budget_max,
+        _turn_tool_count, _last_msg_role, _resp_len,
+        agent.session_id or "none",
+    )
+
+    if _last_msg_role == "tool" and not interrupted:
+        # Agent was mid-work — this is the "just stops" case.
+        logger.warning(
+            "Turn ended with pending tool result (agent may appear stuck). "
+            + _diag_msg + " last_tool=%s",
+            *_diag_args, _last_tool_name,
+        )
+    else:
+        logger.info(_diag_msg, *_diag_args)
+
+
+def _add_notices(agent, final_response, *, exit_reason, interrupted):
+    """Tell the user about failed file edits and about a turn that just stopped."""
+    # File-mutation verifier footer.
+    # If one or more ``write_file`` / ``patch`` calls failed during this
+    # turn and were never superseded by a successful write to the same
+    # path, append an advisory footer to the assistant response.  This
+    # catches the specific case — reported by Ben Eng (#15524-adjacent)
+    # — where a model issues a batch of parallel patches, half of them
+    # fail with "Could not find old_string", and the model summarises
+    # the turn claiming every file was edited.  The user then has to
+    # manually run ``git status`` to catch the lie.  With this footer
+    # the truth is surfaced on every turn, so over-claiming is
+    # structurally impossible past the model.
+    #
+    # Gate: only applied when a real text response exists for this
+    # turn and the user didn't interrupt.  Empty/interrupted turns
+    # already have other surface text that shouldn't be augmented.
+    if final_response and not interrupted:
+        try:
+            _failed = getattr(agent, "_turn_failed_file_mutations", None) or {}
+            if _failed and agent._file_mutation_verifier_enabled():
+                footer = agent._format_file_mutation_failure_footer(_failed)
+                if footer:
+                    final_response = final_response.rstrip() + "\n\n" + footer
+        except Exception as _ver_err:
+            logger.debug("file-mutation verifier footer failed: %s", _ver_err)
+
+    # Turn-completion explainer.
+    # When a turn ends abnormally after substantive work — empty content
+    # after retries, a partial/truncated stream, a still-pending tool
+    # result, or an iteration/budget limit — the user otherwise gets a
+    # blank or fragmentary response box with no consolidated reason why
+    # the agent stopped (#34452).  Surface a single user-visible
+    # explanation derived from ``exit_reason``, mirroring the
+    # file-mutation verifier footer pattern above.
+    #
+    # Gate carefully so healthy turns stay quiet:
+    #   - ``text_response(...)`` exits never produce an explanation
+    #     (handled inside the formatter), so a terse ``Done.`` is silent.
+    #   - We only ACT when there is no genuinely usable reply this turn:
+    #     an empty response, the "(empty)" terminal sentinel, or a
+    #     suspiciously short partial fragment with no terminating
+    #     punctuation (e.g. "The").  A real short answer keeps its text.
+    if not interrupted:
+        try:
+            if agent._turn_completion_explainer_enabled():
+                _stripped = (final_response or "").strip()
+                _is_empty_terminal = _stripped == "" or _stripped == "(empty)"
+                # A short fragment that is not a normal text_response exit
+                # and lacks sentence-ending punctuation is treated as a
+                # truncated partial (the "The" case from #34452).
+                _is_partial_fragment = (
+                    not _is_empty_terminal
+                    and not str(exit_reason).startswith("text_response")
+                    and len(_stripped) <= 24
+                    and _stripped[-1:] not in {".", "!", "?", "。", "！", "？", "`", ")"}
+                )
+                if _is_empty_terminal or _is_partial_fragment:
+                    _explanation = agent._format_turn_completion_explanation(
+                        exit_reason
+                    )
+                    if _explanation:
+                        if _is_empty_terminal:
+                            # Replace the bare "(empty)"/blank sentinel with
+                            # the actionable explanation.
+                            final_response = _explanation
+                        else:
+                            # Keep the partial fragment, append the reason so
+                            # the user sees both what arrived and why it
+                            # stopped.
+                            final_response = (
+                                _stripped + "\n\n" + _explanation
+                            )
+        except Exception as _exp_err:
+            logger.debug("turn-completion explainer failed: %s", _exp_err)
+    return final_response
+
+
+def _run_reply_hooks(
+    agent, messages, final_response, original_user_message, *,
+    interrupted, task_id, turn_id,
+) -> tuple:
+    """Let plugins change, then read, the reply. Returns it and whether it changed."""
+    _response_transformed = False
+
+    # Plugin hook: transform_llm_output
+    # Fired once per turn after the tool-calling loop completes.
+    # Plugins can transform the LLM's output text before it's returned.
+    # First hook to return a string wins; None/empty return leaves text unchanged.
+    if final_response and not interrupted:
+        try:
+            from janus_cli.plugins import invoke_hook as _invoke_hook
+            _transform_results = _invoke_hook(
+                "transform_llm_output",
+                response_text=final_response,
+                session_id=agent.session_id or "",
+                model=agent.model,
+                platform=getattr(agent, "platform", None) or "",
+            )
+            for _hook_result in _transform_results:
+                if isinstance(_hook_result, str) and _hook_result:
+                    final_response = _hook_result
+                    _response_transformed = True
+                    break  # First non-empty string wins
+        except Exception as exc:
+            logger.warning("transform_llm_output hook failed: %s", exc)
+
+    # Plugin hook: post_llm_call
+    # Fired once per turn after the tool-calling loop completes.
+    # Plugins can use this to persist conversation data (e.g. sync
+    # to an external memory system).
+    if final_response and not interrupted:
+        try:
+            from janus_cli.plugins import invoke_hook as _invoke_hook
+            _invoke_hook(
+                "post_llm_call",
+                session_id=agent.session_id,
+                task_id=task_id,
+                turn_id=turn_id,
+                user_message=original_user_message,
+                assistant_response=final_response,
+                conversation_history=list(messages),
+                model=agent.model,
+                platform=getattr(agent, "platform", None) or "",
+            )
+        except Exception as exc:
+            logger.warning("post_llm_call hook failed: %s", exc)
+    return final_response, _response_transformed
+
+
+def _turn_result(
+    agent, messages, final_response, *, api_call_count, completed, exit_reason,
+    failed, interrupted, response_transformed,
+) -> Dict[str, Any]:
+    """What ``run_conversation`` returns, before the optional parts."""
+    # Extract reasoning from the CURRENT turn only.  Walk backwards
+    # but stop at the user message that started this turn — anything
+    # earlier is from a prior turn and must not leak into the reasoning
+    # box (confusing stale display; #17055).  Within the current turn
+    # we still want the *most recent* non-empty reasoning: many
+    # providers (Claude thinking, DeepSeek v4, Codex Responses) emit
+    # reasoning on the tool-call step and leave the final-answer step
+    # with reasoning=None, so picking only the last assistant would
+    # silently drop legitimate same-turn reasoning.
+    last_reasoning = None
+    for msg in reversed(messages):
+        if msg.get("role") == "user":
+            break  # turn boundary — don't cross into prior turns
+        if msg.get("role") == "assistant" and msg.get("reasoning"):
+            last_reasoning = msg["reasoning"]
+            break
+
+    # Build result with interrupt info if applicable
+    result = {
+        "final_response": final_response,
+        "last_reasoning": last_reasoning,
+        "messages": messages,
+        "api_calls": api_call_count,
+        "completed": completed,
+        "turn_exit_reason": exit_reason,
+        "failed": failed,
+        "partial": False,  # True only when stopped due to invalid tool calls
+        "interrupted": interrupted,
+        "response_transformed": response_transformed,
+        "response_previewed": getattr(agent, "_response_was_previewed", False),
+        "model": agent.model,
+        "provider": agent.provider,
+        "base_url": agent.base_url,
+        "input_tokens": agent.session_input_tokens,
+        "output_tokens": agent.session_output_tokens,
+        "cache_read_tokens": agent.session_cache_read_tokens,
+        "cache_write_tokens": agent.session_cache_write_tokens,
+        "reasoning_tokens": agent.session_reasoning_tokens,
+        "prompt_tokens": agent.session_prompt_tokens,
+        "completion_tokens": agent.session_completion_tokens,
+        "total_tokens": agent.session_total_tokens,
+        "last_prompt_tokens": getattr(agent.context_compressor, "last_prompt_tokens", 0) or 0,
+        "estimated_cost_usd": agent.session_estimated_cost_usd,
+        "cost_status": agent.session_cost_status,
+        "cost_source": agent.session_cost_source,
+        "cost_unpriced_calls": getattr(agent, "session_cost_unpriced_calls", 0),
+        "session_id": agent.session_id,
+    }
+    return result
+
+
+def _after_turn(
+    agent, messages, final_response, original_user_message, *, completed,
+    interrupted, review_memory, task_id, turn_id,
+) -> None:
+    """Sync memory, start the background review, run the last plugin hook."""
+    # Check skill trigger NOW — based on how many tool iterations THIS turn used.
+    _should_review_skills = False
+    if (agent._skill_nudge_interval > 0
+            and agent._iters_since_skill >= agent._skill_nudge_interval
+            and "skill_manage" in agent.valid_tool_names):
+        _should_review_skills = True
+        agent._iters_since_skill = 0
+
+    # External memory provider: sync the completed turn + queue next prefetch.
+    agent._sync_external_memory_for_turn(
+        original_user_message=original_user_message,
+        final_response=final_response,
+        interrupted=interrupted,
+        messages=messages,
+    )
+
+    # Background memory/skill review — runs AFTER the response is delivered
+    # so it never competes with the user's task for model attention.
+    if final_response and not interrupted and (review_memory or _should_review_skills):
+        try:
+            agent._spawn_background_review(
+                messages_snapshot=list(messages),
+                review_memory=review_memory,
+                review_skills=_should_review_skills,
+            )
+        except Exception:
+            pass  # Background review is best-effort
+
+    # Note: Memory provider on_session_end() + shutdown_all() are NOT
+    # called here — run_conversation() is called once per user message in
+    # multi-turn sessions. Shutting down after every turn would kill the
+    # provider before the second message. Actual session-end cleanup is
+    # handled by the CLI (atexit / /reset) and gateway (session expiry /
+    # _reset_session).
+
+    # Plugin hook: on_session_end
+    # Fired at the very end of every run_conversation call.
+    # Plugins can use this for cleanup, flushing buffers, etc.
+    try:
+        from janus_cli.plugins import invoke_hook as _invoke_hook
+        _invoke_hook(
+            "on_session_end",
+            session_id=agent.session_id,
+            task_id=task_id,
+            turn_id=turn_id,
+            completed=completed,
+            interrupted=interrupted,
+            model=agent.model,
+            platform=getattr(agent, "platform", None) or "",
+        )
+    except Exception as exc:
+        logger.warning("on_session_end hook failed: %s", exc)
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -3214,45 +3824,7 @@ def _run_conversation_inner(
     persist_user_message: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The turn itself; see ``run_conversation``."""
-    # Guard stdio against OSError from broken pipes (systemd/headless/daemon).
-    # Installed once, transparent when streams are healthy, prevents crash on write.
-    _install_safe_stdio()
-
-    agent._ensure_db_session()
-
-    # Tell auxiliary_client what the live main provider/model are for
-    # this turn. Used by tools whose behaviour depends on the active
-    # main model (e.g. vision_analyze's native fast path) so they see
-    # the CLI/gateway override instead of the stale config.yaml
-    # default. Idempotent — fine to call every turn.
-    try:
-        from agent.auxiliary_client import set_runtime_main
-        set_runtime_main(
-            getattr(agent, "provider", "") or "",
-            getattr(agent, "model", "") or "",
-            base_url=getattr(agent, "base_url", "") or "",
-            api_key=getattr(agent, "api_key", "") or "",
-            api_mode=getattr(agent, "api_mode", "") or "",
-        )
-    except Exception:
-        pass
-
-    # Tag all log records on this thread with the session ID so
-    # ``janus logs --session <id>`` can filter a single conversation.
-    set_session_context(agent.session_id)
-
-    # Bind the skill write-origin ContextVar for this thread so tool
-    # handlers (e.g. skill_manage create) can tell whether they are
-    # running inside the background agent-improvement review fork vs.
-    # a foreground user-directed turn. Set at the top of each call;
-    # the review fork runs on its own thread with a fresh context,
-    # so the foreground value here does not leak into it.
-    set_current_write_origin(getattr(agent, "_memory_write_origin", "assistant_tool"))
-
-    # If the previous turn activated fallback, restore the primary
-    # runtime so this turn gets a fresh attempt with the preferred model.
-    # No-op when _fallback_activated is False (gateway, first turn, etc.).
-    agent._restore_primary_runtime()
+    _prepare_process(agent)
 
     # Sanitize surrogate characters from user input.  Clipboard paste from
     # rich-text editors (Google Docs, Word, etc.) can inject lone surrogates
@@ -3262,67 +3834,7 @@ def _run_conversation_inner(
     if isinstance(persist_user_message, str):
         persist_user_message = _sanitize_surrogates(persist_user_message)
 
-    # Store stream callback for _interruptible_api_call to pick up
-    agent._stream_callback = stream_callback
-    # Generate unique task_id if not provided to isolate VMs between concurrent tasks
-    effective_task_id = task_id or str(uuid.uuid4())
-    # Expose the active task_id so tools running mid-turn (e.g. delegate_task
-    # in delegate_tool.py) can identify this agent for the cross-agent file
-    # state registry.  Set BEFORE any tool dispatch so snapshots taken at
-    # child-launch time see the parent's real id, not None.
-    agent._current_task_id = effective_task_id
-    turn_id = f"{agent.session_id or 'session'}:{effective_task_id}:{uuid.uuid4().hex[:8]}"
-    agent._current_turn_id = turn_id
-    agent._current_api_request_id = ""
-    # Thread the turn id onto every log record emitted on this thread for the
-    # rest of the turn.  Reset the request id too — otherwise the previous
-    # turn's last API call id tags this turn's lines until the first API call.
-    set_turn_context(turn_id=turn_id, request_id="")
-    
-    # Reset retry counters and iteration budget at the start of each turn
-    # so subagent usage from a previous turn doesn't eat into the next one.
-    agent._invalid_tool_retries = 0
-    agent._invalid_json_retries = 0
-    agent._empty_content_retries = 0
-    agent._incomplete_scratchpad_retries = 0
-    agent._codex_incomplete_retries = 0
-    agent._thinking_prefill_retries = 0
-    agent._post_tool_empty_retried = False
-    agent._last_content_with_tools = None
-    agent._last_content_tools_all_housekeeping = False
-    agent._mute_post_response = False
-    agent._unicode_sanitization_passes = 0
-    agent._tool_guardrails.reset_for_turn()
-    agent._tool_guardrail_halt_decision = None
-    # True until the server rejects an image_url content part with an error
-    # like "Only 'text' content type is supported."  Set to False on first
-    # rejection and kept False for the rest of the session so we never re-send
-    # images to a text-only endpoint.  Scoped per `_run()` call, not per instance.
-    agent._vision_supported = True
-
-    # Pre-turn connection health check: detect and clean up dead TCP
-    # connections left over from provider outages or dropped streams.
-    # This prevents the next API call from hanging on a zombie socket.
-    if agent.api_mode != "anthropic_messages":
-        try:
-            if agent._cleanup_dead_connections():
-                agent._emit_status(
-                    "🔌 Detected stale connections from a previous provider "
-                    "issue — cleaned up automatically. Proceeding with fresh "
-                    "connection."
-                )
-        except Exception:
-            pass
-    # Replay compression warning through status_callback for gateway
-    # platforms (the callback was not wired during __init__).
-    if agent._compression_warning:
-        agent._replay_compression_warning()
-        agent._compression_warning = None  # send once
-
-    # NOTE: _turns_since_memory and _iters_since_skill are NOT reset here.
-    # They are initialized in __init__ and must persist across run_conversation
-    # calls so that nudge logic accumulates correctly in CLI mode.
-    agent.iteration_budget = IterationBudget(agent.max_iterations)
+    effective_task_id, turn_id = _reset_for_turn(agent, stream_callback, task_id)
 
     # Log conversation turn start for debugging/observability
     _preview_text = _summarize_user_message_for_log(user_message)
@@ -3338,33 +3850,7 @@ def _run_conversation_inner(
     # Initialize conversation (copy to avoid mutating the caller's list)
     messages = list(conversation_history) if conversation_history else []
 
-    # Hydrate todo store from conversation history (gateway creates a fresh
-    # AIAgent per message, so the in-memory store is empty -- we need to
-    # recover the todo state from the most recent todo tool response in history)
-    if conversation_history and not agent._todo_store.has_items():
-        agent._hydrate_todo_store(conversation_history)
-
-    # Hydrate per-session nudge counters from persisted history.
-    # Gateway creates a fresh AIAgent per inbound message (cache miss /
-    # 1h idle eviction / config-signature mismatch / process restart), so
-    # _turns_since_memory and _user_turn_count start at 0 every turn and
-    # the memory.nudge_interval trigger may never be reached. Reconstruct
-    # an effective count from prior user turns in conversation_history.
-    # Idempotent: a cached agent that already accumulated counters keeps
-    # them; only a freshly-built agent with empty in-memory state hydrates.
-    # See issue #22357.
-    if conversation_history and agent._user_turn_count == 0:
-        prior_user_turns = sum(
-            1 for m in conversation_history if m.get("role") == "user" and not is_check_message(m)
-        )
-        if prior_user_turns > 0:
-            agent._user_turn_count = prior_user_turns
-            if agent._memory_nudge_interval > 0 and agent._turns_since_memory == 0:
-                # % preserves original 1-in-N cadence rather than firing a
-                # review immediately on resume (which would surprise users
-                # whose session happened to land just past a multiple of N).
-                agent._turns_since_memory = prior_user_turns % agent._memory_nudge_interval
-
+    _restore_session_state(agent, conversation_history)
 
     # Prefill messages (few-shot priming) are injected at API-call time only,
     # never stored in the messages list. This keeps them ephemeral: they won't
@@ -3389,17 +3875,7 @@ def _run_conversation_inner(
     # Preserve the original user message (no nudge injection).
     original_user_message = persist_user_message if persist_user_message is not None else user_message
 
-    # Track memory nudge trigger (turn-based, checked here).
-    # Skill trigger is checked AFTER the agent loop completes, based on
-    # how many tool iterations THIS turn used.
-    _should_review_memory = False
-    if (agent._memory_nudge_interval > 0
-            and "memory" in agent.valid_tool_names
-            and agent._memory_store):
-        agent._turns_since_memory += 1
-        if agent._turns_since_memory >= agent._memory_nudge_interval:
-            _should_review_memory = True
-            agent._turns_since_memory = 0
+    _should_review_memory = _memory_review_due(agent)
 
     # Add user message. Plan mode: if /plan armed this session, prepend a one-shot
     # planning request to THIS turn (cache-safe — only the new message changes).
@@ -3482,43 +3958,10 @@ def _run_conversation_inner(
         handoff=handoff, compress_turn=_compress_turn,
     )
 
-    # Plugin hook: pre_llm_call
-    # Fired once per turn before the tool-calling loop.  Plugins can
-    # return a dict with a ``context`` key (or a plain string) whose
-    # value is appended to the current turn's user message.
-    #
-    # Context is ALWAYS injected into the user message, never the
-    # system prompt.  This preserves the prompt cache prefix — the
-    # system prompt stays identical across turns so cached tokens
-    # are reused.  The system prompt is Janus's territory; plugins
-    # contribute context alongside the user's input.
-    #
-    # All injected context is ephemeral (not persisted to session DB).
-    _plugin_user_context = ""
-    try:
-        from janus_cli.plugins import invoke_hook as _invoke_hook
-        _pre_results = _invoke_hook(
-            "pre_llm_call",
-            session_id=agent.session_id,
-            task_id=effective_task_id,
-            turn_id=turn_id,
-            user_message=original_user_message,
-            conversation_history=list(messages),
-            is_first_turn=(not bool(conversation_history)),
-            model=agent.model,
-            platform=getattr(agent, "platform", None) or "",
-            sender_id=getattr(agent, "_user_id", None) or "",
-        )
-        _ctx_parts: list[str] = []
-        for r in _pre_results:
-            if isinstance(r, dict) and r.get("context"):
-                _ctx_parts.append(str(r["context"]))
-            elif isinstance(r, str) and r.strip():
-                _ctx_parts.append(r)
-        if _ctx_parts:
-            _plugin_user_context = "\n\n".join(_ctx_parts)
-    except Exception as exc:
-        logger.warning("pre_llm_call hook failed: %s", exc)
+    _plugin_user_context = _plugin_context(
+        agent, messages, conversation_history, original_user_message,
+        task_id=effective_task_id, turn_id=turn_id,
+    )
 
     # Main conversation loop
     api_call_count = 0
@@ -3531,98 +3974,14 @@ def _run_conversation_inner(
     compression_attempts = 0
     _turn_exit_reason = "unknown"  # Diagnostic: why the loop ended
 
-    # Per-turn file-mutation verifier state.  Keyed by resolved path;
-    # each failed ``write_file`` / ``patch`` call records the error
-    # preview.  Later successful writes to the same path remove the
-    # entry (the model recovered).  At end-of-turn, any entries still
-    # present are surfaced in an advisory footer so the model cannot
-    # over-claim success while the file is actually unchanged on disk.
-    agent._turn_failed_file_mutations: Dict[str, Dict[str, Any]] = {}
-
-    # What this turn's tools did, recorded by the tool executor.
-    from agent.evidence import TurnEvidence
-
-    agent._turn_evidence = TurnEvidence()
-    if not getattr(agent, "_delegate_depth", 0):
-        from agent.completion_gate import user_criteria
-        from agent.plan_mode import take_criteria
-
-        agent._completion_criteria = user_criteria() + take_criteria(
-            agent.session_id or effective_task_id, original_user_message)
-    completion_gate = agent._completion_gate = CompletionGate.from_config()
+    completion_gate = _start_evidence(agent, original_user_message, effective_task_id)
     unsent_check = None  # the gate's message, until the model has been sent it
     
-    # Record the execution thread so interrupt()/clear_interrupt() can
-    # scope the tool-level interrupt signal to THIS agent's thread only.
-    # Must be set before any thread-scoped interrupt syncing.
-    agent._execution_thread_id = threading.current_thread().ident
+    _bind_interrupts(agent)
 
-    # Always clear stale per-thread state from a previous turn. If an
-    # interrupt arrived before startup finished, preserve it and bind it
-    # to this execution thread now instead of dropping it on the floor.
-    _ra()._set_interrupt(False, agent._execution_thread_id)
-    if agent._interrupt_requested:
-        _ra()._set_interrupt(True, agent._execution_thread_id)
-        agent._interrupt_thread_signal_pending = False
-    else:
-        agent._interrupt_message = None
-        agent._interrupt_thread_signal_pending = False
-
-    # Notify memory providers of the new turn so cadence tracking works.
-    # Must happen BEFORE prefetch_all() so providers know which turn it is
-    # and can gate context/dialectic refresh via contextCadence/dialecticCadence.
-    if agent._memory_manager:
-        try:
-            _turn_msg = original_user_message if isinstance(original_user_message, str) else ""
-            agent._memory_manager.on_turn_start(agent._user_turn_count, _turn_msg)
-        except Exception:
-            pass
-
-    # External memory provider: prefetch once before the tool loop.
-    # Reuse the cached result on every iteration to avoid re-calling
-    # prefetch_all() on each tool call (10 tool calls = 10x latency + cost).
-    # Use original_user_message (clean input) — user_message may contain
-    # injected skill content that bloats / breaks provider queries.
-    _ext_prefetch_cache = ""
-    if agent._memory_manager:
-        try:
-            _query = original_user_message if isinstance(original_user_message, str) else ""
-            _ext_prefetch_cache = agent._memory_manager.prefetch_all(_query) or ""
-        except Exception:
-            pass
-
-    # Reflexion lesson recall — the push half of the learning loop. Computed
-    # ONCE per turn (like the prefetch above); rides the current user message,
-    # never the system prompt. Local-file read only.
-    #
-    # PERSISTED into the canonical message (same pattern as skill preloads),
-    # NOT injected into the per-call API copy: an API-copy-only suffix makes
-    # this turn's user bytes differ from their replay on every later turn,
-    # tearing the provider prompt-cache prefix at this message on EVERY
-    # subsequent turn — and the gateway rebuilds history from the session DB
-    # each turn, so only persisted bytes can ever be replay-stable there
-    # (sanitize_context leaves <lessons-context> intact on reload).
-    # Accretion is bounded by recall_context_for_turn's per-session dedup:
-    # a lesson already surfaced to this session is never injected again.
-    _lessons_context = ""
-    try:
-        from agent.lessons import recall_context_for_turn
-        _lessons_context = recall_context_for_turn(
-            original_user_message if isinstance(original_user_message, str) else "",
-            session_id=agent.session_id or "",
-        )
-    except Exception:
-        _lessons_context = ""
-    if _lessons_context:
-        try:
-            _cur_msg = messages[current_turn_user_idx]
-            if (_cur_msg.get("role") == "user"
-                    and isinstance(_cur_msg.get("content"), str)
-                    and _lessons_context not in _cur_msg["content"]):
-                _cur_msg["content"] = (
-                    _cur_msg["content"] + "\n\n" + _lessons_context)
-        except (IndexError, KeyError, TypeError):
-            pass
+    _ext_prefetch_cache = _recall_memories(
+        agent, messages, current_turn_user_idx, original_user_message,
+    )
 
     # Optional opt-in runtime: if api_mode == codex_app_server, hand the
     # turn to the codex app-server subprocess (terminal/file ops/patching
@@ -3641,14 +4000,7 @@ def _run_conversation_inner(
             should_review_memory=_should_review_memory,
         )
 
-    # B-PR2: per-session USD ceiling (None = unlimited). Read once; enforced at
-    # the turn boundary below — halting only, never a mid-turn prompt/toolset change.
-    _cost_limit_usd = cost_ledger.session_cost_limit_usd()
-    # A delegation profile's budget_usd caps this child's own spend; the
-    # tighter of it and the global per-session ceiling applies.
-    _child_cap = getattr(agent, "_session_cost_limit_usd_override", None)
-    if isinstance(_child_cap, (int, float)) and _child_cap > 0:
-        _cost_limit_usd = _child_cap if _cost_limit_usd is None else min(_cost_limit_usd, _child_cap)
+    _cost_limit_usd = _turn_cost_limit(agent)
 
     while api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0:
         # Reset per-turn checkpoint dedup so each iteration can take one snapshot
@@ -5145,217 +5497,25 @@ def _run_conversation_inner(
     agent._drop_trailing_empty_response_scaffolding(messages)
     agent._persist_session(messages, conversation_history)
 
-    # ── Turn-exit diagnostic log ─────────────────────────────────────
-    # Always logged at INFO so agent.log captures WHY every turn ended.
-    # When the last message is a tool result (agent was mid-work), log
-    # at WARNING — this is the "just stops" scenario users report.
-    _last_msg_role = messages[-1].get("role") if messages else None
-    _last_tool_name = None
-    if _last_msg_role == "tool":
-        # Walk back to find the assistant message with the tool call
-        for _m in reversed(messages):
-            if _m.get("role") == "assistant" and _m.get("tool_calls"):
-                _tcs = _m["tool_calls"]
-                if _tcs and isinstance(_tcs[0], dict):
-                    _last_tool_name = _tcs[-1].get("function", {}).get("name")
-                break
-
-    _turn_tool_count = sum(
-        1 for m in messages
-        if isinstance(m, dict) and m.get("role") == "assistant" and m.get("tool_calls")
-    )
-    _resp_len = len(final_response) if final_response else 0
-    _budget_used = agent.iteration_budget.used if agent.iteration_budget else 0
-    _budget_max = agent.iteration_budget.max_total if agent.iteration_budget else 0
-
-    _diag_msg = (
-        "Turn ended: reason=%s model=%s api_calls=%d/%d budget=%d/%d "
-        "tool_turns=%d last_msg_role=%s response_len=%d session=%s"
-    )
-    _diag_args = (
-        _turn_exit_reason, agent.model, api_call_count, agent.max_iterations,
-        _budget_used, _budget_max,
-        _turn_tool_count, _last_msg_role, _resp_len,
-        agent.session_id or "none",
+    _log_turn_end(
+        agent, messages, final_response, exit_reason=_turn_exit_reason,
+        interrupted=interrupted, api_call_count=api_call_count,
     )
 
-    if _last_msg_role == "tool" and not interrupted:
-        # Agent was mid-work — this is the "just stops" case.
-        logger.warning(
-            "Turn ended with pending tool result (agent may appear stuck). "
-            + _diag_msg + " last_tool=%s",
-            *_diag_args, _last_tool_name,
-        )
-    else:
-        logger.info(_diag_msg, *_diag_args)
+    final_response = _add_notices(
+        agent, final_response, exit_reason=_turn_exit_reason, interrupted=interrupted,
+    )
 
-    # File-mutation verifier footer.
-    # If one or more ``write_file`` / ``patch`` calls failed during this
-    # turn and were never superseded by a successful write to the same
-    # path, append an advisory footer to the assistant response.  This
-    # catches the specific case — reported by Ben Eng (#15524-adjacent)
-    # — where a model issues a batch of parallel patches, half of them
-    # fail with "Could not find old_string", and the model summarises
-    # the turn claiming every file was edited.  The user then has to
-    # manually run ``git status`` to catch the lie.  With this footer
-    # the truth is surfaced on every turn, so over-claiming is
-    # structurally impossible past the model.
-    #
-    # Gate: only applied when a real text response exists for this
-    # turn and the user didn't interrupt.  Empty/interrupted turns
-    # already have other surface text that shouldn't be augmented.
-    if final_response and not interrupted:
-        try:
-            _failed = getattr(agent, "_turn_failed_file_mutations", None) or {}
-            if _failed and agent._file_mutation_verifier_enabled():
-                footer = agent._format_file_mutation_failure_footer(_failed)
-                if footer:
-                    final_response = final_response.rstrip() + "\n\n" + footer
-        except Exception as _ver_err:
-            logger.debug("file-mutation verifier footer failed: %s", _ver_err)
+    final_response, _response_transformed = _run_reply_hooks(
+        agent, messages, final_response, original_user_message,
+        interrupted=interrupted, task_id=effective_task_id, turn_id=turn_id,
+    )
 
-    # Turn-completion explainer.
-    # When a turn ends abnormally after substantive work — empty content
-    # after retries, a partial/truncated stream, a still-pending tool
-    # result, or an iteration/budget limit — the user otherwise gets a
-    # blank or fragmentary response box with no consolidated reason why
-    # the agent stopped (#34452).  Surface a single user-visible
-    # explanation derived from ``_turn_exit_reason``, mirroring the
-    # file-mutation verifier footer pattern above.
-    #
-    # Gate carefully so healthy turns stay quiet:
-    #   - ``text_response(...)`` exits never produce an explanation
-    #     (handled inside the formatter), so a terse ``Done.`` is silent.
-    #   - We only ACT when there is no genuinely usable reply this turn:
-    #     an empty response, the "(empty)" terminal sentinel, or a
-    #     suspiciously short partial fragment with no terminating
-    #     punctuation (e.g. "The").  A real short answer keeps its text.
-    if not interrupted:
-        try:
-            if agent._turn_completion_explainer_enabled():
-                _stripped = (final_response or "").strip()
-                _is_empty_terminal = _stripped == "" or _stripped == "(empty)"
-                # A short fragment that is not a normal text_response exit
-                # and lacks sentence-ending punctuation is treated as a
-                # truncated partial (the "The" case from #34452).
-                _is_partial_fragment = (
-                    not _is_empty_terminal
-                    and not str(_turn_exit_reason).startswith("text_response")
-                    and len(_stripped) <= 24
-                    and _stripped[-1:] not in {".", "!", "?", "。", "！", "？", "`", ")"}
-                )
-                if _is_empty_terminal or _is_partial_fragment:
-                    _explanation = agent._format_turn_completion_explanation(
-                        _turn_exit_reason
-                    )
-                    if _explanation:
-                        if _is_empty_terminal:
-                            # Replace the bare "(empty)"/blank sentinel with
-                            # the actionable explanation.
-                            final_response = _explanation
-                        else:
-                            # Keep the partial fragment, append the reason so
-                            # the user sees both what arrived and why it
-                            # stopped.
-                            final_response = (
-                                _stripped + "\n\n" + _explanation
-                            )
-        except Exception as _exp_err:
-            logger.debug("turn-completion explainer failed: %s", _exp_err)
-
-    _response_transformed = False
-
-    # Plugin hook: transform_llm_output
-    # Fired once per turn after the tool-calling loop completes.
-    # Plugins can transform the LLM's output text before it's returned.
-    # First hook to return a string wins; None/empty return leaves text unchanged.
-    if final_response and not interrupted:
-        try:
-            from janus_cli.plugins import invoke_hook as _invoke_hook
-            _transform_results = _invoke_hook(
-                "transform_llm_output",
-                response_text=final_response,
-                session_id=agent.session_id or "",
-                model=agent.model,
-                platform=getattr(agent, "platform", None) or "",
-            )
-            for _hook_result in _transform_results:
-                if isinstance(_hook_result, str) and _hook_result:
-                    final_response = _hook_result
-                    _response_transformed = True
-                    break  # First non-empty string wins
-        except Exception as exc:
-            logger.warning("transform_llm_output hook failed: %s", exc)
-
-    # Plugin hook: post_llm_call
-    # Fired once per turn after the tool-calling loop completes.
-    # Plugins can use this to persist conversation data (e.g. sync
-    # to an external memory system).
-    if final_response and not interrupted:
-        try:
-            from janus_cli.plugins import invoke_hook as _invoke_hook
-            _invoke_hook(
-                "post_llm_call",
-                session_id=agent.session_id,
-                task_id=effective_task_id,
-                turn_id=turn_id,
-                user_message=original_user_message,
-                assistant_response=final_response,
-                conversation_history=list(messages),
-                model=agent.model,
-                platform=getattr(agent, "platform", None) or "",
-            )
-        except Exception as exc:
-            logger.warning("post_llm_call hook failed: %s", exc)
-
-    # Extract reasoning from the CURRENT turn only.  Walk backwards
-    # but stop at the user message that started this turn — anything
-    # earlier is from a prior turn and must not leak into the reasoning
-    # box (confusing stale display; #17055).  Within the current turn
-    # we still want the *most recent* non-empty reasoning: many
-    # providers (Claude thinking, DeepSeek v4, Codex Responses) emit
-    # reasoning on the tool-call step and leave the final-answer step
-    # with reasoning=None, so picking only the last assistant would
-    # silently drop legitimate same-turn reasoning.
-    last_reasoning = None
-    for msg in reversed(messages):
-        if msg.get("role") == "user":
-            break  # turn boundary — don't cross into prior turns
-        if msg.get("role") == "assistant" and msg.get("reasoning"):
-            last_reasoning = msg["reasoning"]
-            break
-
-    # Build result with interrupt info if applicable
-    result = {
-        "final_response": final_response,
-        "last_reasoning": last_reasoning,
-        "messages": messages,
-        "api_calls": api_call_count,
-        "completed": completed,
-        "turn_exit_reason": _turn_exit_reason,
-        "failed": failed,
-        "partial": False,  # True only when stopped due to invalid tool calls
-        "interrupted": interrupted,
-        "response_transformed": _response_transformed,
-        "response_previewed": getattr(agent, "_response_was_previewed", False),
-        "model": agent.model,
-        "provider": agent.provider,
-        "base_url": agent.base_url,
-        "input_tokens": agent.session_input_tokens,
-        "output_tokens": agent.session_output_tokens,
-        "cache_read_tokens": agent.session_cache_read_tokens,
-        "cache_write_tokens": agent.session_cache_write_tokens,
-        "reasoning_tokens": agent.session_reasoning_tokens,
-        "prompt_tokens": agent.session_prompt_tokens,
-        "completion_tokens": agent.session_completion_tokens,
-        "total_tokens": agent.session_total_tokens,
-        "last_prompt_tokens": getattr(agent.context_compressor, "last_prompt_tokens", 0) or 0,
-        "estimated_cost_usd": agent.session_estimated_cost_usd,
-        "cost_status": agent.session_cost_status,
-        "cost_source": agent.session_cost_source,
-        "cost_unpriced_calls": getattr(agent, "session_cost_unpriced_calls", 0),
-        "session_id": agent.session_id,
-    }
+    result = _turn_result(
+        agent, messages, final_response, api_call_count=api_call_count,
+        completed=completed, exit_reason=_turn_exit_reason, failed=failed,
+        interrupted=interrupted, response_transformed=_response_transformed,
+    )
     _verification = completion_gate.result()
     if _verification is not None:
         result["verification"] = _verification
@@ -5379,58 +5539,12 @@ def _run_conversation_inner(
     # Clear stream callback so it doesn't leak into future calls
     agent._stream_callback = None
 
-    # Check skill trigger NOW — based on how many tool iterations THIS turn used.
-    _should_review_skills = False
-    if (agent._skill_nudge_interval > 0
-            and agent._iters_since_skill >= agent._skill_nudge_interval
-            and "skill_manage" in agent.valid_tool_names):
-        _should_review_skills = True
-        agent._iters_since_skill = 0
-
-    # External memory provider: sync the completed turn + queue next prefetch.
-    agent._sync_external_memory_for_turn(
-        original_user_message=original_user_message,
-        final_response=final_response,
-        interrupted=interrupted,
-        messages=messages,
+    _after_turn(
+        agent, messages, final_response, original_user_message,
+        completed=completed, interrupted=interrupted,
+        review_memory=_should_review_memory,
+        task_id=effective_task_id, turn_id=turn_id,
     )
-
-    # Background memory/skill review — runs AFTER the response is delivered
-    # so it never competes with the user's task for model attention.
-    if final_response and not interrupted and (_should_review_memory or _should_review_skills):
-        try:
-            agent._spawn_background_review(
-                messages_snapshot=list(messages),
-                review_memory=_should_review_memory,
-                review_skills=_should_review_skills,
-            )
-        except Exception:
-            pass  # Background review is best-effort
-
-    # Note: Memory provider on_session_end() + shutdown_all() are NOT
-    # called here — run_conversation() is called once per user message in
-    # multi-turn sessions. Shutting down after every turn would kill the
-    # provider before the second message. Actual session-end cleanup is
-    # handled by the CLI (atexit / /reset) and gateway (session expiry /
-    # _reset_session).
-
-    # Plugin hook: on_session_end
-    # Fired at the very end of every run_conversation call.
-    # Plugins can use this for cleanup, flushing buffers, etc.
-    try:
-        from janus_cli.plugins import invoke_hook as _invoke_hook
-        _invoke_hook(
-            "on_session_end",
-            session_id=agent.session_id,
-            task_id=effective_task_id,
-            turn_id=turn_id,
-            completed=completed,
-            interrupted=interrupted,
-            model=agent.model,
-            platform=getattr(agent, "platform", None) or "",
-        )
-    except Exception as exc:
-        logger.warning("on_session_end hook failed: %s", exc)
 
     return result
 
