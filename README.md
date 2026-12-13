@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/
 iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
 
-Then run `janus` — on a fresh install it offers the setup wizard (model/provider, where commands run, messaging, and the read-only learning loop).
+Then run `janus` — on a fresh install it offers the setup wizard (model/provider, where commands run, messaging, and learning).
 
 <details>
 <summary><b>Verifiable / pinned install</b> — inspect before you run, or pin a release</summary>

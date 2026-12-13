@@ -1597,7 +1597,7 @@ Build the current OS's unpacked Electron app (installing workspace Node dependen
 
 ## Self-learning and autonomy commands
 
-These commands drive the learning loop described in the README: lessons, sleep-time consolidation, evals, and eval-gated self-improvement. Each one is off or read-only until you enable it.
+These commands drive the learning loop described in the README: lessons, sleep-time consolidation, evals, and eval-gated self-improvement. Weekly sleep-time consolidation is on by default; the rest is off until you enable it.
 
 ### `janus learning`
 
