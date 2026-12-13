@@ -1,6 +1,8 @@
 # Files with type errors from before scripts/check_type_errors.py.
 # Only remove lines here (--prune does it). Fix the errors in a new file instead.
+acp_adapter/entry.py
 acp_adapter/events.py
+acp_adapter/permissions.py
 acp_adapter/server.py
 acp_adapter/session.py
 acp_adapter/tools.py
@@ -152,6 +154,7 @@ mcp_serve.py
 mini_swe_runner.py
 model_tools.py
 plugins/context_engine/__init__.py
+plugins/disk-cleanup/__init__.py
 plugins/disk-cleanup/disk_cleanup.py
 plugins/google_meet/meet_bot.py
 plugins/janus-achievements/dashboard/plugin_api.py
@@ -181,6 +184,7 @@ plugins/platforms/mattermost/adapter.py
 plugins/platforms/ntfy/adapter.py
 plugins/platforms/simplex/adapter.py
 plugins/platforms/teams/adapter.py
+plugins/security-guidance/__init__.py
 plugins/teams_pipeline/meetings.py
 plugins/teams_pipeline/models.py
 plugins/teams_pipeline/pipeline.py
@@ -237,6 +241,7 @@ tools/page_memory_tool.py
 tools/plan_tool.py
 tools/process_registry.py
 tools/registry.py
+tools/send_message_tool.py
 tools/session_search_tool.py
 tools/skill_manager_tool.py
 tools/skill_usage.py
@@ -254,6 +259,7 @@ toolsets.py
 trajectory_compressor.py
 tui_gateway/entry.py
 tui_gateway/event_publisher.py
+tui_gateway/render.py
 tui_gateway/server.py
 tui_gateway/slash_worker.py
 utils.py

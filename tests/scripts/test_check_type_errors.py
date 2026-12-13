@@ -71,10 +71,24 @@ def test_prune_never_adds_a_file(repo):
     assert "agent/new.py" not in repo.known.read_text(encoding="utf-8")
 
 
-def test_missing_package_is_explained(repo):
-    code, out = repo.check("agent/a.py:1:8: error[unresolved-import] Cannot resolve imported module `boto3`")
-    assert code == 1
-    assert "all,dev" in out
+MISSING = "agent/a.py:1:8: error[unresolved-import] Cannot resolve imported module `{}`"
+
+
+def test_optional_package_that_is_not_installed_is_no_error(repo):
+    assert repo.check(MISSING.format("boto3"), MISSING.format("botocore.config"))[0] == 0
+
+
+@pytest.mark.parametrize("line", [
+    MISSING.format("agent.gone"),
+    MISSING.format("utils"),
+    "agent/a.py:1:8: error[unresolved-import] Module `agent.config` has no member `gone`",
+], ids=["module", "top-level file", "member"])
+def test_wrong_import_of_our_own_code_is_an_error(repo, line):
+    root = repo.known.parents[1]
+    (root / "agent").mkdir()
+    (root / "utils.py").write_text("", encoding="utf-8")
+    code, out = repo.check(line)
+    assert code == 1 and line in out
 
 
 @pytest.mark.parametrize("report", [

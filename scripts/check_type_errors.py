@@ -4,7 +4,8 @@
 The files that had type errors when the rule came in are listed in
 scripts/type_errors.txt. That list only gets shorter: a file that no longer
 has errors fails the check until it is removed, and from then on stays clean.
-Only errors count, not warnings.
+Only errors count, not warnings. An optional package that is not installed
+does not count either, but a wrong import of Janus' own code does.
 
 Usage:
     python scripts/check_type_errors.py          # run ty, then check
@@ -21,7 +22,8 @@ import sys
 from pathlib import Path
 
 KNOWN = "scripts/type_errors.txt"
-ERROR = re.compile(r"^(?P<file>[^:]+):\d+:\d+: error\[(?P<rule>[a-z-]+)\]")
+ERROR = re.compile(r"^(?P<file>[^:]+):\d+:\d+: error\[")
+MISSING_MODULE = re.compile(r"error\[unresolved-import\] Cannot resolve imported module `(?P<top>\w*)")
 
 
 def run_ty(root: Path) -> str:
@@ -31,6 +33,14 @@ def run_ty(root: Path) -> str:
         [str(ty), "check", "--output-format", "concise"], cwd=root, capture_output=True, text=True, encoding="utf-8"
     )
     return done.stdout + done.stderr
+
+
+def is_missing_package(line: str, root: Path) -> bool:
+    """Whether ``line`` is only about a package from outside that is not installed."""
+    match = MISSING_MODULE.search(line)
+    if not match or not match["top"]:  # no name: a relative import
+        return False
+    return not ((root / match["top"]).is_dir() or (root / f"{match['top']}.py").is_file())
 
 
 def main() -> int:
@@ -47,16 +57,13 @@ def main() -> int:
         return 2
 
     errors: dict[str, list[str]] = {}
-    rules = set()
     known_file = args.root / KNOWN
     lines = known_file.read_text(encoding="utf-8").splitlines()
     known = {line for line in lines if line and not line.startswith("#")}
     for line in output.splitlines():
         if match := ERROR.match(line):
-            file = Path(match["file"]).as_posix()
-            errors.setdefault(file, []).append(line)
-            if file not in known:
-                rules.add(match["rule"])
+            if not is_missing_package(line, args.root):
+                errors.setdefault(Path(match["file"]).as_posix(), []).append(line)
 
     unneeded = sorted(known - set(errors))
     if args.prune and unneeded:
@@ -70,12 +77,11 @@ def main() -> int:
         print("These files had no type errors before. Fix the errors:")
         for file in new:
             print("\n".join(f"  {line}" for line in errors[file]))
-        if "unresolved-import" in rules:
-            print('For missing packages, install what CI has: uv pip install -e ".[all,dev]"')
     if unneeded:
         print(f"No type errors any more. Remove these from {KNOWN} with --prune:")
         for file in unneeded:
             print(f"  {file}")
+        print('Without all packages some errors stay hidden. CI has: uv pip install -e ".[all,dev]"')
     return 1 if new or unneeded else 0
 
 
