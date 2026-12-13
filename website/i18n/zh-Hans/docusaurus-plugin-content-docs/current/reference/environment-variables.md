@@ -119,6 +119,7 @@ description: "Janus Agent 使用的所有环境变量完整参考"
 |----------|-------------|
 | `PARALLEL_API_KEY` | AI 原生网络搜索（[parallel.ai](https://parallel.ai/)） |
 | `FIRECRAWL_API_KEY` | 网页抓取和云浏览器（[firecrawl.dev](https://firecrawl.dev/)） |
+| `BRAVE_SEARCH_API_KEY` | Brave 网页搜索，每月 2,000 次免费查询（[brave.com](https://brave.com/search/api/)） |
 | `FIRECRAWL_API_URL` | 自托管实例的自定义 Firecrawl API 端点（可选） |
 | `TAVILY_API_KEY` | Tavily API 密钥，用于 AI 原生网络搜索、提取和爬取（[app.tavily.com](https://app.tavily.com/home)） |
 | `SEARXNG_URL` | 免费自托管网络搜索的 SearXNG 实例 URL——无需 API 密钥（[searxng.github.io](https://searxng.github.io/searxng/)） |
@@ -126,6 +127,7 @@ description: "Janus Agent 使用的所有环境变量完整参考"
 | `EXA_API_KEY` | Exa API 密钥，用于 AI 原生网络搜索和内容获取（[exa.ai](https://exa.ai/)） |
 | `BROWSERBASE_API_KEY` | 浏览器自动化（[browserbase.com](https://browserbase.com/)） |
 | `BROWSERBASE_PROJECT_ID` | Browserbase 项目 ID |
+| `AGENT_BROWSER_ENGINE` | 本地浏览器引擎：`auto`（默认，Chrome）、`chrome` 或 `lightpanda`（更快，但不支持截图） |
 | `BROWSER_USE_API_KEY` | Browser Use 云浏览器 API 密钥（[browser-use.com](https://browser-use.com/)） |
 | `FIRECRAWL_BROWSER_TTL` | Firecrawl 浏览器会话 TTL（秒，默认：300） |
 | `BROWSER_CDP_URL` | 本地浏览器的 Chrome DevTools Protocol（CDP）URL（通过 `/browser connect` 设置，例如 `ws://localhost:9222`） |
@@ -136,6 +138,11 @@ description: "Janus Agent 使用的所有环境变量完整参考"
 | `BROWSER_INACTIVITY_TIMEOUT` | 浏览器会话不活动超时（秒） |
 | `AGENT_BROWSER_ARGS` | 额外的 Chromium 启动标志（逗号或换行分隔）。以 root 身份运行或在 AppArmor 限制的非特权用户命名空间（Ubuntu 23.10+、DGX Spark、许多容器镜像）中运行时，Janus 自动注入 `--no-sandbox,--disable-dev-shm-usage`；仅在需要覆盖或添加其他标志时手动设置。 |
 | `FAL_KEY` | 图像生成（[fal.ai](https://fal.ai/)） |
+| `KREA_API_KEY` | Krea 2 图像生成（[krea.ai](https://www.krea.ai/settings/api-tokens)） |
+| `NOTION_API_KEY` | Notion 令牌，供 `notion` 技能使用 |
+| `LINEAR_API_KEY` | Linear 个人密钥，供 `linear` 技能使用 |
+| `AIRTABLE_API_KEY` | Airtable 个人访问令牌，供 `airtable` 技能使用 |
+| `TENOR_API_KEY` | Tenor 密钥，供 `gif-search` 技能使用 |
 | `GROQ_API_KEY` | Groq Whisper STT API 密钥（[groq.com](https://groq.com/)） |
 | `ELEVENLABS_API_KEY` | ElevenLabs 高级 TTS 语音（[elevenlabs.io](https://elevenlabs.io/)） |
 | `STT_GROQ_MODEL` | 覆盖 Groq STT 模型（默认：`whisper-large-v3-turbo`） |
@@ -236,6 +243,7 @@ description: "Janus Agent 使用的所有环境变量完整参考"
 | `TELEGRAM_PROXY` | Telegram 连接的代理 URL——覆盖 `HTTPS_PROXY`。支持 `http://`、`https://`、`socks5://` |
 | `DISCORD_BOT_TOKEN` | Discord bot token |
 | `DISCORD_ALLOWED_USERS` | 允许使用 bot 的逗号分隔 Discord 用户 ID |
+| `DISCORD_ALLOW_ALL_USERS` | 允许任何 Discord 用户使用机器人（仅用于开发） |
 | `DISCORD_ALLOWED_ROLES` | 允许使用 bot 的逗号分隔 Discord 角色 ID（与 `DISCORD_ALLOWED_USERS` 取 OR）。自动启用 Members intent。适用于管理团队频繁变动的场景——角色授权自动传播。 |
 | `DISCORD_ALLOWED_CHANNELS` | 逗号分隔的 Discord 频道 ID。设置后，bot 仅在这些频道（以及允许的私聊）中响应。覆盖 `config.yaml` 中的 `discord.allowed_channels`。 |
 | `DISCORD_PROXY` | Discord 连接的代理 URL——覆盖 `HTTPS_PROXY`。支持 `http://`、`https://`、`socks5://` |
@@ -358,12 +366,15 @@ description: "Janus Agent 使用的所有环境变量完整参考"
 | `QQ_ALLOWED_USERS` | 允许向 bot 发送消息的逗号分隔 QQ 用户 openID |
 | `QQ_GROUP_ALLOWED_USERS` | 群 @消息访问的逗号分隔 QQ 群 ID |
 | `QQ_ALLOW_ALL_USERS` | 允许所有用户（`true`/`false`，覆盖 `QQ_ALLOWED_USERS`） |
+| `QQ_SANDBOX` | 使用 QQ 沙箱进行测试（`true`/`false`） |
 | `QQBOT_HOME_CHANNEL` | cron 投递和通知的 QQ 用户/群 openID |
 | `QQBOT_HOME_CHANNEL_NAME` | QQ 主频道的显示名称 |
 | `QQ_PORTAL_HOST` | 覆盖 QQ portal 主机（设为 `sandbox.q.qq.com` 可通过沙箱 gateway 路由；默认：`q.qq.com`）。 |
 | `MATTERMOST_URL` | Mattermost 服务器 URL（例如 `https://mm.example.com`） |
 | `MATTERMOST_TOKEN` | Mattermost 的 bot token 或个人访问 token |
 | `MATTERMOST_ALLOWED_USERS` | 允许向 bot 发送消息的逗号分隔 Mattermost 用户 ID |
+| `MATTERMOST_ALLOW_ALL_USERS` | 允许任何 Mattermost 用户使用机器人（仅用于开发） |
+| `MATTERMOST_ALLOWED_CHANNELS` | 逗号分隔的频道 ID。设置后，机器人只在这些频道中回复 |
 | `MATTERMOST_HOME_CHANNEL` | 主动消息投递（cron、通知）的频道 ID |
 | `MATTERMOST_REQUIRE_MENTION` | 在频道中要求 `@mention`（默认：`true`）。设为 `false` 可响应所有消息。 |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | bot 无需 `@mention` 即可响应的逗号分隔频道 ID |
@@ -380,6 +391,7 @@ description: "Janus Agent 使用的所有环境变量完整参考"
 | `MATRIX_REQUIRE_MENTION` | 在房间中要求 `@mention`（默认：`true`）。设为 `false` 可响应所有消息。 |
 | `MATRIX_FREE_RESPONSE_ROOMS` | bot 无需 `@mention` 即可响应的逗号分隔房间 ID |
 | `MATRIX_AUTO_THREAD` | 为房间消息自动创建线程（默认：`true`） |
+| `MATRIX_DM_AUTO_THREAD` | 为每条私信自动创建线程（默认：`false`） |
 | `MATRIX_DM_MENTION_THREADS` | 在私聊中被 `@mention` 时创建线程（默认：`false`） |
 | `MATRIX_RECOVERY_KEY` | 设备密钥轮换后交叉签名验证的恢复密钥。推荐用于启用了交叉签名的 E2EE 设置。 |
 | `HASS_TOKEN` | Home Assistant 长期访问 token（启用 HA 平台 + 工具） |
@@ -476,6 +488,48 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 
 在使用不受信任的话题部署前，请参阅 [ntfy 消息指南](/user-guide/messaging/ntfy)——特别是**身份模型**部分。
 
+### IRC
+
+| 变量 | 说明 |
+|----------|-------------|
+| `IRC_SERVER` | 服务器名称，例如 `irc.libera.chat` |
+| `IRC_CHANNEL` | 要加入的频道，例如 `#janus` |
+| `IRC_NICKNAME` | 机器人昵称（默认：`janus-bot`） |
+| `IRC_PORT` | 端口（默认：TLS 为 6697，否则为 6667） |
+| `IRC_USE_TLS` | 使用加密连接（端口 6697 默认开启） |
+| `IRC_SERVER_PASSWORD` | 服务器密码（如需要） |
+| `IRC_NICKSERV_PASSWORD` | 机器人昵称的 NickServ 密码 |
+| `IRC_ALLOWED_USERS` | 允许使用机器人的昵称，逗号分隔 |
+| `IRC_ALLOW_ALL_USERS` | 允许任何人使用机器人（仅用于开发） |
+| `IRC_HOME_CHANNEL` | cron 结果和通知的投递位置（默认：`IRC_CHANNEL`） |
+
+### SimpleX
+
+设置指南: [SimpleX](/user-guide/messaging/simplex).
+
+| 变量 | 说明 |
+|----------|-------------|
+| `SIMPLEX_WS_URL` | `simplex-chat` 程序的地址，例如 `ws://127.0.0.1:5225` |
+| `SIMPLEX_ALLOWED_USERS` | 允许使用机器人的联系人 ID，逗号分隔 |
+| `SIMPLEX_ALLOW_ALL_USERS` | 允许任何人使用机器人（仅用于开发） |
+| `SIMPLEX_HOME_CHANNEL` | cron 结果和通知的投递位置（联系人或群组 ID） |
+| `SIMPLEX_HOME_CHANNEL_NAME` | 该联系人或群组的显示名称 |
+
+### Microsoft Teams
+
+设置指南: [Microsoft Teams](/user-guide/messaging/teams).
+
+| 变量 | 说明 |
+|----------|-------------|
+| `TEAMS_CLIENT_ID` | 机器人 Azure 应用的客户端 ID（[portal.azure.com](https://portal.azure.com/)） |
+| `TEAMS_CLIENT_SECRET` | 该应用的客户端密钥 |
+| `TEAMS_TENANT_ID` | 托管该应用的 Azure 租户 ID |
+| `TEAMS_PORT` | 机器人监听的端口（默认：3978） |
+| `TEAMS_ALLOWED_USERS` | 允许使用机器人的用户 ID 或登录名，逗号分隔 |
+| `TEAMS_ALLOW_ALL_USERS` | 允许任何人使用机器人（仅用于开发） |
+| `TEAMS_HOME_CHANNEL` | cron 结果和通知的投递位置 |
+| `TEAMS_HOME_CHANNEL_NAME` | 该聊天的显示名称 |
+
 ### 高级消息调优
 
 用于限制出站消息批处理器的高级每平台旋钮。大多数用户无需调整；默认值已设置为在遵守各平台速率限制的同时不显得迟缓。
@@ -517,7 +571,6 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 | `JANUS_ACCEPT_HOOKS` | 无需 TTY 提示自动批准 `config.yaml` 中声明的任何未见过的 shell hook。等同于 `--accept-hooks` 或 `hooks_auto_accept: true`。 |
 | `JANUS_IGNORE_USER_CONFIG` | 跳过 `~/.janus/config.yaml` 并使用内置默认值（`.env` 中的凭证仍会加载）。等同于 `--ignore-user-config`。 |
 | `JANUS_IGNORE_RULES` | 跳过 `AGENTS.md`、`SOUL.md`、`.cursorrules`、记忆和预加载技能的自动注入。等同于 `--ignore-rules`。 |
-| `JANUS_MD_NAMES` | 自动注入的规则文件名逗号分隔列表（默认：`AGENTS.md,CLAUDE.md,.cursorrules,SOUL.md`）。 |
 | `JANUS_TOOL_PROGRESS` | 工具进度显示的已弃用兼容变量。优先使用 `config.yaml` 中的 `display.tool_progress`。 |
 | `JANUS_TOOL_PROGRESS_MODE` | 工具进度模式的已弃用兼容变量。优先使用 `config.yaml` 中的 `display.tool_progress`。 |
 | `JANUS_HUMAN_DELAY_MODE` | 响应节奏：`off`/`natural`/`custom` |
@@ -545,14 +598,11 @@ Graph 事件（Teams 会议、日历、聊天等）的入站变更通知监听�
 | `JANUS_REDACT_SECRETS` | `true`/`false`——控制工具输出、日志和聊天响应中的密钥脱敏（默认：`true`）。 |
 | `JANUS_WRITE_SAFE_ROOT` | 可选目录前缀，限制 `write_file`/`patch` 写入；超出范围的路径需要审批。 |
 | `JANUS_DISABLE_FILE_STATE_GUARD` | 设为 `1` 可关闭 `patch`/`write_file` 上的"文件自上次读取后已更改"保护。 |
-| `JANUS_CORE_TOOLS` | 规范核心工具列表的逗号分隔覆盖（高级；极少需要）。 |
 | `JANUS_BUNDLED_SKILLS` | 启动时加载的内置技能列表的逗号分隔覆盖。 |
 | `JANUS_OPTIONAL_SKILLS` | 首次运行时自动安装的可选技能名称逗号分隔列表。 |
 | `JANUS_DEBUG_INTERRUPT` | 设为 `1` 可将详细的中断/取消追踪记录到 `agent.log`。 |
 | `JANUS_DUMP_REQUESTS` | 将 API 请求载荷转储到日志文件（`true`/`false`） |
 | `JANUS_DUMP_REQUEST_STDOUT` | 将 API 请求载荷转储到 stdout 而非日志文件。 |
-| `JANUS_OAUTH_TRACE` | 设为 `1` 可记录 OAuth token 交换和刷新尝试。包含脱敏的时序信息。 |
-| `JANUS_OAUTH_FILE` | 覆盖 OAuth 凭证存储路径（默认：`~/.janus/auth.json`）。 |
 | `JANUS_AGENT_HELP_GUIDANCE` | 为自定义部署在系统 prompt 中追加额外指导文本。 |
 | `JANUS_AGENT_LOGO` | 覆盖 CLI 启动时的 ASCII 横幅 logo。 |
 | `DELEGATION_MAX_CONCURRENT_CHILDREN` | 每个 `delegate_task` 批次的最大并行子 agent 数（默认：`3`，下限为 1，无上限）。也可通过 `config.yaml` 中的 `delegation.max_concurrent_children` 配置——config 值优先。 |

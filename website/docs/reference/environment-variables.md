@@ -126,6 +126,7 @@ For native Anthropic auth, Janus prefers Claude Code's own credential files when
 |----------|-------------|
 | `PARALLEL_API_KEY` | AI-native web search ([parallel.ai](https://parallel.ai/)) |
 | `FIRECRAWL_API_KEY` | Web scraping and cloud browser ([firecrawl.dev](https://firecrawl.dev/)) |
+| `BRAVE_SEARCH_API_KEY` | Web search with Brave, 2,000 free queries a month ([brave.com](https://brave.com/search/api/)) |
 | `FIRECRAWL_API_URL` | Custom Firecrawl API endpoint for self-hosted instances (optional) |
 | `TAVILY_API_KEY` | Tavily API key for AI-native web search, extract, and crawl ([app.tavily.com](https://app.tavily.com/home)) |
 | `SEARXNG_URL` | SearXNG instance URL for free self-hosted web search — no API key required ([searxng.github.io](https://searxng.github.io/searxng/)) |
@@ -133,6 +134,7 @@ For native Anthropic auth, Janus prefers Claude Code's own credential files when
 | `EXA_API_KEY` | Exa API key for AI-native web search and contents ([exa.ai](https://exa.ai/)) |
 | `BROWSERBASE_API_KEY` | Browser automation ([browserbase.com](https://browserbase.com/)) |
 | `BROWSERBASE_PROJECT_ID` | Browserbase project ID |
+| `AGENT_BROWSER_ENGINE` | Local browser engine: `auto` (default, Chrome), `chrome`, or `lightpanda` (faster, no screenshots) |
 | `BROWSER_USE_API_KEY` | Browser Use cloud browser API key ([browser-use.com](https://browser-use.com/)) |
 | `FIRECRAWL_BROWSER_TTL` | Firecrawl browser session TTL in seconds (default: 300) |
 | `BROWSER_CDP_URL` | Chrome DevTools Protocol URL for local browser (set via `/browser connect`, e.g. `ws://localhost:9222`) |
@@ -143,6 +145,11 @@ For native Anthropic auth, Janus prefers Claude Code's own credential files when
 | `BROWSER_INACTIVITY_TIMEOUT` | Browser session inactivity timeout in seconds |
 | `AGENT_BROWSER_ARGS` | Extra Chromium launch flags (comma- or newline-separated). Janus auto-injects `--no-sandbox,--disable-dev-shm-usage` when running as root or on AppArmor-restricted unprivileged user namespaces (Ubuntu 23.10+, DGX Spark, many container images); set this manually only to override or add other flags. |
 | `FAL_KEY` | Image generation ([fal.ai](https://fal.ai/)) |
+| `KREA_API_KEY` | Image generation with Krea 2 ([krea.ai](https://www.krea.ai/settings/api-tokens)) |
+| `NOTION_API_KEY` | Notion token, for the `notion` skill |
+| `LINEAR_API_KEY` | Linear personal key, for the `linear` skill |
+| `AIRTABLE_API_KEY` | Airtable personal access token, for the `airtable` skill |
+| `TENOR_API_KEY` | Tenor key, for the `gif-search` skill |
 | `GROQ_API_KEY` | Groq Whisper STT API key ([groq.com](https://groq.com/)) |
 | `ELEVENLABS_API_KEY` | ElevenLabs premium TTS voices ([elevenlabs.io](https://elevenlabs.io/)) |
 | `STT_GROQ_MODEL` | Override the Groq STT model (default: `whisper-large-v3-turbo`) |
@@ -245,6 +252,7 @@ For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETI
 | `TELEGRAM_PROXY` | Proxy URL for Telegram connections — overrides `HTTPS_PROXY`. Supports `http://`, `https://`, `socks5://` |
 | `DISCORD_BOT_TOKEN` | Discord bot token |
 | `DISCORD_ALLOWED_USERS` | Comma-separated Discord user IDs allowed to use the bot |
+| `DISCORD_ALLOW_ALL_USERS` | Let any Discord user use the bot (for development only) |
 | `DISCORD_ALLOWED_ROLES` | Comma-separated Discord role IDs allowed to use the bot (OR with `DISCORD_ALLOWED_USERS`). Auto-enables the Members intent. Useful when moderation teams churn — role grants propagate automatically. |
 | `DISCORD_ALLOWED_CHANNELS` | Comma-separated Discord channel IDs. When set, the bot only responds in these channels (plus DMs if allowed). Overrides `config.yaml` `discord.allowed_channels`. |
 | `DISCORD_PROXY` | Proxy URL for Discord connections — overrides `HTTPS_PROXY`. Supports `http://`, `https://`, `socks5://` |
@@ -367,12 +375,15 @@ For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETI
 | `QQ_ALLOWED_USERS` | Comma-separated QQ user openIDs allowed to message the bot |
 | `QQ_GROUP_ALLOWED_USERS` | Comma-separated QQ group IDs for group @-message access |
 | `QQ_ALLOW_ALL_USERS` | Allow all users (`true`/`false`, overrides `QQ_ALLOWED_USERS`) |
+| `QQ_SANDBOX` | Use QQ's sandbox for testing (`true`/`false`) |
 | `QQBOT_HOME_CHANNEL` | QQ user/group openID for cron delivery and notifications |
 | `QQBOT_HOME_CHANNEL_NAME` | Display name for the QQ home channel |
 | `QQ_PORTAL_HOST` | Override the QQ portal host (set to `sandbox.q.qq.com` to route through the sandbox gateway; default: `q.qq.com`). |
 | `MATTERMOST_URL` | Mattermost server URL (e.g. `https://mm.example.com`) |
 | `MATTERMOST_TOKEN` | Bot token or personal access token for Mattermost |
 | `MATTERMOST_ALLOWED_USERS` | Comma-separated Mattermost user IDs allowed to message the bot |
+| `MATTERMOST_ALLOW_ALL_USERS` | Let any Mattermost user use the bot (for development only) |
+| `MATTERMOST_ALLOWED_CHANNELS` | Comma-separated channel IDs. When set, the bot answers only there |
 | `MATTERMOST_HOME_CHANNEL` | Channel ID for proactive message delivery (cron, notifications) |
 | `MATTERMOST_REQUIRE_MENTION` | Require `@mention` in channels (default: `true`). Set to `false` to respond to all messages. |
 | `MATTERMOST_FREE_RESPONSE_CHANNELS` | Comma-separated channel IDs where bot responds without `@mention` |
@@ -389,6 +400,7 @@ For cloud sandbox backends, persistence is filesystem-oriented. `TERMINAL_LIFETI
 | `MATRIX_REQUIRE_MENTION` | Require `@mention` in rooms (default: `true`). Set to `false` to respond to all messages. |
 | `MATRIX_FREE_RESPONSE_ROOMS` | Comma-separated room IDs where bot responds without `@mention` |
 | `MATRIX_AUTO_THREAD` | Auto-create threads for room messages (default: `true`) |
+| `MATRIX_DM_AUTO_THREAD` | Start a thread for each direct message (default: `false`) |
 | `MATRIX_DM_MENTION_THREADS` | Create a thread when bot is `@mentioned` in a DM (default: `false`) |
 | `MATRIX_RECOVERY_KEY` | Recovery key for cross-signing verification after device key rotation. Recommended for E2EE setups with cross-signing enabled. |
 | `HASS_TOKEN` | Home Assistant Long-Lived Access Token (enables HA platform + tools) |
@@ -504,6 +516,48 @@ Used by the bundled LINE platform plugin (`plugins/platforms/line/`). See [Messa
 
 See [the ntfy messaging guide](/user-guide/messaging/ntfy) — particularly the **identity model** section — before deploying with untrusted topics.
 
+### IRC
+
+| Variable | Description |
+|----------|-------------|
+| `IRC_SERVER` | Server name, for example `irc.libera.chat` |
+| `IRC_CHANNEL` | Channel to join, for example `#janus` |
+| `IRC_NICKNAME` | Name of the bot (default: `janus-bot`) |
+| `IRC_PORT` | Port (default: 6697 with TLS, 6667 without) |
+| `IRC_USE_TLS` | Use an encrypted connection (default: on for port 6697) |
+| `IRC_SERVER_PASSWORD` | Server password, if it needs one |
+| `IRC_NICKSERV_PASSWORD` | NickServ password of the bot's name |
+| `IRC_ALLOWED_USERS` | Comma-separated nicknames allowed to use the bot |
+| `IRC_ALLOW_ALL_USERS` | Let anyone use the bot (for development only) |
+| `IRC_HOME_CHANNEL` | Where cron results and notices go (default: `IRC_CHANNEL`) |
+
+### SimpleX
+
+Setup guide: [SimpleX](/user-guide/messaging/simplex).
+
+| Variable | Description |
+|----------|-------------|
+| `SIMPLEX_WS_URL` | Address of the `simplex-chat` program, for example `ws://127.0.0.1:5225` |
+| `SIMPLEX_ALLOWED_USERS` | Comma-separated contact IDs allowed to use the bot |
+| `SIMPLEX_ALLOW_ALL_USERS` | Let anyone use the bot (for development only) |
+| `SIMPLEX_HOME_CHANNEL` | Where cron results and notices go (contact or group ID) |
+| `SIMPLEX_HOME_CHANNEL_NAME` | Name shown for that contact or group |
+
+### Microsoft Teams
+
+Setup guide: [Microsoft Teams](/user-guide/messaging/teams).
+
+| Variable | Description |
+|----------|-------------|
+| `TEAMS_CLIENT_ID` | Client ID of the bot's Azure app ([portal.azure.com](https://portal.azure.com/)) |
+| `TEAMS_CLIENT_SECRET` | Client secret of that app |
+| `TEAMS_TENANT_ID` | Azure tenant that hosts the app |
+| `TEAMS_PORT` | Port the bot listens on (default: 3978) |
+| `TEAMS_ALLOWED_USERS` | Comma-separated user IDs or sign-in names allowed to use the bot |
+| `TEAMS_ALLOW_ALL_USERS` | Let anyone use the bot (for development only) |
+| `TEAMS_HOME_CHANNEL` | Where cron results and notices go |
+| `TEAMS_HOME_CHANNEL_NAME` | Name shown for that chat |
+
 ### Advanced Messaging Tuning
 
 Advanced per-platform knobs for throttling the outbound message batcher. Most users never need to touch these; defaults are set to respect each platform's rate limits without feeling sluggish.
@@ -546,7 +600,6 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `JANUS_ACCEPT_HOOKS` | Auto-approve any unseen shell hooks declared in `config.yaml` without a TTY prompt. Equivalent to `--accept-hooks` or `hooks_auto_accept: true`. |
 | `JANUS_IGNORE_USER_CONFIG` | Skip `~/.janus/config.yaml` and use built-in defaults (credentials in `.env` still load). Equivalent to `--ignore-user-config`. |
 | `JANUS_IGNORE_RULES` | Skip auto-injection of `AGENTS.md`, `SOUL.md`, `.cursorrules`, memory, and preloaded skills. Equivalent to `--ignore-rules`. |
-| `JANUS_MD_NAMES` | Comma-separated list of rules-file names to auto-inject (default: `AGENTS.md,CLAUDE.md,.cursorrules,SOUL.md`). |
 | `JANUS_TOOL_PROGRESS` / `JANUS_TOOL_PROGRESS_MODE` | **Removed** — no longer read. Set `display.tool_progress` (or `display.platforms.<platform>.tool_progress`) in `config.yaml`; `janus doctor` flags leftovers. |
 | `JANUS_HUMAN_DELAY_MODE` | Response pacing: `off`/`natural`/`custom` |
 | `JANUS_HUMAN_DELAY_MIN_MS` | Custom delay range minimum (ms) |
@@ -573,14 +626,11 @@ Advanced per-platform knobs for throttling the outbound message batcher. Most us
 | `JANUS_REDACT_SECRETS` | `true`/`false` — control secret redaction in tool output, logs, and chat responses (default: `true`). |
 | `JANUS_WRITE_SAFE_ROOT` | Optional directory prefix that restricts `write_file`/`patch` writes; paths outside require approval. |
 | `JANUS_DISABLE_FILE_STATE_GUARD` | Set to `1` to turn off the "file changed since you read it" guard on `patch`/`write_file`. |
-| `JANUS_CORE_TOOLS` | Comma-separated override for the canonical core tool list (advanced; rarely needed). |
 | `JANUS_BUNDLED_SKILLS` | Comma-separated override for the list of bundled skills loaded at startup. |
 | `JANUS_OPTIONAL_SKILLS` | Comma-separated list of optional-skill names to auto-install on first run. |
 | `JANUS_DEBUG_INTERRUPT` | Set to `1` to log detailed interrupt/cancel tracing to `agent.log`. |
 | `JANUS_DUMP_REQUESTS` | Dump API request payloads to log files (`true`/`false`) |
 | `JANUS_DUMP_REQUEST_STDOUT` | Dump API request payloads to stdout instead of log files. |
-| `JANUS_OAUTH_TRACE` | Set to `1` to log OAuth token exchange and refresh attempts. Includes redacted timing info. |
-| `JANUS_OAUTH_FILE` | Override the path used for OAuth credential storage (default: `~/.janus/auth.json`). |
 | `JANUS_AGENT_HELP_GUIDANCE` | Append additional guidance text to the system prompt for custom deployments. |
 | `JANUS_AGENT_LOGO` | Override the ASCII banner logo at CLI startup. |
 | `DELEGATION_MAX_CONCURRENT_CHILDREN` | Max parallel subagents per `delegate_task` batch (default: `3`, floor of 1, no ceiling). Also configurable via `delegation.max_concurrent_children` in `config.yaml` — the config value takes priority. |

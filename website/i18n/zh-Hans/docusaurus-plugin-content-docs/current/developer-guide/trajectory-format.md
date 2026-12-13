@@ -205,15 +205,13 @@ ds = load_dataset("json", data_files="trajectory_samples.jsonl")
 
 ## 控制轨迹保存
 
-在 CLI 中，轨迹保存通过以下方式控制：
+`config.yaml` 中没有对应的键。直接运行 agent 时传入 `--save-trajectories`：
 
-```yaml
-# config.yaml
-agent:
-  save_trajectories: true  # default: false
+```bash
+python run_agent.py --save-trajectories --query="your question here"
 ```
 
-或通过 `--save-trajectories` 标志。当 agent 以 `save_trajectories=True` 初始化时，
+在 Python 中，向 `AIAgent` 传入 `save_trajectories=True`。当 agent 以 `save_trajectories=True` 初始化时，
 `_save_trajectory()` 方法在每次对话轮次结束时调用。
 
 批量运行器始终保存轨迹（这是其主要用途）。

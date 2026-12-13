@@ -14,7 +14,7 @@ This page is the top-level map of Janus Agent internals. Use it to orient yourse
 ┌─────────────────────────────────────────────────────────────────────┐
 │                        Entry Points                                  │
 │                                                                      │
-│  CLI (cli.py)    Gateway (gateway/run.py)    ACP (acp_adapter/)     │
+│  CLI (cli.py)    Gateway (gateway/runner.py) ACP (acp_adapter/)     │
 │  Batch Runner    API Server                  Python Library          │
 └──────────┬──────────────┬───────────────────────┬───────────────────┘
            │              │                       │
@@ -33,7 +33,7 @@ This page is the top-level map of Janus Agent internals. Use it to orient yourse
 │  │ Compression  │  │ 3 API Modes  │  │ Tool Registry│               │
 │  │ & Caching    │  │ chat_compl.  │  │ (registry.py)│               │
 │  │              │  │ codex_resp.  │  │ 70+ tools    │               │
-│  │              │  │ anthropic    │  │ 28 toolsets  │               │
+│  │              │  │ anthropic    │  │ toolsets     │               │
 │  └──────────────┘  └──────────────┘  └──────────────┘               │
 └─────────┴─────────────────┴─────────────────┴───────────────────────┘
            │                                    │
@@ -52,7 +52,7 @@ This page is the top-level map of Janus Agent internals. Use it to orient yourse
 
 ```text
 janus-agent/
-├── run_agent.py              # AIAgent — core conversation loop (large file)
+├── run_agent.py              # AIAgent — setup, public methods, forwarders (large file)
 ├── cli.py                    # JanusCLI — interactive terminal UI (large file)
 ├── model_tools.py            # Tool discovery, schema collection, dispatch
 ├── toolsets.py               # Tool groupings and platform presets
@@ -61,6 +61,8 @@ janus-agent/
 ├── batch_runner.py           # Batch trajectory generation
 │
 ├── agent/                    # Agent internals
+│   ├── conversation_loop.py  # The conversation loop itself (large file)
+│   ├── tool_executor.py      # Runs the tool calls of one turn
 │   ├── prompt_builder.py     # System prompt assembly
 │   ├── context_engine.py     # ContextEngine ABC (pluggable)
 │   ├── context_compressor.py # Default engine — lossy summarization
@@ -109,7 +111,8 @@ janus-agent/
 │   └── environments/         # Terminal backends (local, docker, ssh, modal, daytona, singularity)
 │
 ├── gateway/                  # Messaging platform gateway
-│   ├── run.py                # GatewayRunner — message dispatch (large file)
+│   ├── runner.py             # GatewayRunner — message dispatch (large file)
+│   ├── run.py                # Short launcher for runner.py
 │   ├── session.py            # SessionStore — conversation persistence
 │   ├── delivery.py           # Outbound message delivery
 │   ├── pairing.py            # DM pairing authorization
@@ -117,7 +120,7 @@ janus-agent/
 │   ├── mirror.py             # Cross-session message mirroring
 │   ├── status.py             # Token locks, profile-scoped process tracking
 │   ├── builtin_hooks/        # Extension point for always-registered hooks (none shipped)
-│   └── platforms/            # 20 adapters: telegram, discord, slack, whatsapp,
+│   └── platforms/            # Built-in adapters: telegram, discord, slack, whatsapp,
 │                             #   signal, matrix, mattermost, email, sms,
 │                             #   dingtalk, feishu, wecom, wecom_callback, weixin,
 │                             #   bluebubbles, qqbot, homeassistant, webhook, api_server,
@@ -125,12 +128,13 @@ janus-agent/
 │
 ├── acp_adapter/              # ACP server (VS Code / Zed / JetBrains)
 ├── cron/                     # Scheduler (jobs.py, scheduler.py)
+├── plugins/platforms/        # More platform adapters (discord, mattermost, teams, irc, ...)
 ├── plugins/memory/           # Memory provider plugins
 ├── plugins/context_engine/   # Context engine plugins
 ├── skills/                   # Bundled skills (always available)
 ├── optional-skills/          # Official optional skills (install explicitly)
 ├── website/                  # Docusaurus documentation site
-└── tests/                    # Pytest suite (~25,000 tests across ~1,250 files)
+└── tests/                    # Pytest suite (about 1,500 test files)
 ```
 
 ## Data Flow

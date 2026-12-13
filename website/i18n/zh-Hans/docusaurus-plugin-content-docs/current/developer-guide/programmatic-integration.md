@@ -28,7 +28,8 @@ Janus 提供三种协议，供外部程序驱动 agent——IDE 插件、自定�
 
 ```bash
 janus acp                  # 在 stdio 上提供 ACP 服务
-janus acp --bootstrap      # 打印适用于支持 ACP 的 IDE 的安装代码片段
+janus acp --check          # 检查 ACP 依赖，然后退出
+janus acp --setup          # 为 ACP 登录选择 provider 和模型
 ```
 
 ---

@@ -863,7 +863,7 @@ registry.register(
 
 1. 在 `janus_cli/commands.py` 的 `COMMAND_REGISTRY` 中添加 `CommandDef`
 2. 在 `cli.py` → `process_command()` 中添加处理器
-3. （可选）在 `gateway/run.py` 中添加 gateway 处理器
+3. （可选）在 `gateway/runner.py` 中添加 gateway 处理器
 
 所有消费方（帮助文本、自动补全、Telegram 菜单、Slack 映射）均自动从中央注册表派生。
 

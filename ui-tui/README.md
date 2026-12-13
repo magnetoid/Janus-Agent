@@ -191,7 +191,7 @@ The Python gateway can pause the main loop and request structured input:
 - `clarify.request`: pick from choices or type a custom answer
 - `sudo.request`: masked password entry
 - `secret.request`: masked value entry for a named env var
-- `session.list`: used by `SessionPicker` for `/resume`
+- `session.list`: lists the sessions for `/resume`
 
 These are stateful UI branches in `app.tsx`, not separate screens.
 

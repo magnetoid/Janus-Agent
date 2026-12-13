@@ -265,22 +265,15 @@ terminal:
 
 如有疑问，将 `terminal.backend` 设回 `local` 并首先验证命令在那里运行。
 
-### 拆卸时远程到宿主文件同步
+### 远程后端上的文件
 
-对于 **SSH**、**Modal** 和 **Daytona** 后端（agent 的工作树位于与运行 Janus 的宿主不同的机器上），Janus 跟踪 agent 在远程沙箱中触及的文件，并在会话拆卸/沙箱清理时，将修改的文件**同步回宿主**，存放在 `~/.janus/cache/remote-syncs/<session-id>/` 下。
+使用 **SSH**、**Modal** 和 **Daytona** 后端时，agent 在另一台机器上工作。Janus 会把三类内容复制过去：您的技能、文件缓存，以及工具所需的凭据文件。会话结束时，只有**这些**文件的更改会复制回 `~/.janus/`。
 
-- 触发时机：会话关闭、`/new`、`/reset`、gateway 消息超时、子 agent 使用远程后端时 `delegate_task` 子 agent 完成。
-- 覆盖 agent 修改的整个树，而不仅仅是它明确打开的文件。添加、编辑和删除都会被捕获。
-- 远程沙箱可能在您查找时已被拆除；本地 `~/.janus/cache/remote-syncs/…` 副本是 agent 更改内容的权威记录。
-- 大型二进制输出（模型检查点、原始数据集）按大小限制 —— 同步跳过超过 `file_sync_max_mb`（默认 `100`）的文件。如果您期望更大的工件返回，请调高该值。
+:::warning 您的项目文件不会被复制回来
+agent 在远程机器上创建的其他内容都留在那里，沙箱删除后即丢失。请在会话结束前让 agent 将其推送到 git、上传或发送给您。
+:::
 
-```yaml
-terminal:
-  file_sync_max_mb: 100     # 默认 —— 同步最大 100 MB 的文件
-  file_sync_enabled: true   # 默认 —— 设为 false 可完全跳过同步
-```
-
-这是从会话结束后被销毁的临时云沙箱中恢复结果的方式，无需告诉 agent 显式地 `scp` 或 `modal volume put` 每个工件。
+如果远程文件夹超过 2 GB，Janus 会跳过复制。
 
 ### Docker 卷挂载
 
@@ -643,16 +636,9 @@ context:
 
 有关内存插件的类似单选系统，请参阅[内存 Providers](/user-guide/features/memory-providers)。
 
-## 迭代预算压力
+## 迭代预算
 
-当 agent 在处理具有许多工具调用的复杂任务时，它可能会在没有意识到预算不足的情况下耗尽其迭代预算（默认：90 轮）。预算压力会在模型接近限制时自动发出警告：
-
-| 阈值 | 级别 | 模型看到的内容 |
-|-----------|-------|---------------------|
-| **70%** | 注意 | `[BUDGET: 63/90. 27 iterations left. Start consolidating.]` |
-| **90%** | 警告 | `[BUDGET WARNING: 81/90. Only 9 left. Respond NOW.]` |
-
-警告注入到最后一个工具结果的 JSON 中（作为 `_budget_warning` 字段），而不是作为单独的消息 —— 这保留了 prompt 缓存，不会破坏对话结构。
+一轮对话最多使用 `agent.max_turns` 次模型调用（默认：90）。接近上限时模型不会收到警告：警告曾使模型在长任务中过早放弃。
 
 ```yaml
 agent:
@@ -660,9 +646,7 @@ agent:
   api_max_retries: 3           # 回退启动前每个 provider 的重试次数（默认：3）
 ```
 
-预算压力默认启用。Agent 自然地将警告视为工具结果的一部分，鼓励它在耗尽迭代之前整合工作并提供响应。
-
-当迭代预算完全耗尽时，CLI 向用户显示通知：`⚠ Iteration budget reached (90/90) — response may be incomplete`。如果预算在活跃工作期间耗尽，agent 会在停止前生成已完成内容的摘要。
+预算用尽时，Janus 会给出提示（`⚠️ Iteration budget exhausted (90/90)`），并再调用一次模型来总结已完成的工作。再发一条消息即可继续。
 
 `agent.api_max_retries` 控制 Janus 在回退 provider 切换启动**之前**对瞬时错误（速率限制、连接断开、5xx）重试 provider API 调用的次数。默认为 `3` —— 总共四次尝试。如果您配置了[回退 providers](/user-guide/features/fallback-providers) 并希望更快地故障转移，请将其降至 `0`，这样主 provider 上的第一个瞬时错误会立即切换到回退，而不是对不稳定的端点进行重试。
 
@@ -682,31 +666,6 @@ Janus 对流式传输有单独的超时层，以及用于非流式调用的陈�
 **陈旧流检测**终止接收 SSE 保活 ping 但没有实际内容的连接。对于本地 providers，这完全禁用，因为它们在预填充期间不发送保活 ping。
 
 **陈旧非流检测**终止长时间没有响应的非流式调用。默认情况下，Janus 在本地端点上禁用此功能，以避免长时间预填充期间的误报。如果您显式设置 `providers.<id>.stale_timeout_seconds`、`providers.<id>.models.<model>.stale_timeout_seconds` 或 `JANUS_API_CALL_STALE_TIMEOUT`，即使在本地端点上也会遵守该显式值。
-
-## 上下文压力警告
-
-与迭代预算压力分开，上下文压力跟踪对话距**压缩阈值**有多近 —— 即上下文压缩触发以摘要旧消息的点。这有助于您和 agent 了解对话何时变长。
-
-| 进度 | 级别 | 发生的事情 |
-|----------|-------|-------------|
-| **≥ 60%** 到阈值 | 信息 | CLI 显示青色进度条；gateway 发送信息通知 |
-| **≥ 85%** 到阈值 | 警告 | CLI 显示粗体黄色进度条；gateway 警告压缩即将发生 |
-
-在 CLI 中，上下文压力在工具输出流中显示为进度条：
-
-```
-  ◐ context ████████████░░░░░░░░ 62% to compaction  48k threshold (50%) · approaching compaction
-```
-
-在消息平台上，发送纯文本通知：
-
-```
-◐ Context: ████████████░░░░░░░░ 62% to compaction (threshold: 50% of window).
-```
-
-如果自动压缩被禁用，警告会告诉您上下文可能被截断。
-
-上下文压力是自动的 —— 无需配置。它纯粹作为面向用户的通知触发，不修改消息流或向模型上下文注入任何内容。
 
 ## 凭据池策略
 

@@ -32,13 +32,13 @@
 
 ## 🧠 The one thing no other agent does: it learns
 
-Janus ships a **closed self-improvement loop** — the machinery that turns raw experience into durable, measurable capability. Flip it on with a single command:
+Janus ships a **closed self-improvement loop** — the machinery that turns raw experience into durable, measurable capability. Weekly sleep-time learning works out of the box. One command also makes it learn after each conversation, and measure whether that helps:
 
 ```bash
 janus learning enable
 ```
 
-…and from that moment your agent starts to accumulate:
+When a conversation ends, Janus then judges how it went, saves lasting facts to its memory and, after a failure, writes a lesson for next time. This uses some extra model calls. `janus learning disable` turns it off again. Over time your agent accumulates:
 
 - **📓 Lessons from its own mistakes.** A failed task is distilled into one transferable *"do X instead"* lesson — and **automatically surfaced the next time a similar task comes up**, so the same mistake doesn't happen twice.
 - **🛠️ Skills from its own successes.** Multi-step work that worked becomes a reusable, self-testing skill draft for your review — the agent literally writes new abilities for itself.
@@ -59,7 +59,7 @@ janus learning enable
 ```bash
 janus self-improve list      # review what the agent wants to change about itself
 janus self-improve show <id> # see the diff + the eval evidence
-janus self-improve promote   # apply it — only if every gate is green
+janus self-improve promote <id> # apply it — only if every gate is green
 ```
 
 > Off by default. Gated behind `learning.self_improve.enabled` and human approval. Because an agent that edits itself should have to earn that trust.
@@ -107,7 +107,7 @@ curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/
 iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
 
-Then run `janus` — on a fresh install it offers the setup wizard (model/provider, where commands run, messaging, and the read-only learning loop).
+Then run `janus` — on a fresh install it offers the setup wizard (model/provider, where commands run, messaging, and learning).
 
 <details>
 <summary><b>Verifiable / pinned install</b> — inspect before you run, or pin a release</summary>
@@ -164,9 +164,11 @@ Two minutes from clone to a conversation that remembers you:
 ```bash
 janus                # Interactive CLI — start a conversation
 janus model          # Choose your LLM provider and model
-janus learning enable # ✨ Turn on the self-improving loop
+janus learning enable # ✨ Learn after each conversation, and measure it
 janus setup          # Full setup wizard — configures everything at once
 janus gateway        # Start the messaging gateway (Telegram, Discord, …)
+janus dashboard      # Open the web dashboard in your browser
+janus desktop        # Open the desktop app (the first start builds it)
 janus tools          # Configure which tools are enabled
 janus doctor         # Diagnose any issues
 janus update         # Update to the latest version
@@ -178,7 +180,7 @@ janus update         # Update to the latest version
 
 ## 🔬 The self-improving loop, in detail
 
-Everything above is real, on by default once you run `janus learning enable`, and — crucially — **measurable**. Each row is a command you can run today.
+Everything above is real and — crucially — **measurable**. Each row is something you can try today. Apart from the weekly sleep-time learning, the parts that learn by themselves or change Janus stay off until you switch them on.
 
 | Capability | What it does | Try it |
 | --- | --- | --- |
@@ -195,6 +197,10 @@ Everything above is real, on by default once you run `janus learning enable`, an
 | **Red-team learning gate** | Mined facts/skills must survive an advocate/skeptic/arbiter exchange before they're learned — bad input is filtered at the door. | `learning.dialectic.enabled: true` |
 | **Governed self-improvement** | Proposes, eval-tests, and — with your approval — promotes improvements to its **own** skills/prompts/policies. Never core code. Fully reversible. | `janus self-improve list` |
 | **Safety floor** | Rolling daily/monthly **spend caps** + a master **freeze** switch gate every autonomous action. | `janus autonomy status` · `janus autonomy freeze` |
+| **Checked work** | Looks at real evidence, such as the last test run, before it accepts "done" — and can send the agent back to fix it. | `janus config set completion.mode enforce` |
+| **Where effort is wasted** | Shows failed and repeated tool calls, refused commands, and cron jobs that repeat old mistakes. | `janus insights --thinking` |
+| **A/B tests** | Runs the same benchmark tasks with two settings and compares the results. Spends model calls. | `janus evals ab` |
+| **Fixes its own bugs** | Writes a failing test and a fix for one of its own bugs on a local branch. It never pushes. Off by default. | `janus contribute` |
 | **Aspirations & interests** | Holds a long-term goal and checks in weekly; tracks a field and researches it on a schedule, asking before it learns. | `janus aspire set "<goal>"` · `janus interest add "<field>"` |
 
 The slash variants (`/memory`, `/aspire`, `/interest`, …) work from the messaging gateway and the TUI too.
@@ -205,7 +211,23 @@ The slash variants (`/memory`, `/aspire`, `/interest`, …) work from the messag
 
 Two entry points: start the terminal UI with `janus`, or run the gateway and talk to it from Telegram, Discord, Slack, WhatsApp, Signal, or Email. Once you're in a conversation, most slash commands are shared.
 
-### Blob — two ways to join a workspace
+| Action | CLI | Messaging platforms |
+| --- | --- | --- |
+| Start chatting | `janus` | `janus gateway setup` + `janus gateway start`, then message the bot |
+| Start fresh conversation | `/new` or `/reset` | `/new` or `/reset` |
+| Change model | `/model [provider:model]` | `/model [provider:model]` |
+| Set a personality | `/personality [name]` | `/personality [name]` |
+| Retry or undo the last turn | `/retry`, `/undo` | `/retry`, `/undo` |
+| Compress context / check usage | `/compress`, `/usage`, `/insights` | `/compress`, `/usage`, `/insights` |
+| Browse skills | `/skills` or `/<skill-name>` | `/<skill-name>` |
+| Interrupt current work | `Ctrl+C` or send a new message | `/stop` or send a new message |
+| Change the look | `/skin list`, `/skin classic` | — |
+
+For the full command lists, see the [CLI guide](website/docs/reference/cli-commands.md) and the [Messaging Gateway guide](website/docs/user-guide/messaging/index.md).
+
+---
+
+## 💠 Blob — two ways to join a workspace
 
 [Blob](https://github.com/magnetoid/blob) is a self-hosted, agent-native team chat. Janus can be a member of a Blob workspace in one of two ways, and they are alternatives, not layers:
 
@@ -225,21 +247,6 @@ Either way Janus is a real member of the workspace — mentions, DMs, threads an
 
 Files it makes arrive as attachments on its answer, the same `MEDIA:/path` delivery every other platform uses: the file travels inside the run as Blob's `blob.file.*` events, and people open it beside the conversation or download it. Nothing inside Janus's own state — sessions, memories, logs, tokens — is ever attached, whoever asks.
 
-- **Professional minimal CLI** with a data-driven skin engine — `/skin classic` restores the pre-redesign look, `/skin list` shows all themes.
-
-| Action | CLI | Messaging platforms |
-| --- | --- | --- |
-| Start chatting | `janus` | `janus gateway setup` + `janus gateway start`, then message the bot |
-| Start fresh conversation | `/new` or `/reset` | `/new` or `/reset` |
-| Change model | `/model [provider:model]` | `/model [provider:model]` |
-| Set a personality | `/personality [name]` | `/personality [name]` |
-| Retry or undo the last turn | `/retry`, `/undo` | `/retry`, `/undo` |
-| Compress context / check usage | `/compress`, `/usage`, `/insights` | `/compress`, `/usage`, `/insights` |
-| Browse skills | `/skills` or `/<skill-name>` | `/<skill-name>` |
-| Interrupt current work | `Ctrl+C` or send a new message | `/stop` or send a new message |
-
-For the full command lists, see the [CLI guide](website/docs/reference/cli-commands.md) and the [Messaging Gateway guide](website/docs/user-guide/messaging/index.md).
-
 ---
 
 ## 📚 Documentation
@@ -247,15 +254,19 @@ For the full command lists, see the [CLI guide](website/docs/reference/cli-comma
 | Section | What's Covered |
 | --- | --- |
 | [Quickstart](website/docs/getting-started/quickstart.md) | Install → setup → first conversation in 2 minutes |
-| [CLI Usage](website/docs/reference/cli-commands.md) | Commands, keybindings, personalities, sessions |
+| [CLI Usage](website/docs/user-guide/cli.md) | Commands, keybindings, personalities, sessions |
 | [Configuration](website/docs/user-guide/configuration.md) | Config file, providers, models, all options |
+| [More Settings](website/docs/reference/settings.md) | The less common settings, with their defaults |
+| [Web Dashboard](website/docs/user-guide/dashboard/index.md) | Chats, jobs, skills and settings in your browser |
+| [Desktop App](website/docs/user-guide/desktop.md) | The same agent in a native window |
 | [Messaging Gateway](website/docs/user-guide/messaging/index.md) | Telegram, Discord, Slack, WhatsApp, Signal, Home Assistant |
 | [Security](website/docs/user-guide/security.md) | Command approval, DM pairing, container isolation |
-| [Tools & Toolsets](website/docs/user-guide/features/tools.md) | 40+ tools, toolset system, terminal backends |
+| [Tools & Toolsets](website/docs/user-guide/features/tools.md) | About 85 tools, toolset system, terminal backends |
 | [Skills System](website/docs/user-guide/features/skills.md) | Procedural memory, Skills Hub, creating skills |
 | [Memory](website/docs/user-guide/features/memory.md) | Persistent memory, user profiles, best practices |
 | [MCP Integration](website/docs/user-guide/features/mcp.md) | Connect any MCP server for extended capabilities |
 | [Cron Scheduling](website/docs/user-guide/features/cron.md) | Scheduled tasks with platform delivery |
+| [Environment Variables](website/docs/reference/environment-variables.md) | Keys and switches for `.env` |
 | [Architecture](website/docs/developer-guide/architecture.md) | Project structure, agent loop, key classes |
 | [The AGI roadmap](docs/agi-roadmap-2026.md) | The full self-improvement design + research grounding |
 
@@ -294,6 +305,7 @@ Manual path: `uv venv .venv --python 3.11 && source .venv/bin/activate && uv pip
 
 - 📚 [Skills Hub](https://agentskills.io)
 - 🐛 [Issues](https://github.com/magnetoid/Janus-Agent/issues)
+- 💡 [Discussions](https://github.com/magnetoid/Janus-Agent/discussions)
 
 ---
 

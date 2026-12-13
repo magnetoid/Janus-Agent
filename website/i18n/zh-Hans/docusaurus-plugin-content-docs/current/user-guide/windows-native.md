@@ -43,11 +43,9 @@ iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/in
 
 安装程序会自动重试不稳定的 git 拉取，并剥离下载的 `install.ps1` 内容中的 BOM，因此 HTTP 传输中携带的 UTF-8 BOM 不再会破坏 `[scriptblock]::Create((irm ...))` 形式。
 
-### 桌面安装程序（备选方案）
+### 桌面应用
 
-也提供了一个轻量 GUI 安装程序——如果你更倾向于双击 `.exe` 而非打开 PowerShell，可以使用它。下载 Janus Desktop，运行安装程序，首次启动时 GUI 会在后台调用 `install.ps1` 来配置 Python（通过 `uv`）、Node、PortableGit 以及下文描述的其余依赖引导流程。首次运行后，桌面应用与 PowerShell 安装的 `janus` CLI 共享同一个 `%LOCALAPPDATA%\janus\janus-agent` 安装目录和 `%USERPROFILE%\.janus` 数据目录——可以在 GUI 和 CLI 之间自由切换。
-
-如果你想要熟悉的 Windows 安装体验，或者要将 Janus 交给非开发者使用，请使用桌面安装程序；如果你已经在终端中，请使用 PowerShell 一行命令。
+没有单独的下载包。安装 CLI 后运行 `janus desktop`，首次启动会在本机构建应用，需要几分钟。桌面应用与 CLI 共享相同的安装目录和数据目录。
 
 ### 依赖引导（`dep_ensure`）
 
@@ -117,7 +115,7 @@ Janus 的终端工具通过 **Git Bash** 运行命令，与 Claude Code 采用�
 
 Python 在 Windows 上的默认 stdio 使用控制台的活动代码页（通常是 cp1252 或 cp437）。Janus 的横幅、斜杠命令列表、工具输出、Rich 面板和技能描述均包含 Unicode 字符。若不加干预，任何此类内容都会导致 `UnicodeEncodeError: 'charmap' codec can't encode character…` 崩溃。
 
-修复逻辑位于 `janus_cli/stdio.py::configure_windows_stdio()`，在每个入口点（`cli.py::main`、`janus_cli/main.py::main`、`gateway/run.py::main`）的早期调用。它会：
+修复逻辑位于 `janus_cli/stdio.py::configure_windows_stdio()`，在每个入口点（`cli.py::main`、`janus_cli/main.py::main`、`gateway/runner.py::main`）的早期调用。它会：
 
 1. 通过 `kernel32.SetConsoleCP` / `SetConsoleOutputCP` 将控制台代码页切换为 CP_UTF8（65001）。
 2. 使用 `errors='replace'` 将 `sys.stdout` / `sys.stderr` / `sys.stdin` 重新配置为 UTF-8。
@@ -292,7 +290,7 @@ Remove-Item -Recurse -Force "$env:LOCALAPPDATA\janus"
 你下载的 `install.ps1` 携带了 UTF-8 BOM。`irm | iex` 形式会自动剥离 BOM；`[scriptblock]::Create((irm ...))` 不会。请改用简单的 `irm | iex` 形式，或手动下载脚本并通过 `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))` 保存为不带 BOM 的纯 UTF-8。
 
 **重启后 gateway 无法持续运行。**
-运行 `janus gateway status`——它会合并 schtasks 条目、Startup 文件夹快捷方式（如有）和运行中的 PID。如果 schtasks 已注册但未运行，组策略可能阻止了 `ONLOGON` 触发器。运行 `schtasks /Query /TN JanusGateway /V /FO LIST` 查看任务失败原因，或通过卸载后使用 `JANUS_GATEWAY_FORCE_STARTUP=1` 重新安装来回退到 Startup 文件夹路径。
+运行 `janus gateway status`——它会合并 schtasks 条目、Startup 文件夹快捷方式（如有）和运行中的 PID。如果 schtasks 已注册但未运行，组策略可能阻止了 `ONLOGON` 触发器。运行 `schtasks /Query /TN JanusGateway /V /FO LIST` 查看任务失败原因。如果 `janus gateway install` 时 `schtasks` 被拒绝，Janus 会自动改用 Startup 文件夹。
 
 **设置 `$env:EDITOR` 后 `/edit` 仍然无响应。**
 你只在当前进程中设置了它；请关闭并重新打开 shell，或在系统属性 → 环境变量中以用户作用域设置。在新 PowerShell 窗口中用 `echo $env:EDITOR` 验证。

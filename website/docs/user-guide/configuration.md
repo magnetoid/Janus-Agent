@@ -6,7 +6,7 @@ description: "Configure Janus Agent — config.yaml, providers, models, API keys
 
 # Configuration
 
-All settings are stored in the `~/.janus/` directory for easy access.
+All settings are stored in the `~/.janus/` directory for easy access. This guide covers the common ones; [More Settings](../reference/settings.md) lists the rest.
 
 ## Directory Structure
 
@@ -344,22 +344,15 @@ If terminal commands fail immediately or the terminal tool is reported as disabl
 
 When in doubt, set `terminal.backend` back to `local` and verify that commands run there first.
 
-### Remote-to-Host File Sync on Teardown
+### Files on a Remote Backend
 
-For the **SSH**, **Modal**, and **Daytona** backends (anywhere the agent's working tree lives on a different machine than the host running Janus), Janus tracks files the agent touched inside the remote sandbox and, on session teardown / sandbox cleanup, **syncs the modified files back to the host** under `~/.janus/cache/remote-syncs/<session-id>/`.
+With the **SSH**, **Modal** and **Daytona** backends the agent works on another machine. Janus copies three things there: your skills, its file cache, and the credential files that tools need. When the session ends, it copies changes to **those** files back into `~/.janus/`.
 
-- Triggers on: session close, `/new`, `/reset`, gateway message timeout, `delegate_task` subagent completion when the child used a remote backend.
-- Covers the whole tree the agent modified, not just files it explicitly opened. Additions, edits, and deletions are all captured.
-- The remote sandbox may have been torn down by the time you go looking; the local `~/.janus/cache/remote-syncs/…` copy is the authoritative record of what the agent changed.
-- Large binary outputs (model checkpoints, raw datasets) are capped by size — the sync skips files over `file_sync_max_mb` (default `100`). Bump that if you expect bigger artifacts to come back.
+:::warning Your project files are not copied back
+Anything else the agent makes on the remote machine stays there, and is gone when the sandbox is deleted. Before the session ends, ask the agent to push it to git, upload it, or send it to you.
+:::
 
-```yaml
-terminal:
-  file_sync_max_mb: 100     # default — sync files up to 100 MB each
-  file_sync_enabled: true   # default — set false to skip the sync entirely
-```
-
-This is how you recover results from ephemeral cloud sandboxes that get destroyed after the session ends, without having to tell the agent to explicitly `scp` or `modal volume put` every artifact.
+Janus skips the copy back when the remote folder is larger than 2 GB.
 
 ### Docker Volume Mounts
 
@@ -749,16 +742,9 @@ Plugin engines are **never auto-activated** — you must explicitly set `context
 
 See [Memory Providers](/user-guide/features/memory-providers) for the analogous single-select system for memory plugins.
 
-## Iteration Budget Pressure
+## Iteration Budget
 
-When the agent is working on a complex task with many tool calls, it can burn through its iteration budget (default: 90 turns) without realizing it's running low. Budget pressure automatically warns the model as it approaches the limit:
-
-| Threshold | Level | What the model sees |
-|-----------|-------|---------------------|
-| **70%** | Caution | `[BUDGET: 63/90. 27 iterations left. Start consolidating.]` |
-| **90%** | Warning | `[BUDGET WARNING: 81/90. Only 9 left. Respond NOW.]` |
-
-Warnings are injected into the last tool result's JSON (as a `_budget_warning` field) rather than as separate messages — this preserves prompt caching and doesn't disrupt the conversation structure.
+One turn may use at most `agent.max_turns` model calls (default: 90). The model gets no warning on the way there: warnings made models give up early on long tasks.
 
 ```yaml
 agent:
@@ -767,9 +753,7 @@ agent:
   auto_recovery_cycles: 0      # Wait out provider outages this many times per turn (default: 0 = off)
 ```
 
-Budget pressure is enabled by default. The agent sees warnings naturally as part of tool results, encouraging it to consolidate its work and deliver a response before running out of iterations.
-
-When the iteration budget is fully exhausted, the CLI shows a notification to the user: `⚠ Iteration budget reached (90/90) — response may be incomplete`. If the budget runs out during active work, the agent generates a summary of what was accomplished before stopping.
+When the budget runs out, Janus says so (`⚠️ Iteration budget exhausted (90/90)`) and makes one last model call to sum up what was done. Send another message to carry on.
 
 `agent.api_max_retries` controls how many times Janus retries a provider API call on transient errors (rate limits, connection drops, 5xx) **before** fallback-provider switching engages. The default is `3` — four attempts total. If you have [fallback providers](/user-guide/features/fallback-providers) configured and want to fail over faster, drop this to `0` so the first transient error on your primary immediately hands off to the fallback instead of churning retries against the flaky endpoint.
 
@@ -791,31 +775,6 @@ The **socket read timeout** controls how long httpx waits for the next chunk of 
 The **stale stream detection** kills connections that receive SSE keep-alive pings but no actual content. This is disabled entirely for local providers since they don't send keep-alive pings during prefill.
 
 The **stale non-stream detection** kills non-streaming calls that produce no response for too long. By default Janus disables this on local endpoints to avoid false positives during long prefills. If you explicitly set `providers.<id>.stale_timeout_seconds`, `providers.<id>.models.<model>.stale_timeout_seconds`, or `JANUS_API_CALL_STALE_TIMEOUT`, that explicit value is honored even on local endpoints.
-
-## Context Pressure Warnings
-
-Separate from iteration budget pressure, context pressure tracks how close the conversation is to the **compaction threshold** — the point where context compression fires to summarize older messages. This helps both you and the agent understand when the conversation is getting long.
-
-| Progress | Level | What happens |
-|----------|-------|-------------|
-| **≥ 60%** to threshold | Info | CLI shows a cyan progress bar; gateway sends an informational notice |
-| **≥ 85%** to threshold | Warning | CLI shows a bold yellow bar; gateway warns compaction is imminent |
-
-In the CLI, context pressure appears as a progress bar in the tool output feed:
-
-```
-  ◐ context ████████████░░░░░░░░ 62% to compaction  48k threshold (50%) · approaching compaction
-```
-
-On messaging platforms, a plain-text notification is sent:
-
-```
-◐ Context: ████████████░░░░░░░░ 62% to compaction (threshold: 50% of window).
-```
-
-If auto-compression is disabled, the warning tells you context may be truncated instead.
-
-Context pressure is automatic — no configuration needed. It fires purely as a user-facing notification and does not modify the message stream or inject anything into the model's context.
 
 ## Credential Pool Strategies
 

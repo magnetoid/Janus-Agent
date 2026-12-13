@@ -142,7 +142,7 @@ Update `get_connected_platforms()` if your platform doesn't use token/api_key
 
 ---
 
-## 3. Adapter Factory (`gateway/run.py`)
+## 3. Adapter Factory (`gateway/runner.py`)
 
 Add to `_create_adapter()`:
 
@@ -157,7 +157,7 @@ elif platform == Platform.YOUR_PLATFORM:
 
 ---
 
-## 4. Authorization Maps (`gateway/run.py`)
+## 4. Authorization Maps (`gateway/runner.py`)
 
 Add to BOTH dicts in `_is_user_authorized()`:
 

@@ -216,6 +216,7 @@ janus gateway <subcommand>
 | `list` | 列出**所有 profile** 及每个 profile 的 gateway 当前是否运行（有 PID 时显示）。当你并行运行多个 profile 并需要单一概览时很方便。 |
 | `install` | 安装为 systemd（Linux）或 launchd（macOS）后台服务。 |
 | `uninstall` | 删除已安装的服务。 |
+| `migrate-legacy` | Linux：停止并删除旧版安装遗留的 `janus.service` 单元。`--dry-run` 仅列出。 |
 | `setup` | 交互式消息平台设置。 |
 
 选项：
@@ -932,6 +933,9 @@ janus memory <subcommand>
 | `setup` | 交互式 provider 选择和配置。 |
 | `status` | 显示当前 memory provider 配置。 |
 | `off` | 禁用外部 provider（仅使用内置）。 |
+| `recall <query>` | 显示与查询最相关的记忆条目和日志历史（`-n N`，默认 5）。 |
+| `mine` | 从过去的会话中提取持久事实并写入记忆（`--session ID`，默认为最近的 CLI 会话）。 |
+| `reset` | 清除内置记忆。`--target memory` 或 `user` 只清除其中一个文件。除非传入 `--yes`，否则会先询问。 |
 
 :::info Provider 特定子命令
 当外部 memory provider 处于活跃状态时，它可能会注册自己的顶级 `janus <provider>` 命令用于 provider 特定管理（例如 Honcho 激活时的 `janus honcho`）。未激活的 provider 不暴露其子命令。运行 `janus --help` 查看当前已连接的命令。
@@ -1000,6 +1004,7 @@ janus plugins [subcommand]
 | `enable <name>` | 启用已禁用的 plugin。 |
 | `disable <name>` | 禁用 plugin 而不删除。 |
 | `list`（别名：`ls`） | 列出已安装的 plugin 及启用/禁用状态。 |
+| `trust <name>` | 审查后接受插件已更改的代码。当 `security.plugin_integrity` 为 `block` 时需要。 |
 
 Provider plugin 选择保存到 `config.yaml`：
 - `memory.provider` — 活跃 memory provider（为空 = 仅内置）
@@ -1018,6 +1023,7 @@ janus tools [--summary]
 | 选项 | 说明 |
 |--------|-------------|
 | `--summary` | 打印当前已启用工具摘要并退出。 |
+| `post-setup <key>` | 运行某个工具后端的安装步骤（例如 `agent_browser`、`piper`），不显示菜单。 |
 
 不带 `--summary` 时，启动交互式按平台工具配置界面。
 
@@ -1056,6 +1062,7 @@ janus sessions <subcommand>
 | `prune` | 删除旧会话。 |
 | `stats` | 显示会话存储统计信息。 |
 | `rename <session-id> <title>` | 设置或更改会话标题。 |
+| `optimize` | 压缩会话数据库以释放磁盘空间。不会删除数据。 |
 
 ## `janus insights`
 
@@ -1067,6 +1074,8 @@ janus insights [--days N] [--source platform]
 |--------|-------------|
 | `--days <n>` | 分析最近 `n` 天（默认：30）。 |
 | `--source <platform>` | 按来源过滤，如 `cli`、`telegram` 或 `discord`。 |
+| `--usage` / `--learning` / `--thinking` | 仅显示用量、学习循环，或失败与重复的工具调用。 |
+| `--json` | 以 JSON 输出报告。 |
 
 ## `janus claw`
 
@@ -1166,6 +1175,9 @@ janus profile <subcommand>
 | `install <source> [--name N] [--alias] [--force] [-y]` | 从 git URL 或本地目录安装 profile 发行版。 |
 | `update <name> [--force-config] [-y]` | 重新拉取发行版；保留用户数据（memory、会话、auth）。 |
 | `info <name>` | 显示 profile 的发行版 manifest（版本、依赖、来源）。 |
+| `bind <name>` | 在当前目录启动 Janus 时始终使用该 profile。 |
+| `here` | 显示当前目录绑定的 profile。 |
+| `unbind` | 移除当前目录的绑定。 |
 
 示例：
 

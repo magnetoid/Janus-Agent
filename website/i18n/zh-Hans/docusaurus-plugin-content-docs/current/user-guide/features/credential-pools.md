@@ -194,7 +194,7 @@ Janus 在启动时自动从多个来源发现凭证并初始化池：
 
 ## 线程安全
 
-凭证池对所有状态变更操作（`select()`、`mark_exhausted_and_rotate()`、`try_refresh_current()`、`mark_used()`）使用线程锁，确保 gateway（网关）同时处理多个聊天会话时的并发访问安全。
+凭证池对所有状态变更操作（`select()`、`mark_exhausted_and_rotate()`、`try_refresh_current()`）使用线程锁，确保 gateway（网关）同时处理多个聊天会话时的并发访问安全。
 
 ## 架构
 

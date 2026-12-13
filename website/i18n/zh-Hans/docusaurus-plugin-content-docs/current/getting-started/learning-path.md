@@ -24,7 +24,7 @@ Janus Agent 功能丰富——CLI 助手、Telegram/Discord 机器人、任务�
 |---|---|---|---|
 | **初级** | 快速上手，进行基本对话，使用内置工具 | [安装](/getting-started/installation) → [快速入门](/getting-started/quickstart) → [CLI 用法](/user-guide/cli) → [配置](/user-guide/configuration) | 约 1 小时 |
 | **中级** | 搭建消息机器人，使用记忆、cron 任务、技能等高级功能 | [会话](/user-guide/sessions) → [消息](/user-guide/messaging) → [工具](/user-guide/features/tools) → [技能](/user-guide/features/skills) → [记忆](/user-guide/features/memory) → [Cron](/user-guide/features/cron) | 约 2–3 小时 |
-| **高级** | 构建自定义工具、创建技能、使用强化学习训练模型、参与项目贡献 | [架构](/developer-guide/architecture) → [添加工具](/developer-guide/adding-tools) → [创建技能](/developer-guide/creating-skills) → [强化学习训练](/user-guide/features/rl-training) → [贡献指南](/developer-guide/contributing) | 约 4–6 小时 |
+| **高级** | 构建自定义工具、创建技能、生成训练数据、参与项目贡献 | [架构](/developer-guide/architecture) → [添加工具](/developer-guide/adding-tools) → [创建技能](/developer-guide/creating-skills) → [贡献指南](/developer-guide/contributing) | 约 4–6 小时 |
 
 ## 按使用场景
 
@@ -93,19 +93,15 @@ Cron 任务让 Janus Agent 按计划执行任务——每日摘要、定期检�
 对于大多数自定义工具的创建，建议从插件开始。[添加工具](/developer-guide/adding-tools)页面面向 Janus 核心内置开发，而非常规用户/自定义工具路径。
 :::
 
-### "我想训练模型"
+### "我想生成训练数据"
 
-使用强化学习（RL）通过 Janus Agent 内置的 RL 训练流水线对模型行为进行微调。
+同时运行大量提示词，并保存完整对话（包括工具调用）。Janus 本身不训练模型：您可以把这些文件用于自己选择的训练工具。
 
 1. [快速入门](/getting-started/quickstart)
 2. [配置](/user-guide/configuration)
-3. [强化学习训练](/user-guide/features/rl-training)
-4. [Provider 路由](/user-guide/features/provider-routing)
-5. [架构](/developer-guide/architecture)
-
-:::tip
-强化学习训练在您已了解 Janus Agent 如何处理对话和工具调用的基础上效果最佳。如果您是新手，请先完成初级路径。
-:::
+3. [批处理](/user-guide/features/batch-processing)
+4. [轨迹格式](/developer-guide/trajectory-format)
+5. [Provider 路由](/user-guide/features/provider-routing)
 
 ### "我想将其作为 Python 库使用"
 
@@ -135,7 +131,6 @@ Cron 任务让 Janus Agent 按计划执行任务——每日摘要、定期检�
 | **浏览器** | 网页浏览与抓取 | [浏览器](/user-guide/features/browser) |
 | **Hooks** | 事件驱动的回调与中间件 | [Hooks](/user-guide/features/hooks) |
 | **批处理** | 批量处理多个输入 | [批处理](/user-guide/features/batch-processing) |
-| **强化学习训练** | 使用强化学习微调模型 | [强化学习训练](/user-guide/features/rl-training) |
 | **Provider 路由** | 在多个 LLM provider 之间路由请求 | [Provider 路由](/user-guide/features/provider-routing) |
 
 ## 下一步阅读

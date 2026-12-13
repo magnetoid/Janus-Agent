@@ -666,7 +666,7 @@ janus kanban reassign <id>... <profile>               # bulk re-assign tasks to 
 janus kanban edit <id> [--title ...] [--body ...]     # edit task title / body / priority in place
         [--priority N]
 janus kanban promote <id>...                          # move todo/blocked tasks to ready (recovery)
-janus kanban schedule <id> --at <ISO8601>             # set/clear a task's scheduled_at start time
+janus kanban schedule <id> [reason] [--ids <id>...]   # park tasks that wait for a time, not for a person
 janus kanban diagnostics [--json]                     # board health snapshot (alias: diag)
 janus kanban link <parent_id> <child_id>
 janus kanban unlink <parent_id> <child_id>
@@ -929,7 +929,7 @@ Every transition appends a row to `task_events`. Each row carries an optional `r
 | `claimed` | `{lock, expires, run_id}` | Dispatcher atomically claimed a `ready` task for spawn. |
 | `completed` | `{result_len, summary?}` | Worker wrote `--result` / `--summary` and task hit `done`. `summary` is the first-line handoff (400-char cap); full version lives on the run row. If `complete_task` is called on a never-claimed task with handoff fields, a zero-duration run is synthesized so `run_id` still points at something. |
 | `blocked` | `{reason}` | Worker or human flipped the task to `blocked`. Synthesizes a zero-duration run when called on a never-claimed task with `--reason`. |
-| `unblocked` | — | `blocked → ready`, either manually or via `/unblock`. `run_id` is `NULL`. |
+| `unblocked` | — | `blocked → ready`, either manually or via `janus kanban unblock`. `run_id` is `NULL`. |
 | `archived` | — | Hidden from the default board. If the task was still running, carries the `run_id` of the run that was reclaimed as a side effect. |
 
 **Edits** (human-driven changes that aren't transitions):

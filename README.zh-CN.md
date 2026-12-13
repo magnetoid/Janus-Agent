@@ -1,33 +1,94 @@
-<p align="center">
-  <img src="assets/banner.png" alt="Janus Agent" width="100%">
-</p>
+<div align="center">
+<pre>
+     ██╗ █████╗ ███╗   ██╗██╗   ██╗███████╗
+     ██║██╔══██╗████╗  ██║██║   ██║██╔════╝
+     ██║███████║██╔██╗ ██║██║   ██║███████╗
+██   ██║██╔══██║██║╚██╗██║██║   ██║╚════██║
+╚█████╔╝██║  ██║██║ ╚████║╚██████╔╝███████║
+ ╚════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚══════╝
+</pre>
+<strong>越用越好的 AI 智能体 · 由 Cloud Industry 打造</strong>
+</div>
 
-# Janus Agent ☤
+# Janus Agent
 
 <p align="center">
   <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Docs-GitHub-FFD700?style=for-the-badge" alt="Documentation"></a>
   <a href="https://github.com/magnetoid/Janus-Agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
-  <a href="https://cloud-industry.com"><img src="https://img.shields.io/badge/Built%20by-Cloud%20Industry-blueviolet?style=for-the-badge" alt="Built by Cloud Industry"></a>
-  <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-lightgrey?style=for-the-badge" alt="English"></a>
+  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Built%20by-Cloud%20Industry-blueviolet?style=for-the-badge" alt="Built by Cloud Industry"></a>
+  <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-red?style=for-the-badge" alt="English"></a>
 </p>
 
-**由 [Cloud Industry](https://cloud-industry.com) 构建的自进化 AI 代理。** 它是唯一内置学习闭环的智能代理——从经验中创建技能，在使用中改进技能，主动持久化知识，搜索过往对话，并在跨会话中逐步构建对你的深度理解。可以在 $5 的 VPS 上运行，也可以在 GPU 集群上运行，或者使用几乎零成本的 Serverless 基础设施。它不绑定你的笔记本——你可以在 Telegram 上与它对话，而它在云端 VM 上工作。
-
-支持任意模型——[OpenRouter](https://openrouter.ai)（200+ 模型）、Anthropic、xAI、[NVIDIA NIM](https://build.nvidia.com)（Nemotron）、[小米 MiMo](https://platform.xiaomimimo.com)、[z.ai/GLM](https://z.ai)、[Kimi/Moonshot](https://platform.moonshot.ai)、[MiniMax](https://www.minimax.io)、[Hugging Face](https://huggingface.co)、OpenAI，或自定义端点。使用 `janus model` 即可切换——无需改代码，无锁定。
-
-<table>
-<tr><td><b>真正的终端界面</b></td><td>完整的 TUI，支持多行编辑、斜杠命令自动补全、对话历史、中断重定向和流式工具输出。</td></tr>
-<tr><td><b>随你所在</b></td><td>Telegram、Discord、Slack、WhatsApp、Signal 和 CLI——全部从单个网关进程运行。语音备忘录转写、跨平台对话连续性。</td></tr>
-<tr><td><b>闭环学习</b></td><td>代理管理记忆并定期自我提醒。复杂任务后自动创建技能。技能在使用中自我改进。FTS5 会话搜索配合 LLM 摘要实现跨会话回溯。<a href="https://github.com/plastic-labs/honcho">Honcho</a> 辩证式用户建模。兼容 <a href="https://agentskills.io">agentskills.io</a> 开放标准。</td></tr>
-<tr><td><b>定时自动化</b></td><td>内置 cron 调度器，支持向任何平台投递。日报、夜间备份、周审计——全部用自然语言描述，无人值守运行。</td></tr>
-<tr><td><b>委派与并行</b></td><td>生成隔离子代理处理并行工作流。编写 Python 脚本通过 RPC 调用工具，将多步管道压缩为零上下文开销的轮次。</td></tr>
-<tr><td><b>随处运行</b></td><td>六种终端后端——本地、Docker、SSH、Daytona、Singularity 和 Modal。Daytona 和 Modal 提供 Serverless 持久化——代理环境空闲时休眠、按需唤醒，空闲期间几乎零成本。$5 VPS 或 GPU 集群都能跑。</td></tr>
-<tr><td><b>研究就绪</b></td><td>批量轨迹生成、轨迹压缩——用于训练下一代工具调用模型。</td></tr>
-</table>
+> ### 其他 AI 智能体都患有健忘症。
+> 会话一结束，它们就忘了你的项目，重复昨天的错误，用得再多也不会变聪明。
+>
+> **Janus 不一样，它会不断积累。**
+>
+> 它在每次对话中都记得你是谁；把失败变成经验，在下次类似任务之前先回忆起来；把做得好的工作写成可复用的技能；并用真实的测试衡量自己是否真的在进步。它还能**提出对自身技能和提示词的改进，在测试集上证明有效，并在你批准后应用。**
 
 ---
 
-## 快速安装
+## 🧠 它会学习
+
+Janus 自带**闭环自我改进机制**。每周一次的睡眠学习开箱即用。下面这条命令还会让它在每次对话后学习，并度量是否有效：
+
+```bash
+janus learning enable
+```
+
+开启后，每次对话结束时 Janus 会判断结果，把持久的事实写入记忆，并在失败后写下一条经验。这会产生少量额外的模型调用。用 `janus learning disable` 可以关闭。随着时间推移，你的智能体会积累：
+
+- **📓 来自错误的经验。** 失败的任务被提炼成一条可迁移的建议，并在下次遇到类似任务时自动出现。
+- **🛠️ 来自成功的技能。** 成功的多步骤工作会变成技能草稿，供你审查。
+- **😴 睡眠整理。** 空闲时，它会重读最近的会话，合并所学内容，并清理矛盾之处。
+- **🎯 关于*你*的记忆。** 事实、偏好和用户画像在 Telegram、终端和其他界面之间共享。
+- **📈 进步的证据。** 学习曲线、能可靠完成的最长任务，以及在质量下降时立即停止自我修改的回归检查。
+
+### 受控的自我改进
+
+Janus 可以为自己的技能、提示词和策略提出修改，在隔离环境中测试，只采用确实有帮助的版本。每项修改都必须通过测试、健康检查和费用限制，并**由你批准**。它不能修改核心代码，每项更改都可以撤销。
+
+```bash
+janus self-improve list         # 查看它想改变什么
+janus self-improve show <id>    # 查看差异和测试证据
+janus self-improve promote <id> # 应用——仅当所有检查都通过
+```
+
+> 默认关闭，由 `learning.self_improve.enabled` 控制。
+
+---
+
+## ⚡ 它能为你做什么
+
+| | |
+| --- | --- |
+| **💬 在你常用的地方** | Telegram、Discord、Slack、WhatsApp、Signal、电子邮件和终端界面，全部由一个网关进程提供。 |
+| **🌍 随处运行** | $5 的 VPS、GPU 集群，或空闲时休眠的 serverless 环境。六种终端后端：本地、Docker、SSH、Singularity、Modal、Daytona。 |
+| **🔀 任意模型** | OpenRouter、Anthropic、xAI、NVIDIA NIM、z.ai/GLM、Kimi、MiniMax、Hugging Face、OpenAI 或你自己的端点。用 `janus model` 切换。 |
+| **🧭 委派与并行** | 为并行工作启动隔离的子智能体，并合并它们的结果。 |
+| **⏰ 在你睡觉时工作** | 内置定时任务，把日报、备份或研究摘要投递到任意平台。 |
+| **🛡️ 足够安全** | 费用上限和总开关约束所有无人值守的操作。命令审批、容器隔离和私信配对限制影响范围。 |
+
+---
+
+## 🚀 快速安装
+
+### Linux、macOS、WSL2、Termux
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
+```
+
+### Windows（PowerShell）
+
+```powershell
+iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
+```
+
+Janus 原生支持 Windows，不需要 WSL2。安装后运行 `janus`，首次启动会提供设置向导。
+
+<details>
+<summary><b>开发者 — 从克隆安装</b></summary>
 
 ```bash
 git clone https://github.com/magnetoid/Janus-Agent.git janus
@@ -35,150 +96,129 @@ cd janus
 ./setup-janus.sh
 ```
 
-`setup-janus.sh` 会安装 uv、创建 venv、安装 `.[all]` 扩展，并把 `janus` 链接到 `~/.local/bin`。（命令请逐行粘贴，不要在 `./setup-janus.sh` 后面附加 `#` 注释——交互式 zsh 会把未加引号的 `.[all]` 当作通配符并报错 `no matches found`。）
+`setup-janus.sh` 会安装 uv、创建 venv、安装 `.[all]` 扩展，并把 `janus` 链接到 `~/.local/bin`。
 
-支持 Linux、macOS、WSL2 和 Android (Termux)。安装程序会自动处理平台特定的配置。
-
-> **Android / Termux：** 已测试的手动安装路径请参考 [Termux 指南](https://github.com/magnetoid/Janus-Agent)。在 Termux 上，Janus 会安装精选的 `.[termux]` 扩展，因为完整的 `.[all]` 扩展会拉取 Android 不兼容的语音依赖。
->
-> **Windows：** 原生 Windows 不受支持。请安装 [WSL2](https://learn.microsoft.com/zh-cn/windows/wsl/install) 并运行上述命令。
-
-安装后：
-
-```bash
-source ~/.bashrc    # 重新加载 shell（或: source ~/.zshrc）
-janus              # 开始对话！
-```
+在 Termux 上请安装 `.[termux]` 而不是 `.[all]`，因为完整扩展包含与 Android 不兼容的语音依赖。参见 [Termux 指南](website/docs/getting-started/termux.md)。
+</details>
 
 ---
 
-## 快速入门
+## 🎬 快速入门
 
 ```bash
-janus              # 交互式 CLI — 开始对话
-janus model        # 选择 LLM 提供商和模型
-janus tools        # 配置启用的工具
-janus config set   # 设置单个配置项
-janus gateway      # 启动消息网关（Telegram、Discord 等）
-janus setup        # 运行完整设置向导（一次性配置所有内容）
-janus claw migrate # 从 OpenClaw 迁移（如果来自 OpenClaw）
-janus update       # 更新到最新版本
-janus doctor       # 诊断问题
+janus                 # 开始对话
+janus model           # 选择提供商和模型
+janus learning enable # 每次对话后学习并度量效果
+janus setup           # 完整设置向导
+janus gateway         # 启动消息网关（Telegram、Discord 等）
+janus dashboard       # 在浏览器中打开控制台
+janus desktop         # 打开桌面应用（首次启动会先构建）
+janus tools           # 选择启用的工具
+janus doctor          # 诊断问题
+janus update          # 更新到最新版本
 ```
 
-📖 **[完整文档 →](https://github.com/magnetoid/Janus-Agent)**
+📖 **[完整文档 →](website/docs/getting-started/quickstart.md)**
 
 ---
 
-## CLI 与消息平台 快速对照
+## 🔬 自我改进机制一览
 
-Janus 有两种入口：用 `janus` 启动终端 UI，或运行网关从 Telegram、Discord、Slack、WhatsApp、Signal 或 Email 与之对话。进入对话后，许多斜杠命令在两种界面中通用。
+除每周的睡眠学习外，自动学习或会改变 Janus 自身的部分默认关闭，由你决定是否开启。
+
+| 功能 | 作用 | 试一试 |
+| --- | --- | --- |
+| **技能提炼** | 把成功的多步骤工作写成技能草稿。 | `janus skills mine` |
+| **睡眠整理** | 空闲时整理事实、技能和矛盾之处。 | `janus sleep --now` |
+| **学习曲线** | 显示通过率随时间的变化。 | `janus evals trend` · `janus learning stats` |
+| **任务时长** | 能可靠完成的最长任务。 | `janus evals horizon` |
+| **回归检查** | 行为变差时立即失败，供 CI 或定时任务使用。 | `janus evals gate` |
+| **检查后才算完成** | 接受"完成"之前先看证据，例如最近一次测试结果。 | `janus config set completion.mode enforce` |
+| **精力浪费在哪里** | 显示失败和重复的工具调用，以及重复旧错误的定时任务。 | `janus insights --thinking` |
+| **A/B 测试** | 用两种设置运行相同的任务并比较结果。会产生模型费用。 | `janus evals ab` |
+| **修复自己的错误** | 在本地分支上为自身的错误编写测试和修复，从不推送。 | `janus contribute` |
+| **模型路由** | 简单任务用便宜模型，困难任务用强模型。 | `janus consensus route "…"` |
+| **安全底线** | 每日和每月费用上限，以及总开关。 | `janus autonomy status` · `janus autonomy freeze` |
+| **目标与兴趣** | 记住长期目标并每周跟进，按计划研究你关心的领域。 | `janus aspire set "<目标>"` · `janus interest add "<领域>"` |
+
+---
+
+## 📟 CLI 与消息平台对照
 
 | 操作 | CLI | 消息平台 |
-|------|-----|----------|
-| 开始对话 | `janus` | 运行 `janus gateway setup` + `janus gateway start`，然后给机器人发消息 |
+| --- | --- | --- |
+| 开始对话 | `janus` | `janus gateway setup` + `janus gateway start`，然后给机器人发消息 |
 | 开始新对话 | `/new` 或 `/reset` | `/new` 或 `/reset` |
 | 更换模型 | `/model [provider:model]` | `/model [provider:model]` |
 | 设置人格 | `/personality [name]` | `/personality [name]` |
 | 重试或撤销上一轮 | `/retry`、`/undo` | `/retry`、`/undo` |
-| 压缩上下文 / 查看用量 | `/compress`、`/usage`、`/insights [--days N]` | `/compress`、`/usage`、`/insights [days]` |
-| 浏览技能 | `/skills` 或 `/<skill-name>` | `/skills` 或 `/<skill-name>` |
+| 压缩上下文 / 查看用量 | `/compress`、`/usage`、`/insights` | `/compress`、`/usage`、`/insights` |
+| 浏览技能 | `/skills` 或 `/<skill-name>` | `/<skill-name>` |
 | 中断当前工作 | `Ctrl+C` 或发送新消息 | `/stop` 或发送新消息 |
-| 平台特定状态 | `/platforms` | `/status`、`/sethome` |
 
-完整命令列表请参阅 [CLI 指南](https://github.com/magnetoid/Janus-Agent) 和 [消息网关指南](https://github.com/magnetoid/Janus-Agent)。
+完整命令列表请参阅 [CLI 参考](website/docs/reference/cli-commands.md) 和 [消息网关指南](website/docs/user-guide/messaging/index.md)。
+
+[Blob](https://github.com/magnetoid/blob) 团队聊天的接入方式见 [英文 README](README.md)。
 
 ---
 
-## 文档
+## 📚 文档
 
-所有文档位于 **[github.com/magnetoid/Janus-Agent](https://github.com/magnetoid/Janus-Agent)**：
+部分页面有[中文翻译](website/i18n/zh-Hans/docusaurus-plugin-content-docs/current)；英文版内容最新。
 
 | 章节 | 内容 |
-|------|------|
-| [快速开始](https://github.com/magnetoid/Janus-Agent) | 安装 → 设置 → 2 分钟内开始首次对话 |
-| [CLI 使用](https://github.com/magnetoid/Janus-Agent) | 命令、快捷键、人格、会话 |
-| [配置](https://github.com/magnetoid/Janus-Agent) | 配置文件、提供商、模型、所有选项 |
-| [消息网关](https://github.com/magnetoid/Janus-Agent) | Telegram、Discord、Slack、WhatsApp、Signal、Home Assistant |
-| [安全](https://github.com/magnetoid/Janus-Agent) | 命令审批、DM 配对、容器隔离 |
-| [工具与工具集](https://github.com/magnetoid/Janus-Agent) | 40+ 工具、工具集系统、终端后端 |
-| [技能系统](https://github.com/magnetoid/Janus-Agent) | 过程记忆、技能中心、创建技能 |
-| [记忆](https://github.com/magnetoid/Janus-Agent) | 持久记忆、用户画像、最佳实践 |
-| [MCP 集成](https://github.com/magnetoid/Janus-Agent) | 连接任意 MCP 服务器扩展能力 |
-| [定时调度](https://github.com/magnetoid/Janus-Agent) | 定时任务与平台投递 |
-| [上下文文件](https://github.com/magnetoid/Janus-Agent) | 影响每次对话的项目上下文 |
-| [架构](https://github.com/magnetoid/Janus-Agent) | 项目结构、代理循环、关键类 |
-| [贡献](https://github.com/magnetoid/Janus-Agent) | 开发设置、PR 流程、代码风格 |
-| [CLI 参考](https://github.com/magnetoid/Janus-Agent) | 所有命令和标志 |
-| [环境变量](https://github.com/magnetoid/Janus-Agent) | 完整环境变量参考 |
+| --- | --- |
+| [快速开始](website/docs/getting-started/quickstart.md) | 安装、设置、首次对话 |
+| [CLI 使用](website/docs/user-guide/cli.md) | 命令、快捷键、人格、会话 |
+| [配置](website/docs/user-guide/configuration.md) | 配置文件、提供商、模型 |
+| [更多设置](website/docs/reference/settings.md) | 不常用的设置及其默认值 |
+| [Web 控制台](website/docs/user-guide/dashboard/index.md) | 在浏览器中管理对话、任务、技能和设置 |
+| [桌面应用](website/docs/user-guide/desktop.md) | 原生窗口中的同一个智能体 |
+| [消息网关](website/docs/user-guide/messaging/index.md) | Telegram、Discord、Slack、WhatsApp、Signal、Home Assistant |
+| [安全](website/docs/user-guide/security.md) | 命令审批、私信配对、容器隔离 |
+| [工具与工具集](website/docs/user-guide/features/tools.md) | 约 85 个工具、工具集、终端后端 |
+| [技能](website/docs/user-guide/features/skills.md) | 过程记忆、技能中心、创建技能 |
+| [记忆](website/docs/user-guide/features/memory.md) | 持久记忆、用户画像 |
+| [MCP 集成](website/docs/user-guide/features/mcp.md) | 连接任意 MCP 服务器 |
+| [定时任务](website/docs/user-guide/features/cron.md) | 定时任务与平台投递 |
+| [环境变量](website/docs/reference/environment-variables.md) | `.env` 中的密钥和开关 |
+| [架构](website/docs/developer-guide/architecture.md) | 项目结构、智能体循环 |
 
 ---
 
-## 从 OpenClaw 迁移
-
-如果你来自 OpenClaw，Janus 可以自动导入你的设置、记忆、技能和 API 密钥。
-
-**首次安装时：** 安装向导（`janus setup`）会自动检测 `~/.openclaw` 并在配置开始前提供迁移选项。
-
-**安装后任意时间：**
+## 📦 迁移
 
 ```bash
-janus claw migrate              # 交互式迁移（完整预设）
-janus claw migrate --dry-run    # 预览将要迁移的内容
-janus claw migrate --preset user-data   # 仅迁移用户数据，不含密钥
-janus claw migrate --overwrite  # 覆盖已有冲突
+janus migrate hermes   # 导入旧的 ~/.hermes（加 --dry-run 预览）
+janus claw migrate     # 导入 OpenClaw 的设置、记忆、技能和密钥
 ```
 
-导入内容：
-- **SOUL.md** — 人格文件
-- **记忆** — MEMORY.md 和 USER.md 条目
-- **技能** — 用户创建的技能 → `~/.janus/skills/openclaw-imports/`
-- **命令白名单** — 审批模式
-- **消息设置** — 平台配置、允许用户、工作目录
-- **API 密钥** — 白名单中的密钥（Telegram、OpenRouter、OpenAI、Anthropic、ElevenLabs）
-- **TTS 资产** — 工作区音频文件
-- **工作区指令** — AGENTS.md（使用 `--workspace-target`）
-
-使用 `janus claw migrate --help` 查看所有选项，或使用 `openclaw-migration` 技能进行交互式代理引导迁移（含干运行预览）。
+`janus setup` 在首次设置时也会自动检测两者并提供迁移。
 
 ---
 
-## 贡献
+## 🤝 贡献
 
-欢迎贡献！请参阅 [贡献指南](https://github.com/magnetoid/Janus-Agent) 了解开发设置、代码风格和 PR 流程。
-
-贡献者快速开始——克隆并使用 `setup-janus.sh`：
+请参阅[贡献指南](website/docs/developer-guide/contributing.md)。
 
 ```bash
 git clone https://github.com/magnetoid/Janus-Agent.git janus
 cd janus
 ./setup-janus.sh
 ./janus
-```
-
-手动安装（等效于上述命令）：
-
-```bash
-curl -LsSf https://astral.sh/uv/install.sh | sh
-uv venv venv --python 3.11
-source venv/bin/activate
-uv pip install -e ".[all,dev]"
-python -m pytest tests/ -q
+scripts/run_tests.sh   # 以与 CI 相同的方式运行测试
 ```
 
 ---
 
-## 社区
+## 🌐 社区
 
 - 📚 [技能中心](https://agentskills.io)
 - 🐛 [问题反馈](https://github.com/magnetoid/Janus-Agent/issues)
 - 💡 [讨论区](https://github.com/magnetoid/Janus-Agent/discussions)
-- 🔌 [JanusClaw](https://github.com/AaronWong1999/janusclaw) — 社区微信桥接：在同一微信账号上运行 Janus Agent 和 OpenClaw。
 
 ---
 
-## 许可证
+## 📄 许可证
 
-MIT — 详见 [LICENSE](LICENSE)。
-
-由 [Cloud Industry](https://cloud-industry.com) 构建。
+MIT — 详见 [LICENSE](LICENSE)。由 **Cloud Industry** 构建。

@@ -12,7 +12,7 @@ description: "消息 gateway 如何启动、授权用户、路由会话以及投
 
 | 文件 | 用途 |
 |------|---------|
-| `gateway/run.py` | `GatewayRunner` — 主循环、斜杠命令、消息分发（大文件；请查看 git 获取当前行数） |
+| `gateway/runner.py` | `GatewayRunner` — 主循环、斜杠命令、消息分发（大文件；请查看 git 获取当前行数） |
 | `gateway/session.py` | `SessionStore` — 会话持久化与会话键构造 |
 | `gateway/delivery.py` | 向目标平台/频道投递出站消息 |
 | `gateway/pairing.py` | 用于用户授权的 DM 配对流程 |
@@ -83,7 +83,7 @@ agent:main:{platform}:{chat_type}:{chat_id}
 
 1. **第一级 — 基础适配器**（`gateway/platforms/base.py`）：检查 `_active_sessions`。若会话处于活跃状态，将消息加入 `_pending_messages` 队列并设置中断事件。此级在消息到达 gateway runner *之前*进行拦截。
 
-2. **第二级 — Gateway runner**（`gateway/run.py`）：检查 `_running_agents`。拦截特定命令（`/stop`、`/new`、`/queue`、`/status`、`/approve`、`/deny`）并进行相应路由。其余所有消息触发 `running_agent.interrupt()`。
+2. **第二级 — Gateway runner**（`gateway/runner.py`）：检查 `_running_agents`。拦截特定命令（`/stop`、`/new`、`/queue`、`/status`、`/approve`、`/deny`）并进行相应路由。其余所有消息触发 `running_agent.interrupt()`。
 
 必须在 agent 被阻塞时到达 runner 的命令（如 `/approve`）通过 `await self._message_handler(event)` **内联**分发 — 绕过后台任务系统以避免竞态条件。
 

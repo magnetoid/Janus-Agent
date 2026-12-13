@@ -16,7 +16,7 @@ Janus has a shared provider runtime resolver used across:
 
 Primary implementation:
 
-- `janus_cli/runtime_provider.py` — credential resolution, `_resolve_custom_runtime()`
+- `janus_cli/runtime_provider.py` — credential resolution, `resolve_runtime_provider()`
 - `janus_cli/auth.py` — provider registry, `resolve_provider()`
 - `janus_cli/model_switch.py` — shared `/model` switch pipeline (CLI + gateway)
 - `agent/auxiliary_client.py` — auxiliary model routing
@@ -180,7 +180,7 @@ Janus supports a configured fallback provider chain — a list of `(provider, mo
 
 4. **Config flow**:
    - CLI: `cli.py` reads `CLI_CONFIG["fallback_model"]` → passes to `AIAgent(fallback_model=...)`
-   - Gateway: `gateway/run.py._load_fallback_model()` reads `config.yaml` → passes to `AIAgent`
+   - Gateway: `gateway/runner.py._load_fallback_model()` reads `config.yaml` → passes to `AIAgent`
    - Validation: both `provider` and `model` keys must be non-empty, or fallback is disabled
 
 ### What does NOT support fallback
@@ -195,7 +195,7 @@ Cron jobs **do** support fallback: `run_job()` reads `fallback_providers` (or le
 Fallback behavior is exercised across several suites:
 
 - `tests/run_agent/test_fallback_credential_isolation.py` — credential isolation between primary and fallback
-- `tests/janus_cli/test_fallback_cmd.py` — the `/fallback` CLI command
+- `tests/janus_cli/test_fallback_cmd.py` — the `janus fallback` command
 - `tests/gateway/test_fallback_eviction.py` — gateway eviction of failed providers
 
 ## Related docs

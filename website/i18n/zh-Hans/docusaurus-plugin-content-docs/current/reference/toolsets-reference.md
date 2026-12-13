@@ -52,12 +52,13 @@ janus tools                            # curses UI to enable/disable per platfor
 
 | 工具集 | 工具 | 用途 |
 |--------|------|------|
-| `browser` | `browser_back`, `browser_cdp`, `browser_click`, `browser_console`, `browser_dialog`, `browser_get_images`, `browser_navigate`, `browser_press`, `browser_scroll`, `browser_snapshot`, `browser_type`, `browser_vision`, `web_search` | 核心浏览器自动化。包含 `web_search` 作为快速查询的备用方案。`browser_cdp` 和 `browser_dialog` 在运行时受限——仅在会话启动时 CDP 端点可达（通过 `/browser connect`、`browser.cdp_url` 配置、Browserbase 或 Camofox）时才注册。`browser_dialog` 与 `browser_snapshot` 在附加 CDP supervisor 时添加的 `pending_dialogs` 和 `frame_tree` 字段配合使用。 |
+| `browser` | `browser_back`, `browser_cdp`, `browser_click`, `browser_console`, `browser_dialog`, `browser_get_images`, `browser_navigate`, `browser_press`, `browser_scroll`, `browser_snapshot`, `browser_type`, `browser_vision`、`browser_fill_credential`、`pagemem_remember`, `web_search` | 核心浏览器自动化。包含 `web_search` 作为快速查询的备用方案。`browser_cdp` 和 `browser_dialog` 在运行时受限——仅在会话启动时 CDP 端点可达（通过 `/browser connect`、`browser.cdp_url` 配置、Browserbase 或 Camofox）时才注册。`browser_dialog` 与 `browser_snapshot` 在附加 CDP supervisor 时添加的 `pending_dialogs` 和 `frame_tree` 字段配合使用。 |
 | `clarify` | `clarify` | 当 agent 需要澄清时向用户提问。 |
 | `code_execution` | `execute_code` | 运行以编程方式调用 Janus 工具的 Python 脚本。 |
 | `cronjob` | `cronjob` | 调度和管理周期性任务。 |
+| `consensus` | `consensus` | 智能模型路由：简单任务用便宜模型，困难任务用多个强模型。 |
 | `debugging` | 复合（`file` + `terminal` + `web`） | 调试套件——文件、进程/终端、网页提取/搜索。 |
-| `delegation` | `delegate_task` | 生成隔离的子 agent 实例以并行执行工作。 |
+| `delegation` | `delegate_task`, `list_children`, `steer_child`, `stop_child` | 生成隔离的子 agent 实例以并行执行工作。 |
 | `discord` | `discord` | 核心 Discord 文本/嵌入/私信操作（仅限 gateway）。在 `janus-discord` 工具集上激活。 |
 | `discord_admin` | `discord_admin` | Discord 管理操作（封禁、角色变更、频道管理）。在 `janus-discord` 工具集上激活；需要 bot 持有相关 Discord 权限。 |
 | `feishu_doc` | `feishu_doc_read` | 读取飞书/Lark 文档内容。由飞书文档评论智能回复处理器使用。 |
@@ -68,11 +69,12 @@ janus tools                            # curses UI to enable/disable per platfor
 | `image_gen` | `image_generate` | 通过 FAL.ai 进行文本生成图像（支持可选的 OpenAI / xAI 后端）。 |
 | `video_gen` | `video_generate` | 通过插件注册的后端（xAI Grok-Imagine、FAL.ai Veo 3.1 / Pixverse v6 / Kling O3）进行文本生成视频和图像生成视频。传入 `image_url` 可对图像进行动画化；省略则为文本生成视频。 |
 | `kanban` | `kanban_block`, `kanban_comment`, `kanban_complete`, `kanban_create`, `kanban_heartbeat`, `kanban_link`, `kanban_list`, `kanban_show`, `kanban_unblock` | 多 agent 协调工具。为调度器生成的任务工作者（`JANUS_KANBAN_TASK`）以及显式启用 `kanban` 工具集的 profile 注册。工作者可标记任务完成、阻塞、心跳、评论以及创建/关联后续任务；编排器 profile 还额外获得看板路由工具，如 list/unblock。 |
-| `memory` | `memory` | 持久化跨会话记忆管理。 |
+| `memory` | `memory`, `recall_memory`, `recall_lessons`, `pin_agreement`, `recall_agreements`, `propose_plan` | 持久化跨会话记忆管理。 |
 | `messaging` | `send_message` | 在会话中向其他平台（Telegram、Discord 等）发送消息。 |
-| `moa` | `mixture_of_agents` | 通过 Mixture of Agents 实现多模型共识。 |
+| `moa` | `mixture_of_agents`, `deep_reason`, `deliberate` | 通过 Mixture of Agents 实现多模型共识。 |
 | `safe` | `image_generate`, `vision_analyze`, `web_extract`, `web_search`（通过 `includes`） | 只读研究 + 媒体生成。无文件写入、无终端、无代码执行。 |
 | `search` | `web_search` | 仅网页搜索（不含提取）。 |
+| `rag` | `search_corpus` | 搜索用 `janus corpus add` 注册的文件夹。 |
 | `session_search` | `session_search` | 搜索历史会话记录。 |
 | `skills` | `skill_manage`, `skill_view`, `skills_list` | 技能的增删改查与浏览。 |
 | `spotify` | `spotify_albums`, `spotify_devices`, `spotify_library`, `spotify_playback`, `spotify_playlists`, `spotify_queue`, `spotify_search` | 原生 Spotify 控制（播放、队列、搜索、播放列表、专辑、音乐库）。由内置 `spotify` 插件注册。 |
@@ -136,21 +138,22 @@ mcp_servers:
 
 插件可在初始化期间通过 `ctx.register_tool()` 注册自己的工具集。这些工具集与内置工具集并列显示，可以用相同方式启用/禁用。
 
-### 自定义工具集
+### 自己的组合
 
-在 `config.yaml` 中定义自定义工具集，以创建项目专属的工具集合：
+没有用于自定义组合的配置键。请直接列出需要的工具集，可写在 `config.yaml` 中，也可只用于一次运行：
 
 ```yaml
 toolsets:
-  - janus-cli
-custom_toolsets:
-  data-science:
-    - file
-    - terminal
-    - code_execution
-    - web
-    - vision
+  - file
+  - terminal
+  - web
 ```
+
+```bash
+janus chat --toolsets file,terminal,web
+```
+
+如需为组合命名，请通过[插件](../user-guide/features/plugins.md)注册。
 
 ### 通配符
 

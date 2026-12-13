@@ -47,23 +47,19 @@ Pick the row that matches your goal:
 ---
 
 ## 1. Install Janus Agent
-### With the Janus Desktop installer on macOS or Windows (recommended)
-To easily install the command-line and desktop applications, [download the Janus Desktop installer](https://github.com/magnetoid/Janus-Agent) from our website and run it.
-
-### Without Janus Desktop:
-For a command-line only install without Janus Desktop, run:
-
-#### Linux / macOS / WSL2 / Android (Termux)
+### Linux / macOS / WSL2 / Android (Termux)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 ```
 
-#### Windows (native)
+### Windows (native)
 
 Run in powershell:
 ```powershell
 iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
+
+To use the [desktop app](../user-guide/desktop.md) as well, run `janus desktop` after the install. The first start builds the app on your machine, so it takes a few minutes.
 
 :::tip Android / Termux
 If you're installing on a phone, see the dedicated [Termux guide](./termux.md) for the tested manual path, supported extras, and current Android-specific limitations.

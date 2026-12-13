@@ -321,7 +321,7 @@ set_trace(host="127.0.0.1", port=4444)   # 在你想捕获的 RPC 处理器中
 ### `_SlashWorker` 子进程
 相同模式——在 worker 的 `exec` 路径中使用 `remote-pdb` 的 `set_trace()`。该 worker 在多次 slash 命令间持续存在，因此第一次触发会阻塞直到你连接；后续 slash 命令正常通过，除非你重新设置断点。
 
-### Gateway（`gateway/run.py`）
+### Gateway（`gateway/runner.py`）
 长期运行。在处理器中使用 `remote-pdb`，或者如果你本来就要重启 gateway，则使用带 `--wait-for-client` 的 `debugpy`。
 
 ## 常见陷阱
