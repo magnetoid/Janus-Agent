@@ -586,6 +586,16 @@ See `janus_cli/skin_engine.py` for the full schema and existing skins as example
 
 ---
 
+## Function Length
+
+A function in Janus itself (not in tests, skills or plugins) has at most 200
+lines; CI runs `scripts/check_function_length.py` on every PR. Longer ones from
+before the rule are listed in `scripts/long_functions.txt`. Split a new function
+instead of adding it there. When you shorten a listed one, run the script with
+`--prune` to take it off the list.
+
+---
+
 ## Cross-Platform Compatibility
 
 Janus runs on Linux, macOS, and native Windows (plus WSL2). When writing code
