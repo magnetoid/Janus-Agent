@@ -63,7 +63,7 @@ def hidden(data):
         "sale,product,qty,price,status\n"
         "1,A1,3,30,paid\n2,A2,10,10,Paid\n3,A3,1,9.5,paid\n4,A1,50,30,refunded\n"
         "5,B1,,45.125,paid\n6,C1,1,9,paid\n7,C2,1,10,paid\n8,C3,2,50.005,Paid\n"
-        "9,Z9,4,0.25,paid\n10,Z8,,2.5,Paid\n11,Z7,7,0.1,paid\n12,C1,2,0.5,paid\n"
+        "9,Z9,4,0.25,paid\n10,Z8,,2.5,Paid\n11,Z7,7,0.1,paid\n12,C1,2,0.4,paid\n"
         "13,B1,9,45.125,open\n", encoding="utf-8")
 
 
