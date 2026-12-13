@@ -3080,6 +3080,36 @@ def save_config_value(key_path: str, value: any) -> bool:
 # JanusCLI Class
 # ============================================================================
 
+def _panel_box_width(title: str, content_lines: list[str], min_width: int = 46, max_width: int = 76) -> int:
+    """Choose a stable panel width wide enough for the title and content."""
+    term_cols = shutil.get_terminal_size((100, 20)).columns
+    longest = max([len(title)] + [len(line) for line in content_lines] + [min_width - 4])
+    inner = min(max(longest + 4, min_width - 2), max_width - 2, max(24, term_cols - 6))
+    return inner + 2  # account for the single leading/trailing spaces inside borders
+
+
+def _wrap_panel_text(text: str, width: int, subsequent_indent: str = "") -> list[str]:
+    wrapped = textwrap.wrap(
+        text,
+        width=max(8, width),
+        break_long_words=False,
+        break_on_hyphens=False,
+        subsequent_indent=subsequent_indent,
+    )
+    return wrapped or [""]
+
+
+def _append_panel_line(lines, border_style: str, content_style: str, text: str, box_width: int) -> None:
+    inner_width = max(0, box_width - 2)
+    lines.append((border_style, "│ "))
+    lines.append((content_style, text.ljust(inner_width)))
+    lines.append((border_style, " │\n"))
+
+
+def _append_blank_panel_line(lines, border_style: str, box_width: int) -> None:
+    lines.append((border_style, "│" + (" " * box_width) + "│\n"))
+
+
 class JanusCLI:
     """
     Interactive CLI for the Janus Agent.
@@ -13409,36 +13439,10 @@ class JanusCLI:
             ] if item is not None
         ]
 
-    def run(self):
-        """Run the interactive CLI loop with persistent input at bottom."""
-        self._show_startup()
-        self._console_print()
-        
-        self._reset_interactive_state()
-
-        if os.environ.get("JANUS_DEFER_AGENT_STARTUP") != "1":
-            self._install_tool_callbacks()
-
-        if os.environ.get("JANUS_DEFER_AGENT_STARTUP") != "1":
-            self._ensure_tirith_security()
-        
-        # Key bindings for the input area
-        kb = KeyBindings()
-
-        from prompt_toolkit.keys import Keys as _IgnoreKeys
-
-        @kb.add(_IgnoreKeys.Ignore, eager=True)
-        def handle_ignored_terminal_sequence(event):
-            """Consume parser-level ignored terminal sequences before self-insert.
-
-            install_ignored_terminal_sequences() in janus_cli.pt_input_extras
-            registers focus reports (CSI I / CSI O) as Keys.Ignore at the
-            VT100 parser level. Without this no-op binding the default
-            self-insert path would still fire and the bytes would land in
-            the buffer.
-            """
-            return None
-
+    def _bind_submit_key(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Send the input to whatever is waiting for it."""
         def handle_enter(event):
             """Handle Enter key - submit input.
             
@@ -13631,7 +13635,11 @@ class JanusCLI:
                 event.app.current_buffer.reset(append_to_history=True)
 
         _bind_prompt_submit_keys(kb, handle_enter)
-        
+
+    def _bind_editing_keys(
+        self, kb: KeyBindings,
+    ) -> None:
+        """New lines, the external editor and completion."""
         @kb.add('escape', 'enter')
         def handle_alt_enter(event):
             """Alt+Enter inserts a newline for multi-line input.
@@ -13671,7 +13679,7 @@ class JanusCLI:
         @kb.add('escape', 'g', filter=_editor_filter)
         def handle_open_in_editor(event):
             """Ctrl+G (or Alt+G in VSCode/Cursor) opens the current draft in an external editor."""
-            cli_ref._open_external_editor(event.current_buffer)
+            self._open_external_editor(event.current_buffer)
 
         @kb.add('tab', eager=True)
         def handle_tab(event):
@@ -13706,8 +13714,10 @@ class JanusCLI:
                 # No menu and no suggestion — start completions from scratch
                 buf.start_completion()
 
-        # --- Clarify tool: arrow-key navigation for multiple-choice questions ---
-
+    def _bind_question_keys(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Arrow and number keys for the questions shown above the input."""
         @kb.add('up', filter=Condition(lambda: bool(self._clarify_state) and not self._clarify_freetext))
         def clarify_up(event):
             """Move selection up in clarify choices."""
@@ -13830,6 +13840,10 @@ class JanusCLI:
             _idx = 9 if _num == 0 else _num - 1
             kb.add(str(_num), filter=Condition(lambda: bool(self._slash_confirm_state)))(_make_slash_confirm_number_handler(_idx))
 
+    def _bind_history_keys(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Walk the input history with the arrow keys; Ctrl+L redraws."""
         # --- History navigation: up/down browse history in normal input mode ---
         # The TextArea is multiline, so by default up/down only move the cursor.
         # Buffer.auto_up/auto_down handle both: cursor movement when multi-line,
@@ -13859,6 +13873,10 @@ class JanusCLI:
             """
             self._force_full_redraw()
 
+    def _bind_ctrl_c(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Ctrl+C cancels, interrupts or leaves; pressed twice it forces the exit."""
         @kb.add('c-c')
         def handle_ctrl_c(event):
             """Handle Ctrl+C - cancel interactive prompts, interrupt agent, or exit.
@@ -13876,11 +13894,11 @@ class JanusCLI:
             # event loop if AudioRecorder._lock or CoreAudio takes time.
             _should_cancel_voice = False
             _recorder_ref = None
-            with cli_ref._voice_lock:
-                if cli_ref._voice_recording and cli_ref._voice_recorder:
-                    _recorder_ref = cli_ref._voice_recorder
-                    cli_ref._voice_recording = False
-                    cli_ref._voice_continuous = False
+            with self._voice_lock:
+                if self._voice_recording and self._voice_recorder:
+                    _recorder_ref = self._voice_recorder
+                    self._voice_recording = False
+                    self._voice_continuous = False
                     _should_cancel_voice = True
             if _should_cancel_voice:
                 _cprint(f"\n{_DIM}Recording cancelled.{_RST}")
@@ -13942,7 +13960,7 @@ class JanusCLI:
                     self._should_exit = True
                     event.app.exit()
                     return
-                
+
                 self._last_ctrl_c_time = now
                 print("\n⚡ Interrupting agent... (press Ctrl+C again to force exit)")
                 self.agent.interrupt()
@@ -13956,15 +13974,10 @@ class JanusCLI:
                 self._should_exit = True
                 event.app.exit()
 
-        # Ctrl+Shift+C: no binding needed. Terminal emulators (GNOME Terminal,
-        # iTerm2, kitty, Windows Terminal, etc.) intercept Ctrl+Shift+C before
-        # the keystroke reaches the application's stdin — prompt_toolkit never
-        # sees it, and prompt_toolkit's key spec parser doesn't even recognise
-        # 'c-S-c' anyway (the Shift modifier is meaningless on control-sequence
-        # keys). #19884 added a handler for this; #19895 patched the resulting
-        # startup crash with try/except. Both were based on a misreading of how
-        # terminal key events propagate. Deleting the dead handler outright.
-
+    def _bind_ctrl_q(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Ctrl+Q cancels, interrupts or leaves, but never forces the exit."""
         @kb.add('c-q')  # Ctrl+Q
         def handle_ctrl_q(event):
             """Alternative interrupt/exit shortcut (Ctrl+Q).
@@ -13976,11 +13989,11 @@ class JanusCLI:
             # Cancel active voice recording.
             _should_cancel_voice = False
             _recorder_ref = None
-            with cli_ref._voice_lock:
-                if cli_ref._voice_recording and cli_ref._voice_recorder:
-                    _recorder_ref = cli_ref._voice_recorder
-                    cli_ref._voice_recording = False
-                    cli_ref._voice_continuous = False
+            with self._voice_lock:
+                if self._voice_recording and self._voice_recorder:
+                    _recorder_ref = self._voice_recorder
+                    self._voice_recording = False
+                    self._voice_continuous = False
                     _should_cancel_voice = True
             if _should_cancel_voice:
                 _cprint(f"\n{_DIM}Recording cancelled.{_RST}")
@@ -14047,6 +14060,10 @@ class JanusCLI:
                 self._should_exit = True
                 event.app.exit()
 
+    def _bind_leave_keys(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Ctrl+D leaves; Escape cancels a password or confirmation prompt."""
         @kb.add('c-d')
         def handle_ctrl_d(event):
             """Ctrl+D: delete char under cursor (standard readline behaviour).
@@ -14087,6 +14104,11 @@ class JanusCLI:
                 event.app.invalidate()
                 return
 
+    @staticmethod
+    def _bind_suspend_key(
+        kb: KeyBindings,
+    ) -> None:
+        """Ctrl+Z puts Janus in the background."""
         @kb.add('c-z')
         def handle_ctrl_z(event):
             """Handle Ctrl+Z - suspend process to background (Unix only)."""
@@ -14104,6 +14126,10 @@ class JanusCLI:
                 os.kill(0, _sig.SIGTSTP)
             run_in_terminal(_suspend)
 
+    def _bind_voice_key(
+        self, kb: KeyBindings,
+    ) -> None:
+        """Start and stop a voice recording with the configured key."""
         # Voice push-to-talk key: configurable via config.yaml (voice.record_key)
         # Default: Ctrl+B (avoids conflict with Ctrl+R readline reverse-search).
         # Config spellings (ctrl/control/alt/option/opt) are normalized to
@@ -14151,57 +14177,62 @@ class JanusCLI:
             Any blocking call here (locks, sd.wait, disk I/O) freezes the
             entire UI.  All heavy work is dispatched to daemon threads.
             """
-            if not cli_ref._voice_mode:
+            if not self._voice_mode:
                 return
             # Always allow STOPPING a recording (even when agent is running)
-            if cli_ref._voice_recording:
+            if self._voice_recording:
                 # Manual stop via push-to-talk key: stop continuous mode
-                with cli_ref._voice_lock:
-                    cli_ref._voice_continuous = False
+                with self._voice_lock:
+                    self._voice_continuous = False
                 # Flag clearing is handled atomically inside _voice_stop_and_transcribe
                 event.app.invalidate()
                 threading.Thread(
-                    target=cli_ref._voice_stop_and_transcribe,
+                    target=self._voice_stop_and_transcribe,
                     daemon=True,
                 ).start()
             else:
                 # Guard: don't START recording during agent run or interactive prompts
-                if cli_ref._agent_running:
+                if self._agent_running:
                     return
-                if cli_ref._clarify_state or cli_ref._sudo_state or cli_ref._approval_state or cli_ref._slash_confirm_state:
+                if self._clarify_state or self._sudo_state or self._approval_state or self._slash_confirm_state:
                     return
                 # Guard: don't start while a previous stop/transcribe cycle is
                 # still running — recorder.stop() holds AudioRecorder._lock and
                 # start() would block the event-loop thread waiting for it.
-                if cli_ref._voice_processing:
+                if self._voice_processing:
                     return
 
                 # Interrupt TTS if playing, so user can start talking.
                 # stop_playback() is fast (just terminates a subprocess).
-                if not cli_ref._voice_tts_done.is_set():
+                if not self._voice_tts_done.is_set():
                     try:
                         from tools.voice_mode import stop_playback
                         stop_playback()
-                        cli_ref._voice_tts_done.set()
+                        self._voice_tts_done.set()
                     except Exception:
                         pass
 
-                with cli_ref._voice_lock:
-                    cli_ref._voice_continuous = True
+                with self._voice_lock:
+                    self._voice_continuous = True
 
                 # Dispatch to a daemon thread so play_beep(sd.wait),
                 # AudioRecorder.start(lock acquire), and config I/O
                 # never block the prompt_toolkit event loop.
                 def _start_recording():
                     try:
-                        cli_ref._voice_start_recording()
-                        if hasattr(cli_ref, '_app') and cli_ref._app:
-                            cli_ref._app.invalidate()
+                        self._voice_start_recording()
+                        if hasattr(self, '_app') and self._app:
+                            self._app.invalidate()
                     except Exception as e:
                         _cprint(f"\n{_DIM}Voice recording failed: {e}{_RST}")
 
                 threading.Thread(target=_start_recording, daemon=True).start()
                 event.app.invalidate()
+
+    def _bind_paste_keys(
+        self, kb: KeyBindings, _paste_counter: list, _paste_just_collapsed: list,
+    ) -> None:
+        """Fold long pastes into a file and attach images from the clipboard."""
         from prompt_toolkit.keys import Keys
 
         @kb.add(Keys.BracketedPaste, eager=True)
@@ -14300,12 +14331,12 @@ class JanusCLI:
                 # No image found — show a hint
                 pass  # silent when no image (avoid noise on accidental press)
 
-        # Dynamic prompt: shows Janus symbol when agent is working,
-        # or answer prompt when clarify freetext mode is active.
-        cli_ref = self
-
+    def _build_input_area(
+        self, 
+    ) -> TextArea:
+        """The input field with history, completion and suggestions."""
         def get_prompt():
-            return cli_ref._get_tui_prompt_fragments()
+            return self._get_tui_prompt_fragments()
 
         # Create the input area with multiline (Alt+Enter), autocomplete, and paste handling
         from prompt_toolkit.auto_suggest import AutoSuggestFromHistory
@@ -14313,7 +14344,7 @@ class JanusCLI:
 
         _completer = SlashCommandCompleter(
             skill_commands_provider=lambda: get_skill_commands(),
-            command_filter=cli_ref._command_available,
+            command_filter=self._command_available,
             skill_bundles_provider=lambda: get_skill_bundles(),
         )
         input_area = TextArea(
@@ -14322,7 +14353,7 @@ class JanusCLI:
             style='class:input-area',
             multiline=True,
             wrap_lines=True,
-            read_only=Condition(lambda: bool(cli_ref._command_running)),
+            read_only=Condition(lambda: bool(self._command_running)),
             history=FileHistory(str(self._history_file)),
             completer=_completer,
             complete_while_typing=True,
@@ -14337,6 +14368,12 @@ class JanusCLI:
         # EEXIST. The suffix keeps markdown highlighting without that bug.
         input_area.buffer.tempfile_suffix = '.md'
 
+        return input_area
+
+    def _fit_input_height(
+        self, input_area: TextArea,
+    ) -> None:
+        """Let the input grow with its text, up to eight rows."""
         # Dynamic height: accounts for both explicit newlines AND visual
         # wrapping of long lines so the input area always fits its content.
         def _input_height():
@@ -14367,11 +14404,13 @@ class JanusCLI:
 
         input_area.window.height = _input_height
 
+    def _fold_unmarked_pastes(
+        self, input_area: TextArea, _paste_counter: list, _paste_just_collapsed: list,
+    ) -> None:
+        """Fold long pastes from terminals that do not mark them as pastes."""
         # Paste collapsing: detect large pastes and save to temp file
-        _paste_counter = [0]
         _prev_text_len = [0]
         _prev_newline_count = [0]
-        _paste_just_collapsed = [False]
         self._skip_paste_collapse = False
 
         def _on_text_changed(buf):
@@ -14429,14 +14468,16 @@ class JanusCLI:
 
         input_area.buffer.on_text_changed += _on_text_changed
 
-        # --- Input processors for password masking and inline placeholder ---
-
+    def _add_input_processors(
+        self, input_area: TextArea,
+    ) -> None:
+        """Mask passwords, and show a hint while the input is empty."""
         # Mask input with '*' when the sudo password prompt is active
         input_area.control.input_processors.append(
             ConditionalProcessor(
                 PasswordProcessor(),
                 filter=Condition(
-                    lambda: bool(cli_ref._sudo_state) or bool(cli_ref._secret_state)
+                    lambda: bool(self._sudo_state) or bool(self._secret_state)
                 ),
             )
         )
@@ -14455,72 +14496,76 @@ class JanusCLI:
                 return Transformation(fragments=ti.fragments)
 
         def _get_placeholder():
-            if cli_ref._voice_recording:
-                _label = cli_ref._voice_record_key_label()
+            if self._voice_recording:
+                _label = self._voice_record_key_label()
                 return f"recording... {_label} to stop, Ctrl+C to cancel"
-            if cli_ref._voice_processing:
+            if self._voice_processing:
                 return "transcribing..."
-            if cli_ref._sudo_state:
+            if self._sudo_state:
                 return "type password (hidden), Enter to submit · ESC to skip"
-            if cli_ref._secret_state:
+            if self._secret_state:
                 return "type secret (hidden), Enter to submit · ESC to skip"
-            if cli_ref._approval_state:
+            if self._approval_state:
                 return ""
-            if cli_ref._slash_confirm_state:
+            if self._slash_confirm_state:
                 return "type 1/2/3, or use ↑/↓ then Enter"
-            if cli_ref._clarify_freetext:
+            if self._clarify_freetext:
                 return "type your answer here and press Enter"
-            if cli_ref._clarify_state:
+            if self._clarify_state:
                 return ""
-            if cli_ref._command_running:
-                frame = cli_ref._command_spinner_frame()
-                status = cli_ref._command_status or "Processing command..."
+            if self._command_running:
+                frame = self._command_spinner_frame()
+                status = self._command_status or "Processing command..."
                 return f"{frame} {status}"
-            if cli_ref._agent_running:
+            if self._agent_running:
                 return "msg=interrupt · /queue · /bg · /steer · Ctrl+C cancel"
-            if cli_ref._voice_mode:
-                _label = cli_ref._voice_record_key_label()
+            if self._voice_mode:
+                _label = self._voice_record_key_label()
                 return f"type or {_label} to record"
             return ""
 
         input_area.control.input_processors.append(_PlaceholderProcessor(_get_placeholder))
 
+    def _build_status_lines(
+        self, 
+    ) -> tuple:
+        """The lines above the input: what the agent does, and hints for a prompt."""
         # Hint line above input: shown only for interactive prompts that need
         # extra instructions (sudo countdown, approval navigation, clarify).
         # The agent-running interrupt hint is now an inline placeholder above.
         def get_hint_text():
-            if cli_ref._sudo_state:
-                remaining = max(0, int(cli_ref._sudo_deadline - time.monotonic()))
+            if self._sudo_state:
+                remaining = max(0, int(self._sudo_deadline - time.monotonic()))
                 return [
                     ('class:hint', '  password hidden · Enter to skip'),
                     ('class:clarify-countdown', f'  ({remaining}s)'),
                 ]
 
-            if cli_ref._secret_state:
-                remaining = max(0, int(cli_ref._secret_deadline - time.monotonic()))
+            if self._secret_state:
+                remaining = max(0, int(self._secret_deadline - time.monotonic()))
                 return [
                     ('class:hint', '  secret hidden · Enter to skip'),
                     ('class:clarify-countdown', f'  ({remaining}s)'),
                 ]
 
-            if cli_ref._approval_state:
-                remaining = max(0, int(cli_ref._approval_deadline - time.monotonic()))
+            if self._approval_state:
+                remaining = max(0, int(self._approval_deadline - time.monotonic()))
                 return [
                     ('class:hint', '  ↑/↓ to select, Enter to confirm'),
                     ('class:clarify-countdown', f'  ({remaining}s)'),
                 ]
 
-            if cli_ref._slash_confirm_state:
-                remaining = max(0, int(cli_ref._slash_confirm_deadline - time.monotonic()))
+            if self._slash_confirm_state:
+                remaining = max(0, int(self._slash_confirm_deadline - time.monotonic()))
                 return [
                     ('class:hint', '  type 1/2/3, or ↑/↓ to select, Enter to confirm'),
                     ('class:clarify-countdown', f'  ({remaining}s)'),
                 ]
 
-            if cli_ref._clarify_state:
-                remaining = max(0, int(cli_ref._clarify_deadline - time.monotonic()))
-                countdown = f'  ({remaining}s)' if cli_ref._clarify_deadline else ''
-                if cli_ref._clarify_freetext:
+            if self._clarify_state:
+                remaining = max(0, int(self._clarify_deadline - time.monotonic()))
+                countdown = f'  ({remaining}s)' if self._clarify_deadline else ''
+                if self._clarify_freetext:
                     return [
                         ('class:hint', '  type your answer and press Enter'),
                         ('class:clarify-countdown', countdown),
@@ -14530,8 +14575,8 @@ class JanusCLI:
                     ('class:clarify-countdown', countdown),
                 ]
 
-            if cli_ref._command_running:
-                frame = cli_ref._command_spinner_frame()
+            if self._command_running:
+                frame = self._command_spinner_frame()
                 return [
                     ('class:hint', f'  {frame} command in progress · input temporarily disabled'),
                 ]
@@ -14539,20 +14584,20 @@ class JanusCLI:
             return []
 
         def get_hint_height():
-            if cli_ref._sudo_state or cli_ref._secret_state or cli_ref._approval_state or cli_ref._slash_confirm_state or cli_ref._clarify_state or cli_ref._command_running:
+            if self._sudo_state or self._secret_state or self._approval_state or self._slash_confirm_state or self._clarify_state or self._command_running:
                 return 1
             # Keep a spacer while the agent runs on roomy terminals, but reclaim
             # the row on narrow/mobile screens where every line matters.
-            return cli_ref._agent_spacer_height()
+            return self._agent_spacer_height()
 
         def get_spinner_text():
-            spinner_line = cli_ref._render_spinner_text()
+            spinner_line = self._render_spinner_text()
             if not spinner_line:
                 return []
             return [('class:hint', spinner_line)]
 
         def get_spinner_height():
-            return cli_ref._spinner_widget_height()
+            return self._spinner_widget_height()
 
         spinner_widget = Window(
             content=FormattedTextControl(get_spinner_text),
@@ -14565,34 +14610,12 @@ class JanusCLI:
             height=get_hint_height,
         )
 
-        # --- Clarify tool: dynamic display widget for questions + choices ---
+        return spinner_widget, spacer
 
-        def _panel_box_width(title: str, content_lines: list[str], min_width: int = 46, max_width: int = 76) -> int:
-            """Choose a stable panel width wide enough for the title and content."""
-            term_cols = shutil.get_terminal_size((100, 20)).columns
-            longest = max([len(title)] + [len(line) for line in content_lines] + [min_width - 4])
-            inner = min(max(longest + 4, min_width - 2), max_width - 2, max(24, term_cols - 6))
-            return inner + 2  # account for the single leading/trailing spaces inside borders
-
-        def _wrap_panel_text(text: str, width: int, subsequent_indent: str = "") -> list[str]:
-            wrapped = textwrap.wrap(
-                text,
-                width=max(8, width),
-                break_long_words=False,
-                break_on_hyphens=False,
-                subsequent_indent=subsequent_indent,
-            )
-            return wrapped or [""]
-
-        def _append_panel_line(lines, border_style: str, content_style: str, text: str, box_width: int) -> None:
-            inner_width = max(0, box_width - 2)
-            lines.append((border_style, "│ "))
-            lines.append((content_style, text.ljust(inner_width)))
-            lines.append((border_style, " │\n"))
-
-        def _append_blank_panel_line(lines, border_style: str, box_width: int) -> None:
-            lines.append((border_style, "│" + (" " * box_width) + "│\n"))
-
+    def _build_clarify_panel(
+        self, 
+    ) -> ConditionalContainer:
+        """The panel for a question from the agent."""
         def _get_clarify_display():
             """Build styled text for the clarify question/choices panel.
 
@@ -14601,7 +14624,7 @@ class JanusCLI:
             rows for the choices and trailing chrome; anything over the budget
             is truncated with a marker.
             """
-            state = cli_ref._clarify_state
+            state = self._clarify_state
             if not state:
                 return []
 
@@ -14617,7 +14640,7 @@ class JanusCLI:
                     num_prefix = '0'
                 else:
                     num_prefix = ' '
-                if i == selected and not cli_ref._clarify_freetext:
+                if i == selected and not self._clarify_freetext:
                     prefix = f"❯ {num_prefix}. "
                 else:
                     prefix = f"  {num_prefix}. "
@@ -14631,7 +14654,7 @@ class JanusCLI:
             else:
                 other_num_prefix = ' '
             other_label = (
-                f"❯ {other_num_prefix}. Other (type below)" if cli_ref._clarify_freetext
+                f"❯ {other_num_prefix}. Other (type below)" if self._clarify_freetext
                 else f"❯ {other_num_prefix}. Other (type your answer)" if selected == len(choices)
                 else f"  {other_num_prefix}. Other (type your answer)"
             )
@@ -14650,7 +14673,7 @@ class JanusCLI:
                         num_prefix = '0'
                     else:
                         num_prefix = ' '
-                    if i == selected and not cli_ref._clarify_freetext:
+                    if i == selected and not self._clarify_freetext:
                         prefix = f'❯ {num_prefix}. '
                     else:
                         prefix = f'  {num_prefix}. '
@@ -14665,14 +14688,14 @@ class JanusCLI:
                     other_num_prefix = '0'
                 else:
                     other_num_prefix = ' '
-                if selected == other_idx and not cli_ref._clarify_freetext:
+                if selected == other_idx and not self._clarify_freetext:
                     other_label_mand = f'❯ {other_num_prefix}. Other (type your answer)'
-                elif cli_ref._clarify_freetext:
+                elif self._clarify_freetext:
                     other_label_mand = f'❯ {other_num_prefix}. Other (type below)'
                 else:
                     other_label_mand = f'  {other_num_prefix}. Other (type your answer)'
                 other_wrapped = _wrap_panel_text(other_label_mand, inner_text_width, subsequent_indent="    ")
-            elif cli_ref._clarify_freetext:
+            elif self._clarify_freetext:
                 # Freetext-only mode: the guidance line takes the place of choices.
                 other_wrapped = _wrap_panel_text(
                     "Type your answer in the prompt below, then press Enter.",
@@ -14742,7 +14765,7 @@ class JanusCLI:
             if not use_compact_chrome:
                 _append_blank_panel_line(lines, 'class:clarify-border', box_width)
 
-            if cli_ref._clarify_freetext and not choices:
+            if self._clarify_freetext and not choices:
                 for wrapped in other_wrapped:
                     _append_panel_line(lines, 'class:clarify-border', 'class:clarify-choice', wrapped, box_width)
                 if not use_compact_chrome:
@@ -14751,7 +14774,7 @@ class JanusCLI:
             if choices:
                 # Multiple-choice mode: show selectable options
                 for i, wrapped in choice_wrapped:
-                    style = 'class:clarify-selected' if i == selected and not cli_ref._clarify_freetext else 'class:clarify-choice'
+                    style = 'class:clarify-selected' if i == selected and not self._clarify_freetext else 'class:clarify-choice'
                     _append_panel_line(lines, 'class:clarify-border', style, wrapped, box_width)
 
                 # "Other" option (trailing row(s), only shown when choices exist)
@@ -14764,10 +14787,10 @@ class JanusCLI:
                     other_num_prefix = '0'
                 else:
                     other_num_prefix = ' '
-                
-                if selected == other_idx and not cli_ref._clarify_freetext:
+
+                if selected == other_idx and not self._clarify_freetext:
                     other_style = 'class:clarify-selected'
-                elif cli_ref._clarify_freetext:
+                elif self._clarify_freetext:
                     other_style = 'class:clarify-active-other'
                 else:
                     other_style = 'class:clarify-choice'
@@ -14784,13 +14807,17 @@ class JanusCLI:
                 FormattedTextControl(_get_clarify_display),
                 wrap_lines=True,
             ),
-            filter=Condition(lambda: cli_ref._clarify_state is not None),
+            filter=Condition(lambda: self._clarify_state is not None),
         )
 
-        # --- Sudo password: display widget ---
+        return clarify_widget
 
+    def _build_password_panels(
+        self, 
+    ) -> tuple:
+        """The panels asking for a sudo password or another secret."""
         def _get_sudo_display():
-            state = cli_ref._sudo_state
+            state = self._sudo_state
             if not state:
                 return []
             title = '🔐 Sudo Password Required'
@@ -14811,11 +14838,11 @@ class JanusCLI:
                 FormattedTextControl(_get_sudo_display),
                 wrap_lines=True,
             ),
-            filter=Condition(lambda: cli_ref._sudo_state is not None),
+            filter=Condition(lambda: self._sudo_state is not None),
         )
 
         def _get_secret_display():
-            state = cli_ref._secret_state
+            state = self._secret_state
             if not state:
                 return []
 
@@ -14847,36 +14874,46 @@ class JanusCLI:
                 FormattedTextControl(_get_secret_display),
                 wrap_lines=True,
             ),
-            filter=Condition(lambda: cli_ref._secret_state is not None),
+            filter=Condition(lambda: self._secret_state is not None),
         )
 
-        # --- Dangerous command approval: display widget ---
+        return sudo_widget, secret_widget
 
+    def _build_confirm_panels(
+        self, 
+    ) -> tuple:
+        """The panels for approving a command and confirming a slash command."""
         def _get_approval_display():
-            return cli_ref._get_approval_display_fragments()
+            return self._get_approval_display_fragments()
 
         approval_widget = ConditionalContainer(
             Window(
                 FormattedTextControl(_get_approval_display),
                 wrap_lines=True,
             ),
-            filter=Condition(lambda: cli_ref._approval_state is not None),
+            filter=Condition(lambda: self._approval_state is not None),
         )
 
         def _get_slash_confirm_display():
-            return cli_ref._get_slash_confirm_display_fragments()
+            return self._get_slash_confirm_display_fragments()
 
         slash_confirm_widget = ConditionalContainer(
             Window(
                 FormattedTextControl(_get_slash_confirm_display),
                 wrap_lines=True,
             ),
-            filter=Condition(lambda: cli_ref._slash_confirm_state is not None),
+            filter=Condition(lambda: self._slash_confirm_state is not None),
         )
 
+        return approval_widget, slash_confirm_widget
+
+    def _build_model_picker_panel(
+        self, 
+    ) -> ConditionalContainer:
+        """The panel for choosing a provider and a model."""
         # --- /model picker: display widget ---
         def _get_model_picker_display():
-            state = cli_ref._model_picker_state
+            state = self._model_picker_state
             if not state:
                 return []
             stage = state.get("stage", "provider")
@@ -14942,55 +14979,60 @@ class JanusCLI:
                 FormattedTextControl(_get_model_picker_display),
                 wrap_lines=True,
             ),
-            filter=Condition(lambda: cli_ref._model_picker_state is not None),
+            filter=Condition(lambda: self._model_picker_state is not None),
         )
 
+        return model_picker_widget
+
+    def _build_bars(
+        self, 
+    ) -> tuple:
+        """The rules around the input, the image and voice bars, and the status bar."""
         # Horizontal rules above and below the input.
         # On narrow/mobile terminals we keep the top separator for structure but
         # hide the bottom one to recover a full row for conversation content.
         input_rule_top = Window(
             char='─',
-            height=lambda: cli_ref._tui_input_rule_height("top"),
+            height=lambda: self._tui_input_rule_height("top"),
             style='class:input-rule',
         )
         input_rule_bot = Window(
             char='─',
-            height=lambda: cli_ref._tui_input_rule_height("bottom"),
+            height=lambda: self._tui_input_rule_height("bottom"),
             style='class:input-rule',
         )
 
         # Image attachment indicator — shows badges like [📎 Image #1] above input
-        cli_ref = self
 
         def _get_image_bar():
-            if not cli_ref._attached_images:
+            if not self._attached_images:
                 return []
             badges = _format_image_attachment_badges(
-                cli_ref._attached_images,
-                cli_ref._image_counter,
+                self._attached_images,
+                self._image_counter,
             )
             return [("class:image-badge", f" {badges} ")]
 
         image_bar = Window(
             content=FormattedTextControl(_get_image_bar),
-            height=Condition(lambda: bool(cli_ref._attached_images)),
+            height=Condition(lambda: bool(self._attached_images)),
         )
 
         # Persistent voice mode status bar (visible only when voice mode is on)
         def _get_voice_status():
-            return cli_ref._get_voice_status_fragments()
+            return self._get_voice_status_fragments()
 
         voice_status_bar = ConditionalContainer(
             Window(
                 FormattedTextControl(_get_voice_status),
                 height=1,
             ),
-            filter=Condition(lambda: cli_ref._voice_mode),
+            filter=Condition(lambda: self._voice_mode),
         )
 
         status_bar = ConditionalContainer(
             Window(
-                content=FormattedTextControl(lambda: cli_ref._get_status_bar_fragments()),
+                content=FormattedTextControl(lambda: self._get_status_bar_fragments()),
                 height=1,
                 # Prevent fragments that overflow the terminal width from
                 # wrapping onto a second line, which causes the status bar to
@@ -15003,10 +15045,107 @@ class JanusCLI:
                 wrap_lines=False,
             ),
             filter=Condition(
-                lambda: cli_ref._status_bar_visible
-                and not getattr(cli_ref, "_status_bar_suppressed_after_resize", False)
+                lambda: self._status_bar_visible
+                and not getattr(self, "_status_bar_suppressed_after_resize", False)
             ),
         )
+
+        return input_rule_top, input_rule_bot, image_bar, voice_status_bar, status_bar
+
+    def run(self):
+        """Run the interactive CLI loop with persistent input at bottom."""
+        self._show_startup()
+        self._console_print()
+        
+        self._reset_interactive_state()
+
+        if os.environ.get("JANUS_DEFER_AGENT_STARTUP") != "1":
+            self._install_tool_callbacks()
+
+        if os.environ.get("JANUS_DEFER_AGENT_STARTUP") != "1":
+            self._ensure_tirith_security()
+        
+        # Key bindings for the input area
+        kb = KeyBindings()
+
+        from prompt_toolkit.keys import Keys as _IgnoreKeys
+
+        @kb.add(_IgnoreKeys.Ignore, eager=True)
+        def handle_ignored_terminal_sequence(event):
+            """Consume parser-level ignored terminal sequences before self-insert.
+
+            install_ignored_terminal_sequences() in janus_cli.pt_input_extras
+            registers focus reports (CSI I / CSI O) as Keys.Ignore at the
+            VT100 parser level. Without this no-op binding the default
+            self-insert path would still fire and the bytes would land in
+            the buffer.
+            """
+            return None
+
+        self._bind_submit_key(kb)
+        
+        self._bind_editing_keys(kb)
+
+        # --- Clarify tool: arrow-key navigation for multiple-choice questions ---
+
+        self._bind_question_keys(kb)
+
+        self._bind_history_keys(kb)
+
+        self._bind_ctrl_c(kb)
+
+        # Ctrl+Shift+C: no binding needed. Terminal emulators (GNOME Terminal,
+        # iTerm2, kitty, Windows Terminal, etc.) intercept Ctrl+Shift+C before
+        # the keystroke reaches the application's stdin — prompt_toolkit never
+        # sees it, and prompt_toolkit's key spec parser doesn't even recognise
+        # 'c-S-c' anyway (the Shift modifier is meaningless on control-sequence
+        # keys). #19884 added a handler for this; #19895 patched the resulting
+        # startup crash with try/except. Both were based on a misreading of how
+        # terminal key events propagate. Deleting the dead handler outright.
+
+        self._bind_ctrl_q(kb)
+
+        self._bind_leave_keys(kb)
+
+        self._bind_suspend_key(kb)
+
+        self._bind_voice_key(kb)
+        # How many pastes were folded, and whether the last change was one.
+        _paste_counter = [0]
+        _paste_just_collapsed = [False]
+
+        self._bind_paste_keys(kb, _paste_counter, _paste_just_collapsed)
+
+        # Dynamic prompt: shows Janus symbol when agent is working,
+        # or answer prompt when clarify freetext mode is active.
+
+        input_area = self._build_input_area()
+
+        self._fit_input_height(input_area)
+
+        self._fold_unmarked_pastes(input_area, _paste_counter, _paste_just_collapsed)
+
+        # --- Input processors for password masking and inline placeholder ---
+
+        self._add_input_processors(input_area)
+
+        spinner_widget, spacer = self._build_status_lines()
+
+        # --- Clarify tool: dynamic display widget for questions + choices ---
+
+        clarify_widget = self._build_clarify_panel()
+
+        # --- Sudo password: display widget ---
+
+        sudo_widget, secret_widget = self._build_password_panels()
+
+        # --- Dangerous command approval: display widget ---
+
+        approval_widget, slash_confirm_widget = self._build_confirm_panels()
+
+        model_picker_widget = self._build_model_picker_panel()
+
+        input_rule_top, input_rule_bot, image_bar, voice_status_bar, status_bar = self._build_bars()
 
         # Allow wrapper CLIs to register extra keybindings.
         self._register_extra_tui_keybindings(kb, input_area=input_area)
