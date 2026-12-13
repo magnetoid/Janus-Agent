@@ -557,6 +557,20 @@ def test_gives_up_when_the_request_stays_too_large(turn, error, compress, compre
     assert_reports_why_and_where(t.result)
 
 
+@pytest.mark.parametrize("base_url, hinted", [
+    ("https://models.inference.ai.azure.com/v1", True),
+    ("https://proxy.test/models.inference.ai.azure.com/v1", False),
+])
+def test_github_models_hint_is_for_that_host_only(turn, base_url, hinted):
+    def refuse(agent):
+        agent.base_url, agent._vprint = base_url, MagicMock()
+        return PAYLOAD
+
+    t = turn(refuse, **_compressing(_cannot))
+    shown = " ".join(str(c.args[0]) for c in t.agent._vprint.call_args_list)
+    assert ("GitHub Models free tier" in shown) is hinted
+
+
 # ---------------------------------------------------------------------------
 # Replies the loop cannot use
 # ---------------------------------------------------------------------------

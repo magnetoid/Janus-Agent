@@ -4466,1087 +4466,6 @@ def _answer_open_tool_calls(messages, error_msg) -> None:
         break
 
 
-@dataclass
-class _Turn:
-    """One user turn: what it was asked, the conversation, and how it is going."""
-
-    user_message: Any
-    original_user_message: Any  # without what Janus added to it
-    system_message: Optional[str]
-    task_id: str
-    turn_id: str
-    messages: List[Dict[str, Any]]
-    conversation_history: Optional[List[Dict[str, Any]]]  # None once compressed
-    user_idx: int  # where the turn's user message is
-    review_memory: bool  # whether a memory review is due after it
-    active_system_prompt: Optional[str] = None
-    memory_context: str = ""
-    plugin_context: str = ""
-    compress: Any = None
-    api_call_count: int = 0
-    recovery_cycles_used: int = 0  # agent.auto_recovery_cycles budget
-    compression_attempts: int = 0
-    codex_acks: int = 0
-    truncation: _Truncation = field(default_factory=_Truncation)
-    completion_gate: Any = None
-    unsent_check: Optional[Dict[str, Any]] = None  # the gate's message, until it is sent
-    final_response: Optional[str] = None
-    exit_reason: str = "unknown"
-    interrupted: bool = False
-    failed: bool = False
-
-
-@dataclass
-class _Call:
-    """One request to the model, with its retries."""
-
-    api_messages: List[Dict[str, Any]]
-    approx_tokens: int = 0
-    total_chars: int = 0
-    api_request_id: str = ""
-    started_at: float = 0.0
-    duration: float = 0.0
-    spinner: Optional[KawaiiSpinner] = None
-    retry_count: int = 0
-    max_retries: int = 0
-    max_compression_attempts: int = 3
-    primary_recovery_attempted: bool = False
-    has_retried_429: bool = False
-    repairs: _Repairs = field(default_factory=_Repairs)
-    api_kwargs: Optional[Dict[str, Any]] = None
-    response: Any = None  # still None when every try failed
-    finish_reason: str = "stop"
-    compressed: bool = False  # ask again with the shorter conversation
-    cut_off: bool = False  # ask again for the rest of the answer
-
-
-# What the loop does after a step that did not end the turn with a result.
-_AGAIN = object()
-_LEAVE = object()
-
-
-def _stop_spinner(agent, call: _Call) -> None:
-    """Stop the waiting animation; what follows says more."""
-    if call.spinner:
-        call.spinner.stop("")
-        call.spinner = None
-    if agent.thinking_callback:
-        agent.thinking_callback("")
-
-
-def _handle_failed_call(agent, turn: _Turn, call: _Call, api_error):
-    """Decide what to do after the model call failed: ``_AGAIN`` to retry it,
-    ``_LEAVE`` to go on with what ``call`` says, or the turn's result."""
-    # Stop spinner silently — retry status is buffered and
-    # only flushed when every retry+fallback is exhausted.
-    _stop_spinner(agent, call)
-
-    # -----------------------------------------------------------
-    # UnicodeEncodeError recovery.  Two common causes:
-    #   1. Lone surrogates (U+D800..U+DFFF) from clipboard paste
-    #      (Google Docs, rich-text editors) — sanitize and retry.
-    #   2. ASCII codec on systems with LANG=C or non-UTF-8 locale
-    #      (e.g. Chromebooks) — any non-ASCII character fails.
-    #      Detect via the error message mentioning 'ascii' codec.
-    # We sanitize messages in-place and may retry twice:
-    # first to strip surrogates, then once more for pure
-    # ASCII-only locale sanitization if needed.
-    # -----------------------------------------------------------
-    if isinstance(api_error, UnicodeEncodeError) and getattr(agent, '_unicode_sanitization_passes', 0) < 2:
-        _retry, turn.active_system_prompt = _sanitize_after_encode_error(
-            agent, api_error, turn.messages, call.api_messages, call.api_kwargs,
-            turn.active_system_prompt,
-        )
-        if _retry:
-            return _AGAIN
-
-    if _drop_rejected_images(agent, api_error, turn.messages, call.api_messages):
-        return _AGAIN
-
-    status_code = getattr(api_error, "status_code", None)
-    error_context = agent._extract_api_error_context(api_error)
-
-    classified = _classify_failure(
-        agent, api_error, call.api_messages, call.api_kwargs,
-        status_code=status_code, approx_tokens=call.approx_tokens,
-        task_id=turn.task_id, turn_id=turn.turn_id,
-        api_request_id=call.api_request_id, api_call_count=turn.api_call_count,
-        api_start_time=call.started_at, retry_count=call.retry_count,
-        max_retries=call.max_retries,
-    )
-
-    recovered_with_pool, call.has_retried_429 = agent._recover_with_credential_pool(
-        status_code=status_code,
-        has_retried_429=call.has_retried_429,
-        classified_reason=classified.reason,
-        error_context=error_context,
-    )
-    if recovered_with_pool:
-        return _AGAIN
-
-    if _repair_request(
-        agent, classified, status_code, turn.messages, call.api_messages, call.repairs,
-    ):
-        return _AGAIN
-
-    call.retry_count += 1
-    elapsed_time = time.time() - call.started_at
-    agent._touch_activity(
-        f"API error recovery (attempt {call.retry_count}/{call.max_retries})"
-    )
-
-    error_type = type(api_error).__name__
-    error_msg = str(api_error).lower()
-    _report_failed_call(
-        agent, api_error, call.api_messages,
-        error_type=error_type, error_msg=error_msg,
-        status_code=status_code, retry_count=call.retry_count,
-        max_retries=call.max_retries, elapsed_time=elapsed_time,
-        approx_tokens=call.approx_tokens,
-    )
-    _provider = getattr(agent, "provider", "unknown")
-    _base = getattr(agent, "base_url", "unknown")
-    _model = getattr(agent, "model", "unknown")
-
-    # Check for interrupt before deciding to retry
-    if agent._interrupt_requested:
-        agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during error handling, aborting retries.", force=True)
-        agent._persist_session(turn.messages, turn.conversation_history)
-        agent.clear_interrupt()
-        return {
-            "final_response": f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
-            "messages": turn.messages,
-            "api_calls": turn.api_call_count,
-            "completed": False,
-            "interrupted": True,
-        }
-
-    # Check for 413 payload-too-large BEFORE generic 4xx handler.
-    # A 413 is a payload-size error — the correct response is to
-    # compress history and retry, not abort immediately.
-    status_code = getattr(api_error, "status_code", None)
-
-    # ── Respect disabled auto-compaction on overflow ──────
-    # Ported from anomalyco/opencode#30749.  When the user has
-    # turned auto-compaction off (``compression.enabled: false``),
-    # NO automatic compaction trigger may fire — including the
-    # provider/request-size overflow recovery paths below
-    # (long-context-tier 429, 413 payload-too-large, and
-    # context-overflow).  Without this guard the proactive
-    # threshold path correctly honours the setting (see the
-    # preflight check and the post-response ``should_compress``
-    # gate) but a provider overflow error would still silently
-    # compress + rotate the session, bypassing the user's
-    # explicit choice.  Surface a terminal error instead so the
-    # user can compact manually (``/compress``), start fresh
-    # (``/new``), switch to a larger-context model, or reduce
-    # attachments.  Forced compaction via ``/compress``
-    # (``force=True``) is unaffected — it never reaches this loop.
-    _overflow_reasons = {
-        FailoverReason.long_context_tier,
-        FailoverReason.payload_too_large,
-        FailoverReason.context_overflow,
-    }
-    if (
-        classified.reason in _overflow_reasons
-        and not getattr(agent, "compression_enabled", True)
-    ):
-        return _compaction_is_off(
-            agent, classified, turn.messages, turn.conversation_history, turn.api_call_count,
-        )
-
-    # ── Anthropic Sonnet long-context tier gate ───────────
-    # Anthropic returns HTTP 429 "Extra usage is required for
-    # long context requests" when a Claude Max (or similar)
-    # subscription doesn't include the 1M-context tier.  This
-    # is NOT a transient rate limit — retrying or switching
-    # credentials won't help.  Reduce context to 200k (the
-    # standard tier) and compress.
-    if classified.reason == FailoverReason.long_context_tier:
-        _shrink = _leave_long_context_tier(
-            agent, turn.messages, turn.active_system_prompt, turn.conversation_history,
-            turn.compression_attempts,
-            max_compression_attempts=call.max_compression_attempts,
-            compress_turn=turn.compress, system_message=turn.system_message,
-            approx_tokens=call.approx_tokens, task_id=turn.task_id,
-        )
-        (
-            _result, call.compressed, turn.messages,
-            turn.active_system_prompt, turn.conversation_history, turn.compression_attempts,
-        ) = _shrink
-        if call.compressed:
-            return _LEAVE
-        # Fall through to normal error handling if compression
-        # is exhausted or didn't help.
-
-    # Eager fallback for rate-limit errors (429 or quota exhaustion).
-    # When a fallback model is configured, switch immediately instead
-    # of burning through retries with exponential backoff -- the
-    # primary provider won't recover within the retry window.
-    is_rate_limited = classified.reason in {
-        FailoverReason.rate_limit,
-        FailoverReason.billing,
-    }
-    if is_rate_limited and agent._fallback_index < len(agent._fallback_chain):
-        # Don't eagerly fallback if credential pool rotation may
-        # still recover.  See _pool_may_recover_from_rate_limit
-        # for the single-credential-pool and CloudCode-quota
-        # exceptions.  Fixes #11314 and #13636.
-        pool_may_recover = _ra()._pool_may_recover_from_rate_limit(
-            agent._credential_pool,
-            provider=agent.provider,
-            base_url=getattr(agent, "base_url", None),
-        )
-        if not pool_may_recover:
-            if classified.reason == FailoverReason.billing:
-                agent._buffer_status(
-                    "⚠️ Billing or credits exhausted — switching to fallback provider..."
-                )
-            else:
-                agent._buffer_status("⚠️ Rate limited — switching to fallback provider...")
-            if agent._try_activate_fallback(reason=classified.reason):
-                call.retry_count = 0
-                turn.compression_attempts = 0
-                call.primary_recovery_attempted = False
-                return _AGAIN
-
-    is_payload_too_large = (
-        classified.reason == FailoverReason.payload_too_large
-    )
-
-    # Actionable hint for GitHub Models (Azure) 413 errors.
-    # The free tier enforces a hard 8K token cap per request,
-    # which Janus' system prompt + tool schemas alone exceed.
-    # Compression can't help — the floor is the system prompt
-    # itself, not the conversation — so surface a clear "not
-    # compatible" message instead of looping into three futile
-    # compression attempts.
-    if (
-        status_code == 413
-        and isinstance(agent.base_url, str)
-        and "models.inference.ai.azure.com" in agent.base_url
-    ):
-        agent._vprint(
-            f"{agent.log_prefix}   💡 GitHub Models free tier (models.inference.ai.azure.com) caps every",
-            force=True,
-        )
-        agent._vprint(
-            f"{agent.log_prefix}      request at ~8K tokens. Janus' system prompt + tool schemas baseline",
-            force=True,
-        )
-        agent._vprint(
-            f"{agent.log_prefix}      exceeds that floor, so this endpoint cannot run an agentic loop.",
-            force=True,
-        )
-        agent._vprint(
-            f"{agent.log_prefix}      Use the `copilot` provider with a Copilot subscription token (`janus",
-            force=True,
-        )
-        agent._vprint(
-            f"{agent.log_prefix}      setup` → GitHub Copilot), or pick any other provider.",
-            force=True,
-        )
-
-    # Check for context-length errors BEFORE generic 4xx handler.
-    # The classifier detects context overflow from: explicit error
-    # messages, generic 400 + large session heuristic (#1630), and
-    # server disconnect + large session pattern (#2153).
-    is_context_length_error = (
-        classified.reason == FailoverReason.context_overflow
-    )
-
-    if is_payload_too_large or is_context_length_error:
-        _shrink = _shrink_request(
-            agent, turn.messages, turn.active_system_prompt, turn.conversation_history,
-            turn.compression_attempts,
-            max_compression_attempts=call.max_compression_attempts,
-            compress_turn=turn.compress, system_message=turn.system_message,
-            approx_tokens=call.approx_tokens, task_id=turn.task_id,
-            api_call_count=turn.api_call_count, error_msg=error_msg,
-            payload_too_large=is_payload_too_large,
-        )
-        (
-            _result, call.compressed, turn.messages,
-            turn.active_system_prompt, turn.conversation_history, turn.compression_attempts,
-        ) = _shrink
-        if _result is not None:
-            return _result
-        return _LEAVE
-
-    if _is_client_error(api_error, classified, is_context_length_error):
-        # Try fallback before aborting — a different provider may
-        # not have the same issue (rate limit, auth, etc.). Only
-        # announce the attempt when a fallback chain actually
-        # exists; otherwise "trying fallback..." is a lie and the
-        # session looks like it's recovering when it's about to
-        # abort silently (#35314, #17446).
-        if agent._has_pending_fallback():
-            if classified.reason == FailoverReason.content_policy_blocked:
-                agent._buffer_status("⚠️ Provider safety filter blocked this request — trying fallback...")
-            else:
-                agent._buffer_status(f"⚠️ Non-retryable error (HTTP {status_code}) — trying fallback...")
-        if agent._try_activate_fallback():
-            call.retry_count = 0
-            turn.compression_attempts = 0
-            call.primary_recovery_attempted = False
-            return _AGAIN
-        return _give_up_on_client_error(
-            agent, api_error, classified, call.api_kwargs, call.api_messages, turn.messages,
-            turn.conversation_history, status_code=status_code,
-            provider=_provider, base_url=_base, model=_model,
-            approx_tokens=call.approx_tokens, api_call_count=turn.api_call_count,
-        )
-
-    if call.retry_count >= call.max_retries:
-        # Before falling back, try rebuilding the primary
-        # client once for transient transport errors (stale
-        # connection pool, TCP reset).  Only attempted once
-        # per API call block.
-        if not call.primary_recovery_attempted and agent._try_recover_primary_transport(
-            api_error, retry_count=call.retry_count, max_retries=call.max_retries,
-        ):
-            call.primary_recovery_attempted = True
-            call.retry_count = 0
-            return _AGAIN
-        # Try fallback before giving up entirely
-        if agent._has_pending_fallback():
-            agent._buffer_status(f"⚠️ Max retries ({call.max_retries}) exhausted — trying fallback...")
-        if agent._try_activate_fallback():
-            call.retry_count = 0
-            turn.compression_attempts = 0
-            call.primary_recovery_attempted = False
-            return _AGAIN
-        # Provider outage: wait it out in bounded, visible
-        # cycles (agent.auto_recovery_cycles) before giving up.
-        if (
-            classified.reason in _OUTAGE_REASONS
-            and turn.recovery_cycles_used < getattr(agent, "_auto_recovery_cycles", 0)
-        ):
-            turn.recovery_cycles_used += 1
-            _result = _wait_out_outage(
-                agent, api_error, classified, turn.messages, turn.conversation_history,
-                recovery_cycles_used=turn.recovery_cycles_used,
-                api_call_count=turn.api_call_count,
-            )
-            if _result is not None:
-                return _result
-            # The primary (or an earlier fallback) may be the
-            # one that came back: start the chain over.
-            agent._restore_primary_runtime()
-            call.retry_count = 0
-            turn.compression_attempts = 0
-            call.primary_recovery_attempted = False
-            return _AGAIN
-        return _give_up_after_retries(
-            agent, api_error, classified, call.api_kwargs, call.api_messages, turn.messages,
-            turn.conversation_history, is_rate_limited=is_rate_limited,
-            max_retries=call.max_retries, error_msg=error_msg,
-            provider=_provider, base_url=_base, model=_model,
-            approx_tokens=call.approx_tokens, api_call_count=turn.api_call_count,
-        )
-
-    _result = _wait_to_retry(
-        agent, api_error, turn.messages, turn.conversation_history,
-        is_rate_limited=is_rate_limited, retry_count=call.retry_count,
-        max_retries=call.max_retries, api_call_count=turn.api_call_count,
-    )
-    if _result is not None:
-        return _result
-    return _AGAIN
-
-
-def _call_model(agent, turn: _Turn, call: _Call) -> Optional[Dict[str, Any]]:
-    """Ask the model until it answers. Leaves the outcome in ``call``; returns
-    a result only when the turn ends here."""
-    while call.retry_count < call.max_retries:
-        try:
-            agent._reset_stream_delivery_tracking()
-            # api_messages is built once, before this retry loop, while the
-            # primary provider is active.  A mid-conversation fallback can
-            # switch to a require-side provider (DeepSeek / Kimi / MiMo) that
-            # rejects assistant turns lacking reasoning_content.  Re-apply the
-            # echo-back pad for the *current* provider here (idempotent no-op
-            # unless the active provider needs it) so the fallback request
-            # isn't sent with stale, primary-shaped reasoning fields.
-            agent._reapply_reasoning_echo_for_provider(call.api_messages)
-            call.api_kwargs = agent._build_api_kwargs(call.api_messages)
-            if agent._force_ascii_payload:
-                _sanitize_structure_non_ascii(call.api_kwargs)
-            if agent.api_mode == "codex_responses":
-                call.api_kwargs = agent._get_transport().preflight_kwargs(call.api_kwargs, allow_stream=False)
-            call.api_kwargs, _original_api_kwargs, _llm_middleware_trace = _apply_request_middleware(
-                agent, call.api_kwargs, task_id=turn.task_id, turn_id=turn.turn_id,
-                api_request_id=call.api_request_id, api_call_count=turn.api_call_count,
-            )
-
-            _announce_api_request(
-                agent, call.api_kwargs, call.api_messages, turn.messages,
-                task_id=turn.task_id, turn_id=turn.turn_id,
-                api_request_id=call.api_request_id, user_message=turn.original_user_message,
-                api_call_count=turn.api_call_count, approx_tokens=call.approx_tokens,
-                total_chars=call.total_chars, started_at=call.started_at,
-                middleware_trace=_llm_middleware_trace,
-            )
-
-            if env_var_enabled("JANUS_DUMP_REQUESTS"):
-                agent._dump_api_request_debug(call.api_kwargs, reason="preflight")
-
-            call.response = _send_request(
-                agent, call.api_kwargs, original_kwargs=_original_api_kwargs,
-                middleware_trace=_llm_middleware_trace, on_first_delta=lambda: _stop_spinner(agent, call),
-                task_id=turn.task_id, turn_id=turn.turn_id,
-                api_request_id=call.api_request_id, api_call_count=turn.api_call_count,
-            )
-
-            call.duration = time.time() - call.started_at
-
-            # Stop thinking spinner silently -- the response box or tool
-            # execution messages that follow are more informative.
-            _stop_spinner(agent, call)
-
-            if not agent.quiet_mode:
-                agent._vprint(f"{agent.log_prefix}⏱️  API call completed in {call.duration:.2f}s")
-
-            if agent.verbose_logging:
-                # Log response with provider info if available
-                resp_model = getattr(call.response, 'model', 'N/A') if call.response else 'N/A'
-                logging.debug(f"API Response received - Model: {resp_model}, Usage: {call.response.usage if hasattr(call.response, 'usage') else 'N/A'}")
-
-            # Validate response shape before proceeding
-            response_invalid, error_details = _check_response_shape(agent, call.response)
-
-            if response_invalid:
-                agent._invoke_api_request_error_hook(
-                    task_id=turn.task_id,
-                    turn_id=turn.turn_id,
-                    api_request_id=call.api_request_id,
-                    api_call_count=turn.api_call_count,
-                    api_start_time=call.started_at,
-                    api_kwargs=call.api_kwargs,
-                    error_type="InvalidAPIResponse",
-                    error_message=", ".join(error_details) or "Invalid API response",
-                    status_code=getattr(getattr(call.response, "error", None), "code", None),
-                    retry_count=call.retry_count,
-                    max_retries=call.max_retries,
-                    retryable=True,
-                    reason="invalid_response",
-                )
-                # Stop spinner silently — retry status is now buffered
-                # and only surfaced if every retry+fallback exhausts.
-                _stop_spinner(agent, call)
-
-                # Invalid response — could be rate limiting, provider timeout,
-                # upstream server error, or malformed response.
-                call.retry_count += 1
-
-                # Eager fallback: empty/malformed responses are a common
-                # rate-limit symptom.  Switch to fallback immediately
-                # rather than retrying with extended backoff.
-                if agent._fallback_index < len(agent._fallback_chain):
-                    agent._buffer_status("⚠️ Empty/malformed response — switching to fallback...")
-                if agent._try_activate_fallback():
-                    call.retry_count = 0
-                    turn.compression_attempts = 0
-                    call.primary_recovery_attempted = False
-                    continue
-
-                error_msg, provider_name, _failure_hint = _describe_invalid_response(
-                    agent, call.response, call.duration,
-                )
-
-                agent._buffer_vprint(f"⚠️  Invalid API response (attempt {call.retry_count}/{call.max_retries}): {', '.join(error_details)}")
-                agent._buffer_vprint(f"   🏢 Provider: {provider_name}")
-                cleaned_provider_error = agent._clean_error_message(error_msg)
-                agent._buffer_vprint(f"   📝 Provider message: {cleaned_provider_error}")
-                agent._buffer_vprint(f"   ⏱️  {_failure_hint}")
-
-                if call.retry_count >= call.max_retries:
-                    # Try fallback before giving up
-                    if agent._has_pending_fallback():
-                        agent._buffer_status(f"⚠️ Max retries ({call.max_retries}) for invalid responses — trying fallback...")
-                    if agent._try_activate_fallback():
-                        call.retry_count = 0
-                        turn.compression_attempts = 0
-                        call.primary_recovery_attempted = False
-                        continue
-                    # Terminal — flush buffered retry trace so user sees what happened.
-                    agent._flush_status_buffer()
-                    agent._emit_status(f"❌ Max retries ({call.max_retries}) exceeded for invalid responses. Giving up.")
-                    logger.error(f"{agent.log_prefix}Invalid API response after {call.max_retries} retries.")
-                    agent._persist_session(turn.messages, turn.conversation_history)
-                    return {
-                        "messages": turn.messages,
-                        "completed": False,
-                        "api_calls": turn.api_call_count,
-                        "error": f"Invalid API response after {call.max_retries} retries: {_failure_hint}",
-                        "failed": True  # Mark as failure for filtering
-                    }
-
-                _result = _wait_after_invalid_response(
-                    agent, turn.messages, turn.conversation_history,
-                    error_details=error_details, provider_name=provider_name,
-                    failure_hint=_failure_hint, retry_count=call.retry_count,
-                    max_retries=call.max_retries, api_call_count=turn.api_call_count,
-                )
-                if _result is not None:
-                    return _result
-                continue  # Retry the API call
-
-            call.finish_reason = _read_finish_reason(agent, call.response, turn.messages)
-
-            if call.finish_reason == "length":
-                _result, call.cut_off = _recover_truncated(
-                    agent, call.response, call.finish_reason, call.api_kwargs, turn.messages,
-                    turn.conversation_history, turn.truncation,
-                    task_id=turn.task_id, api_call_count=turn.api_call_count,
-                )
-                if _result is not None:
-                    return _result
-                if call.cut_off:
-                    break
-                continue
-
-            # Track actual token usage from response for context management
-            _record_usage(agent, call.response, call.duration)
-
-            call.has_retried_429 = False  # Reset on success
-            # Note: don't clear the retry buffer here — an "API call
-            # success" only means we got bytes back, not that we got
-            # usable content. Empty responses still loop through the
-            # empty-retry path below; the buffer is cleared when
-            # genuinely successful content is detected later (~L4127).
-            agent._touch_activity(f"API call #{turn.api_call_count} completed")
-            break  # Success, exit retry loop
-
-        except InterruptedError:
-            _stop_spinner(agent, call)
-            api_elapsed = time.time() - call.started_at
-            agent._vprint(f"{agent.log_prefix}⚡ Interrupted during API call.", force=True)
-            agent._persist_session(turn.messages, turn.conversation_history)
-            turn.interrupted = True
-            turn.final_response = f"Operation interrupted: waiting for model response ({api_elapsed:.1f}s elapsed)."
-            break
-
-        except Exception as api_error:
-            step = _handle_failed_call(agent, turn, call, api_error)
-            if step is _AGAIN:
-                continue
-            if step is _LEAVE:
-                break
-            return step
-    return None
-
-
-def _handle_reply(agent, turn: _Turn, call: _Call):
-    """Run the tools the model asked for, or take its text as the answer:
-    ``_AGAIN`` for another model call, ``_LEAVE`` to end the loop, or the
-    turn's result."""
-    assistant_message, call.finish_reason = _normalize_reply(agent, call.response)
-
-    _report_reply(
-        agent, call.response, assistant_message, call.finish_reason, call.api_messages,
-        task_id=turn.task_id, turn_id=turn.turn_id,
-        api_request_id=call.api_request_id, api_call_count=turn.api_call_count,
-        api_duration=call.duration, api_start_time=call.started_at,
-    )
-
-    # Check for incomplete <REASONING_SCRATCHPAD> (opened but never closed)
-    # This means the model ran out of output tokens mid-reasoning — retry up to 2 times
-    if has_incomplete_scratchpad(assistant_message.content or ""):
-        _result = _retry_incomplete_scratchpad(
-            agent, turn.messages, turn.conversation_history,
-            task_id=turn.task_id, api_call_count=turn.api_call_count,
-        )
-        if _result is not None:
-            return _result
-        return _AGAIN
-
-    # Reset incomplete scratchpad counter on clean response
-    agent._incomplete_scratchpad_retries = 0
-
-    if agent.api_mode == "codex_responses" and call.finish_reason == "incomplete":
-        _result = _continue_incomplete_codex(
-            agent, assistant_message, call.finish_reason, turn.messages,
-            turn.conversation_history, api_call_count=turn.api_call_count,
-        )
-        if _result is not None:
-            return _result
-        return _AGAIN
-    elif hasattr(agent, "_codex_incomplete_retries"):
-        agent._codex_incomplete_retries = 0
-
-    # Check for tool calls
-    if assistant_message.tool_calls:
-        if not agent.quiet_mode:
-            agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
-
-        if agent.verbose_logging:
-            for tc in assistant_message.tool_calls:
-                logging.debug(f"Tool call: {tc.function.name} with args: {tc.function.arguments[:200]}...")
-
-        invalid_tool_calls = _find_unknown_tools(agent, assistant_message)
-        if invalid_tool_calls:
-            _result = _refuse_unknown_tools(
-                agent, assistant_message, call.finish_reason, invalid_tool_calls,
-                turn.messages, turn.conversation_history, api_call_count=turn.api_call_count,
-            )
-            if _result is not None:
-                return _result
-            return _AGAIN
-        # Reset retry counter on successful tool call validation
-        agent._invalid_tool_retries = 0
-
-        invalid_json_args = _find_invalid_arguments(assistant_message)
-        if invalid_json_args:
-            _result = _recover_invalid_tool_json(
-                agent, assistant_message, call.finish_reason, invalid_json_args,
-                turn.messages,
-                turn.conversation_history, task_id=turn.task_id,
-                api_call_count=turn.api_call_count,
-            )
-            if _result is not None:
-                return _result
-            return _AGAIN
-
-        # Reset retry counter on successful JSON validation
-        agent._invalid_json_retries = 0
-
-        _record_tool_call_message(agent, assistant_message, call.finish_reason, turn.messages)
-        agent._execute_tool_calls(assistant_message, turn.messages, turn.task_id, turn.api_call_count)
-
-        if agent._tool_guardrail_halt_decision is not None:
-            turn.exit_reason = "guardrail_halt"
-            turn.final_response = _halt_on_guardrail(agent, turn.messages)
-            return _LEAVE
-
-        # Reset per-turn retry counters after successful tool
-        # execution so a single truncation doesn't poison the
-        # entire conversation.
-        turn.truncation.tool_call_retries = 0
-
-        # Signal that a paragraph break is needed before the next
-        # streamed text.  We don't emit it immediately because
-        # multiple consecutive tool iterations would stack up
-        # redundant blank lines.  Instead, _fire_stream_delta()
-        # will prepend a single "\n\n" the next time real text
-        # arrives.
-        agent._stream_needs_break = True
-
-        # Refund the iteration if the ONLY tool(s) called were
-        # execute_code (programmatic tool calling).  These are
-        # cheap RPC-style calls that shouldn't eat the budget.
-        _tc_names = {tc.function.name for tc in assistant_message.tool_calls}
-        if _tc_names == {"execute_code"}:
-            agent.iteration_budget.refund()
-
-        _compressor = agent.context_compressor
-        _real_tokens = _context_tokens(agent, turn.messages)
-        if agent.compression_enabled and _compressor.should_compress(_real_tokens):
-            agent._safe_print("  ⟳ compacting context…")
-            turn.messages, turn.active_system_prompt = turn.compress(
-                turn.messages, turn.system_message,
-                approx_tokens=agent.context_compressor.last_prompt_tokens,
-                task_id=turn.task_id,
-            )
-            # Compression created a new session — clear history so
-            # _flush_messages_to_session_db writes compressed messages
-            # to the new session (see preflight compression comment).
-            turn.conversation_history = None
-
-        # Save session log incrementally (so progress is visible even if interrupted)
-        agent._session_messages = turn.messages
-        if getattr(agent, "_flush_db_each_iteration", False):
-            # Background delegation children stream their transcript
-            # to the session DB after every tool iteration so another
-            # process can follow it live. _last_flushed_db_idx keeps
-            # the exit-path flush from writing these rows twice.
-            agent._flush_messages_to_session_db(turn.messages, turn.conversation_history)
-
-        # Continue loop for next response
-        return _AGAIN
-
-    else:
-        # No tool calls - this is the final response
-        turn.final_response = assistant_message.content or ""
-
-        # Fix: unmute output when entering the no-tool-call branch
-        # so the user can see empty-response warnings and recovery
-        # status messages.  _mute_post_response was set during a
-        # prior housekeeping tool turn and should not silence the
-        # final response path.
-        agent._mute_post_response = False
-
-        # Check if response only has think block with no actual content after it
-        if not agent._has_content_after_think_block(turn.final_response):
-            _ending = _recover_empty_reply(
-                agent, assistant_message, call.finish_reason, turn.final_response, turn.messages,
-            )
-            if _ending is None:
-                return _AGAIN
-            turn.final_response, turn.exit_reason, turn.failed = _ending
-            return _LEAVE
-
-        # Reset retry counter/signature on successful content
-        agent._empty_content_retries = 0
-        agent._thinking_prefill_retries = 0
-        # Successful content reached — drop any buffered retry
-        # status from earlier failed attempts in this turn.
-        agent._clear_status_buffer()
-
-        if (
-            agent.api_mode == "codex_responses"
-            and agent.valid_tool_names
-            and turn.codex_acks < 2
-            and agent._looks_like_codex_intermediate_ack(
-                user_message=turn.user_message,
-                assistant_content=turn.final_response,
-                messages=turn.messages,
-            )
-        ):
-            turn.codex_acks += 1
-            interim_msg = agent._build_assistant_message(assistant_message, "incomplete")
-            turn.messages.append(interim_msg)
-            agent._emit_interim_assistant_message(interim_msg)
-
-            continue_msg = {
-                "role": "user",
-                "content": (
-                    "[System: Continue now. Execute the required tool calls and only "
-                    "send your final answer after completing the task.]"
-                ),
-            }
-            turn.messages.append(continue_msg)
-            agent._session_messages = turn.messages
-            return _AGAIN
-
-        turn.codex_acks = 0
-
-        if turn.truncation.parts:
-            turn.final_response = "".join(turn.truncation.parts) + turn.final_response
-            turn.truncation.parts = []
-            turn.truncation.text_retries = 0
-
-        turn.final_response = agent._strip_think_blocks(turn.final_response).strip()
-
-        final_msg = _record_final_message(agent, assistant_message, call.finish_reason, turn.messages)
-
-        _check = turn.completion_gate.review(
-            agent, turn.original_user_message, turn.final_response,
-            can_continue=(
-                turn.api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0
-            ),
-        )
-        if _check:
-            agent._emit_interim_assistant_message(final_msg)
-            agent._stream_needs_break = True
-            turn.unsent_check = {"role": "user", "content": _check}
-            turn.messages.append(turn.unsent_check)
-            turn.completion_gate.send_back(final_msg, turn.final_response)
-            turn.final_response = None
-            agent._session_messages = turn.messages
-            return _AGAIN
-
-        turn.exit_reason = f"text_response(finish_reason={call.finish_reason})"
-        if not agent.quiet_mode:
-            agent._safe_print(f"🎉 Conversation completed after {turn.api_call_count} OpenAI-compatible API call(s)")
-        return _LEAVE
-
-
-def _start_turn(
-    agent, user_message, system_message, conversation_history, task_id,
-    stream_callback, persist_user_message,
-) -> _Turn:
-    """Everything before the first model call: reset, history, prompt, memory."""
-    _prepare_process(agent)
-
-    # Sanitize surrogate characters from user input.  Clipboard paste from
-    # rich-text editors (Google Docs, Word, etc.) can inject lone surrogates
-    # that are invalid UTF-8 and crash JSON serialization in the OpenAI SDK.
-    if isinstance(user_message, str):
-        user_message = _sanitize_surrogates(user_message)
-    if isinstance(persist_user_message, str):
-        persist_user_message = _sanitize_surrogates(persist_user_message)
-
-    effective_task_id, turn_id = _reset_for_turn(agent, stream_callback, task_id)
-
-    # Log conversation turn start for debugging/observability
-    _preview_text = _summarize_user_message_for_log(user_message)
-    _msg_preview = (_preview_text[:80] + "...") if len(_preview_text) > 80 else _preview_text
-    _msg_preview = _msg_preview.replace("\n", " ")
-    logger.info(
-        "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg=%r",
-        agent.session_id or "none", agent.model, agent.provider or "unknown",
-        agent.platform or "unknown", len(conversation_history or []),
-        _msg_preview,
-    )
-
-    # Initialize conversation (copy to avoid mutating the caller's list)
-    messages = list(conversation_history) if conversation_history else []
-
-    _restore_session_state(agent, conversation_history)
-
-    # Prefill messages (few-shot priming) are injected at API-call time only,
-    # never stored in the messages list. This keeps them ephemeral: they won't
-    # be saved to session DB, session logs, or batch trajectories, but they're
-    # automatically re-applied on every API call (including session continuations).
-    
-    # Track user turns for memory flush and periodic nudge logic
-    agent._user_turn_count += 1
-
-    # Reset the streaming context scrubber at the top of each turn so a
-    # hung span from a prior interrupted stream can't taint this turn's
-    # output.
-    scrubber = getattr(agent, "_stream_context_scrubber", None)
-    if scrubber is not None:
-        scrubber.reset()
-    # Reset the think scrubber for the same reason — an interrupted
-    # prior stream may have left us inside an unterminated block.
-    think_scrubber = getattr(agent, "_stream_think_scrubber", None)
-    if think_scrubber is not None:
-        think_scrubber.reset()
-
-    # Preserve the original user message (no nudge injection).
-    original_user_message = persist_user_message if persist_user_message is not None else user_message
-
-    review_memory = _memory_review_due(agent)
-
-    # Add user message. Plan mode: if /plan armed this session, prepend a one-shot
-    # planning request to THIS turn (cache-safe — only the new message changes).
-    try:
-        from agent.plan_mode import maybe_plan_prefix
-        user_message = maybe_plan_prefix(
-            user_message, task_id=task_id, session_id=getattr(agent, "session_id", None))
-    except Exception:
-        pass
-    user_msg = {"role": "user", "content": user_message}
-    if persist_user_message is not None:
-        # The live message keeps the API-only content for every API call of
-        # the turn; persistence writes this clean text instead, and the
-        # turn's exit puts it back into the returned history
-        # (AIAgent._apply_persist_user_message_override).
-        user_msg["_persist_content"] = persist_user_message
-    messages.append(user_msg)
-    turn = _Turn(
-        user_message=user_message, original_user_message=original_user_message,
-        system_message=system_message, task_id=effective_task_id, turn_id=turn_id,
-        messages=messages, conversation_history=conversation_history,
-        user_idx=len(messages) - 1, review_memory=review_memory,
-    )
-
-    from janus_cli.goals import take_handoff
-
-    handoff = take_handoff(getattr(agent, "_session_db", None), agent.session_id)
-
-    def compress_turn(msgs, *args, **kwargs):
-        """agent._compress_context, keeping current_turn_user_idx on the
-        turn's user message: memory prefetch, plugin context and lesson
-        recall all find that message by this index."""
-        turn_content = _turn_user_content(msgs, turn.user_idx)
-        if handoff:
-            kwargs.setdefault("focus_topic", handoff)
-        compressed, new_system_prompt = agent._compress_context(msgs, *args, **kwargs)
-        turn.user_idx = _relocate_turn_user_message(compressed, turn_content)
-        return compressed, new_system_prompt
-    
-    turn.compress = compress_turn
-
-    if not agent.quiet_mode:
-        _print_preview = _summarize_user_message_for_log(turn.user_message)
-        agent._safe_print(f"💬 Starting conversation: '{_print_preview[:60]}{'...' if len(_print_preview) > 60 else ''}'")
-    
-    # ── System prompt (cached per session for prefix caching) ──
-    # Built once on first call, reused for all subsequent calls.
-    # Only rebuilt after context compression events (which invalidate
-    # the cache and reload memory from disk).
-    #
-    # For continuing sessions (gateway creates a fresh AIAgent per
-    # message), we load the stored system prompt from the session DB
-    # instead of rebuilding.  Rebuilding would pick up memory changes
-    # from disk that the model already knows about (it wrote them!),
-    # producing a different system prompt and breaking the Anthropic
-    # prefix cache.
-    if agent._cached_system_prompt is None:
-        _restore_or_build_system_prompt(agent, turn.system_message, turn.conversation_history)
-
-    turn.active_system_prompt = agent._cached_system_prompt
-
-    # Crash-resilience: persist the inbound user turn as soon as the session row
-    # has a valid system prompt, before any provider call or tool execution can
-    # hang/kill the process. The normal end-of-turn persist still runs later;
-    # _last_flushed_db_idx makes this idempotent and prevents duplicate rows.
-    # mid_turn: the API calls below must still see the API-only content.
-    try:
-        agent._persist_session(turn.messages, turn.conversation_history, mid_turn=True)
-    except Exception:
-        logger.warning(
-            "Early turn-start session persistence failed for session=%s",
-            agent.session_id or "none",
-            exc_info=True,
-        )
-
-    # ── Preflight context compression ──
-    # Before entering the main loop, check if the loaded conversation
-    # history already exceeds the model's context threshold.  This handles
-    # cases where a user switches to a model with a smaller context window
-    # while having a large existing session — compress proactively rather
-    # than waiting for an API error (which might be caught as a non-retryable
-    # 4xx and abort the request entirely).
-    turn.messages, turn.active_system_prompt, turn.conversation_history = _preflight_compress(
-        agent, turn.messages, turn.active_system_prompt, turn.conversation_history,
-        system_message=turn.system_message, task_id=turn.task_id,
-        handoff=handoff, compress_turn=turn.compress,
-    )
-
-    turn.plugin_context = _plugin_context(
-        agent, turn.messages, turn.conversation_history, turn.original_user_message,
-        task_id=turn.task_id, turn_id=turn.turn_id,
-    )
-
-    turn.completion_gate = _start_evidence(agent, turn.original_user_message, turn.task_id)
-    
-    _bind_interrupts(agent)
-
-    turn.memory_context = _recall_memories(
-        agent, turn.messages, turn.user_idx, turn.original_user_message,
-    )
-
-    return turn
-
-
-def _finish_turn(agent, turn: _Turn) -> Dict[str, Any]:
-    """Everything after the last model call: the answer, saving, hooks, the result."""
-    if rejected_reply := _unanswered_reply(agent, turn.completion_gate, turn.messages):
-        turn.final_response = rejected_reply
-        stopped = turn.interrupted or turn.exit_reason == "cost_budget_exhausted"
-        if not stopped:
-            turn.failed = False
-            turn.exit_reason = "text_response(check_unanswered)"
-    else:
-        stopped = False
-
-    if turn.final_response is None and (
-        turn.api_call_count >= agent.max_iterations
-        or agent.iteration_budget.remaining <= 0
-    ):
-        turn.exit_reason = f"max_iterations_reached({turn.api_call_count}/{agent.max_iterations})"
-        turn.final_response = _summarize_over_budget(agent, turn.messages, turn.api_call_count)
-        if getattr(agent, "_iteration_summary_failed", False):
-            # No summary came back: final_response is the fallback/error
-            # text, not an answer.
-            turn.failed = True
-
-
-    # Determine if conversation completed successfully
-    completed = (
-        turn.final_response is not None
-        and turn.api_call_count < agent.max_iterations
-        and not turn.failed
-        and not stopped
-    )
-
-    # Save trajectory if enabled.  ``user_message`` may be a multimodal
-    # list of parts; the trajectory format wants a plain string.
-    agent._save_trajectory(turn.messages, _summarize_user_message_for_log(turn.user_message), completed)
-
-    # Clean up VM and browser for this task after conversation completes
-    agent._cleanup_task_resources(turn.task_id)
-
-    # Persist session to both JSON log and SQLite only after private retry
-    # scaffolding has been removed. Otherwise a later user "continue" turn
-    # can replay assistant("(empty)") / recovery nudges and fall into the
-    # same empty-response loop again.
-    agent._drop_trailing_empty_response_scaffolding(turn.messages)
-    agent._persist_session(turn.messages, turn.conversation_history)
-
-    _log_turn_end(
-        agent, turn.messages, turn.final_response, exit_reason=turn.exit_reason,
-        interrupted=turn.interrupted, api_call_count=turn.api_call_count,
-    )
-
-    turn.final_response = _add_notices(
-        agent, turn.final_response, exit_reason=turn.exit_reason, interrupted=turn.interrupted,
-    )
-
-    turn.final_response, _response_transformed = _run_reply_hooks(
-        agent, turn.messages, turn.final_response, turn.original_user_message,
-        interrupted=turn.interrupted, task_id=turn.task_id, turn_id=turn.turn_id,
-    )
-
-    result = _turn_result(
-        agent, turn.messages, turn.final_response, api_call_count=turn.api_call_count,
-        completed=completed, exit_reason=turn.exit_reason, failed=turn.failed,
-        interrupted=turn.interrupted, response_transformed=_response_transformed,
-    )
-    _verification = turn.completion_gate.result()
-    if _verification is not None:
-        result["verification"] = _verification
-    if agent._tool_guardrail_halt_decision is not None:
-        result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
-    # If a /steer landed after the final assistant turn (no more tool
-    # batches to drain into), hand it back to the caller so it can be
-    # delivered as the next user turn instead of being silently lost.
-    _leftover_steer = agent._drain_pending_steer()
-    if _leftover_steer:
-        result["pending_steer"] = _leftover_steer
-    agent._response_was_previewed = False
-    
-    # Include interrupt message if one triggered the interrupt
-    if turn.interrupted and agent._interrupt_message:
-        result["interrupt_message"] = agent._interrupt_message
-    
-    # Clear interrupt state after handling
-    agent.clear_interrupt()
-
-    # Clear stream callback so it doesn't leak into future calls
-    agent._stream_callback = None
-
-    _after_turn(
-        agent, turn.messages, turn.final_response, turn.original_user_message,
-        completed=completed, interrupted=turn.interrupted,
-        review_memory=turn.review_memory,
-        task_id=turn.task_id, turn_id=turn.turn_id,
-    )
-
-    return result
-
-
-def _raise_output_cap(agent, turn: _Turn, call: _Call) -> None:
-    """Give the model more room for the rest of a cut-off answer."""
-    # Progressively boost the output token budget on each retry.
-    # Retry 1 → 2× base, retry 2 → 3× base, capped at 32 768.
-    # Applies to all providers via _ephemeral_max_output_tokens.
-    # If the original request already used a larger provider/model
-    # default budget, keep that floor so continuation retries do
-    # not accidentally downshift to a much smaller cap.
-    _boost_base = agent.max_tokens if agent.max_tokens else 4096
-    _boost = _boost_base * (turn.truncation.text_retries + 1)
-    _requested_cap = agent._requested_output_cap_from_api_kwargs(call.api_kwargs)
-    if _requested_cap is not None:
-        _boost = max(_boost, _requested_cap)
-    _boost_cap = max(32768, _requested_cap or 0)
-    agent._ephemeral_max_output_tokens = min(_boost, _boost_cap)
-
-
-def _report_loop_error(turn: _Turn, error) -> str:
-    """Show and log an error from handling a reply, and close open tool calls."""
-    error_msg = f"Error during OpenAI-compatible API call #{turn.api_call_count}: {str(error)}"
-    try:
-        print(f"❌ {error_msg}")
-    except (OSError, ValueError):
-        logger.error(error_msg)
-
-    # Emit the full traceback at ERROR level so it lands in both
-    # agent.log AND errors.log.  Previously this was logged at DEBUG,
-    # which meant intermittent outer-loop failures were unreproducible
-    # — users would see a one-line summary on screen with no way to
-    # recover the call site.  logger.exception() includes the
-    # traceback automatically and emits at ERROR.
-    logger.exception("Outer loop error in API call #%d", turn.api_call_count)
-
-    _answer_open_tool_calls(turn.messages, error_msg)
-    return error_msg
-
-
 def run_conversation(
     agent,
     user_message: str,
@@ -5598,9 +4517,163 @@ def _run_conversation_inner(
     persist_user_message: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The turn itself; see ``run_conversation``."""
-    turn = _start_turn(
-        agent, user_message, system_message, conversation_history, task_id,
-        stream_callback, persist_user_message,
+    _prepare_process(agent)
+
+    # Sanitize surrogate characters from user input.  Clipboard paste from
+    # rich-text editors (Google Docs, Word, etc.) can inject lone surrogates
+    # that are invalid UTF-8 and crash JSON serialization in the OpenAI SDK.
+    if isinstance(user_message, str):
+        user_message = _sanitize_surrogates(user_message)
+    if isinstance(persist_user_message, str):
+        persist_user_message = _sanitize_surrogates(persist_user_message)
+
+    effective_task_id, turn_id = _reset_for_turn(agent, stream_callback, task_id)
+
+    # Log conversation turn start for debugging/observability
+    _preview_text = _summarize_user_message_for_log(user_message)
+    _msg_preview = (_preview_text[:80] + "...") if len(_preview_text) > 80 else _preview_text
+    _msg_preview = _msg_preview.replace("\n", " ")
+    logger.info(
+        "conversation turn: session=%s model=%s provider=%s platform=%s history=%d msg=%r",
+        agent.session_id or "none", agent.model, agent.provider or "unknown",
+        agent.platform or "unknown", len(conversation_history or []),
+        _msg_preview,
+    )
+
+    # Initialize conversation (copy to avoid mutating the caller's list)
+    messages = list(conversation_history) if conversation_history else []
+
+    _restore_session_state(agent, conversation_history)
+
+    # Prefill messages (few-shot priming) are injected at API-call time only,
+    # never stored in the messages list. This keeps them ephemeral: they won't
+    # be saved to session DB, session logs, or batch trajectories, but they're
+    # automatically re-applied on every API call (including session continuations).
+    
+    # Track user turns for memory flush and periodic nudge logic
+    agent._user_turn_count += 1
+
+    # Reset the streaming context scrubber at the top of each turn so a
+    # hung span from a prior interrupted stream can't taint this turn's
+    # output.
+    scrubber = getattr(agent, "_stream_context_scrubber", None)
+    if scrubber is not None:
+        scrubber.reset()
+    # Reset the think scrubber for the same reason — an interrupted
+    # prior stream may have left us inside an unterminated block.
+    think_scrubber = getattr(agent, "_stream_think_scrubber", None)
+    if think_scrubber is not None:
+        think_scrubber.reset()
+
+    # Preserve the original user message (no nudge injection).
+    original_user_message = persist_user_message if persist_user_message is not None else user_message
+
+    _should_review_memory = _memory_review_due(agent)
+
+    # Add user message. Plan mode: if /plan armed this session, prepend a one-shot
+    # planning request to THIS turn (cache-safe — only the new message changes).
+    try:
+        from agent.plan_mode import maybe_plan_prefix
+        user_message = maybe_plan_prefix(
+            user_message, task_id=task_id, session_id=getattr(agent, "session_id", None))
+    except Exception:
+        pass
+    user_msg = {"role": "user", "content": user_message}
+    if persist_user_message is not None:
+        # The live message keeps the API-only content for every API call of
+        # the turn; persistence writes this clean text instead, and the
+        # turn's exit puts it back into the returned history
+        # (AIAgent._apply_persist_user_message_override).
+        user_msg["_persist_content"] = persist_user_message
+    messages.append(user_msg)
+    current_turn_user_idx = len(messages) - 1
+
+    from janus_cli.goals import take_handoff
+
+    handoff = take_handoff(getattr(agent, "_session_db", None), agent.session_id)
+
+    def _compress_turn(msgs, *args, **kwargs):
+        """agent._compress_context, keeping current_turn_user_idx on the
+        turn's user message: memory prefetch, plugin context and lesson
+        recall all find that message by this index."""
+        nonlocal current_turn_user_idx
+        turn_content = _turn_user_content(msgs, current_turn_user_idx)
+        if handoff:
+            kwargs.setdefault("focus_topic", handoff)
+        compressed, new_system_prompt = agent._compress_context(msgs, *args, **kwargs)
+        current_turn_user_idx = _relocate_turn_user_message(compressed, turn_content)
+        return compressed, new_system_prompt
+    
+    if not agent.quiet_mode:
+        _print_preview = _summarize_user_message_for_log(user_message)
+        agent._safe_print(f"💬 Starting conversation: '{_print_preview[:60]}{'...' if len(_print_preview) > 60 else ''}'")
+    
+    # ── System prompt (cached per session for prefix caching) ──
+    # Built once on first call, reused for all subsequent calls.
+    # Only rebuilt after context compression events (which invalidate
+    # the cache and reload memory from disk).
+    #
+    # For continuing sessions (gateway creates a fresh AIAgent per
+    # message), we load the stored system prompt from the session DB
+    # instead of rebuilding.  Rebuilding would pick up memory changes
+    # from disk that the model already knows about (it wrote them!),
+    # producing a different system prompt and breaking the Anthropic
+    # prefix cache.
+    if agent._cached_system_prompt is None:
+        _restore_or_build_system_prompt(agent, system_message, conversation_history)
+
+    active_system_prompt = agent._cached_system_prompt
+
+    # Crash-resilience: persist the inbound user turn as soon as the session row
+    # has a valid system prompt, before any provider call or tool execution can
+    # hang/kill the process. The normal end-of-turn persist still runs later;
+    # _last_flushed_db_idx makes this idempotent and prevents duplicate rows.
+    # mid_turn: the API calls below must still see the API-only content.
+    try:
+        agent._persist_session(messages, conversation_history, mid_turn=True)
+    except Exception:
+        logger.warning(
+            "Early turn-start session persistence failed for session=%s",
+            agent.session_id or "none",
+            exc_info=True,
+        )
+
+    # ── Preflight context compression ──
+    # Before entering the main loop, check if the loaded conversation
+    # history already exceeds the model's context threshold.  This handles
+    # cases where a user switches to a model with a smaller context window
+    # while having a large existing session — compress proactively rather
+    # than waiting for an API error (which might be caught as a non-retryable
+    # 4xx and abort the request entirely).
+    messages, active_system_prompt, conversation_history = _preflight_compress(
+        agent, messages, active_system_prompt, conversation_history,
+        system_message=system_message, task_id=effective_task_id,
+        handoff=handoff, compress_turn=_compress_turn,
+    )
+
+    _plugin_user_context = _plugin_context(
+        agent, messages, conversation_history, original_user_message,
+        task_id=effective_task_id, turn_id=turn_id,
+    )
+
+    # Main conversation loop
+    api_call_count = 0
+    recovery_cycles_used = 0  # agent.auto_recovery_cycles budget, per turn
+    final_response = None
+    interrupted = False
+    failed = False
+    codex_ack_continuations = 0
+    truncation = _Truncation()
+    compression_attempts = 0
+    _turn_exit_reason = "unknown"  # Diagnostic: why the loop ended
+
+    completion_gate = _start_evidence(agent, original_user_message, effective_task_id)
+    unsent_check = None  # the gate's message, until the model has been sent it
+    
+    _bind_interrupts(agent)
+
+    _ext_prefetch_cache = _recall_memories(
+        agent, messages, current_turn_user_idx, original_user_message,
     )
 
     # Optional opt-in runtime: if api_mode == codex_app_server, hand the
@@ -5611,25 +4684,25 @@ def _run_conversation_inner(
     if agent.api_mode == "codex_app_server":
         # Codex takes user_message directly, so the stored history can get
         # its clean text now; this path returns without _persist_session.
-        agent._apply_persist_user_message_override(turn.messages)
+        agent._apply_persist_user_message_override(messages)
         return agent._run_codex_app_server_turn(
-            user_message=turn.user_message,
-            original_user_message=turn.original_user_message,
-            messages=turn.messages,
-            effective_task_id=turn.task_id,
-            should_review_memory=turn.review_memory,
+            user_message=user_message,
+            original_user_message=original_user_message,
+            messages=messages,
+            effective_task_id=effective_task_id,
+            should_review_memory=_should_review_memory,
         )
 
     _cost_limit_usd = _turn_cost_limit(agent)
 
-    while turn.api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0:
+    while api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0:
         # Reset per-turn checkpoint dedup so each iteration can take one snapshot
         agent._checkpoint_mgr.new_turn()
 
         # Check for interrupt request (e.g., user sent new message)
         if agent._interrupt_requested:
-            turn.interrupted = True
-            turn.exit_reason = "interrupted_by_user"
+            interrupted = True
+            _turn_exit_reason = "interrupted_by_user"
             if not agent.quiet_mode:
                 agent._safe_print("\n⚡ Breaking out of tool loop due to interrupt...")
             break
@@ -5638,7 +4711,7 @@ def _run_conversation_inner(
         # spend reaches the configured ceiling. Cache-safe — the loop just stops
         # earlier; nothing about the prompt / system message / toolset changes.
         if cost_ledger.over_session_budget(agent.session_estimated_cost_usd, _cost_limit_usd):
-            turn.exit_reason = "cost_budget_exhausted"
+            _turn_exit_reason = "cost_budget_exhausted"
             if not agent.quiet_mode:
                 agent._safe_print(
                     f"\n⚠️  Cost budget exhausted "
@@ -5646,17 +4719,17 @@ def _run_conversation_inner(
                     "Raise budget.session_cost_usd in config, or /new for a fresh session.")
             break
 
-        turn.api_call_count += 1
-        agent._api_call_count = turn.api_call_count
-        agent._touch_activity(f"starting API call #{turn.api_call_count}")
+        api_call_count += 1
+        agent._api_call_count = api_call_count
+        agent._touch_activity(f"starting API call #{api_call_count}")
 
         if not agent.iteration_budget.consume():
-            turn.exit_reason = "budget_exhausted"
+            _turn_exit_reason = "budget_exhausted"
             if not agent.quiet_mode:
                 agent._safe_print(f"\n⚠️  Iteration budget exhausted ({agent.iteration_budget.used}/{agent.iteration_budget.max_total} iterations used)")
             break
 
-        _report_step(agent, turn.messages, turn.api_call_count)
+        _report_step(agent, messages, api_call_count)
 
         # Track tool-calling iterations for skill nudge.
         # Counter resets whenever skill_manage is actually used.
@@ -5678,93 +4751,838 @@ def _run_conversation_inner(
         # alternation, and there's no tool output to piggyback on.
         _pre_api_steer = agent._drain_pending_steer()
         if _pre_api_steer:
-            _place_pending_steer(agent, turn.messages, _pre_api_steer, turn.unsent_check)
+            _place_pending_steer(agent, messages, _pre_api_steer, unsent_check)
 
-        turn.unsent_check = None  # it goes out with this call
+        unsent_check = None  # it goes out with this call
 
-        call = _Call(api_messages=_build_api_messages(
-            agent, turn.messages, active_system_prompt=turn.active_system_prompt,
-            current_turn_user_idx=turn.user_idx,
-            memory_context=turn.memory_context, plugin_context=turn.plugin_context,
-        ))
+        api_messages = _build_api_messages(
+            agent, messages, active_system_prompt=active_system_prompt,
+            current_turn_user_idx=current_turn_user_idx,
+            memory_context=_ext_prefetch_cache, plugin_context=_plugin_user_context,
+        )
 
         # Calculate approximate request size for logging
-        call.total_chars = sum(len(str(msg)) for msg in call.api_messages)
-        call.approx_tokens = estimate_messages_tokens_rough(call.api_messages)
+        total_chars = sum(len(str(msg)) for msg in api_messages)
+        approx_tokens = estimate_messages_tokens_rough(api_messages)
         approx_request_tokens = estimate_request_tokens_rough(
-            call.api_messages, tools=agent.tools or None
+            api_messages, tools=agent.tools or None
         )
 
         _runtime_context_error = _ollama_context_limit_error(
             agent, approx_request_tokens
         )
         if _runtime_context_error:
-            turn.final_response = _runtime_context_error
-            turn.failed = True
-            turn.exit_reason = "ollama_runtime_context_too_small"
-            turn.messages.append({"role": "assistant", "content": turn.final_response})
+            final_response = _runtime_context_error
+            failed = True
+            _turn_exit_reason = "ollama_runtime_context_too_small"
+            messages.append({"role": "assistant", "content": final_response})
             agent._emit_status("❌ Ollama runtime context is too small for Janus tool use")
-            turn.api_call_count -= 1
-            agent._api_call_count = turn.api_call_count
+            api_call_count -= 1
+            agent._api_call_count = api_call_count
             try:
                 agent.iteration_budget.refund()
             except Exception:
                 pass
             break
         
-        call.spinner = _show_request(
-            agent, turn.messages, call.api_messages, approx_tokens=call.approx_tokens,
-            total_chars=call.total_chars, api_call_count=turn.api_call_count,
+        thinking_spinner = _show_request(
+            agent, messages, api_messages, approx_tokens=approx_tokens,
+            total_chars=total_chars, api_call_count=api_call_count,
         )
 
-        call.started_at = time.time()
-        call.max_retries = agent._api_max_retries
-        call.api_request_id = f"{turn.turn_id}:api:{turn.api_call_count}"
-        agent._current_api_request_id = call.api_request_id
-        set_turn_context(request_id=call.api_request_id)
+        api_start_time = time.time()
+        retry_count = 0
+        max_retries = agent._api_max_retries
+        primary_recovery_attempted = False
+        max_compression_attempts = 3
+        repairs = _Repairs()
+        has_retried_429 = False
+        restart_with_compressed_messages = False
+        restart_with_length_continuation = False
 
-        _result = _call_model(agent, turn, call)
-        if _result is not None:
-            return _result
+        finish_reason = "stop"
+        response = None  # Guard against UnboundLocalError if all retries fail
+        api_kwargs = None  # Guard against UnboundLocalError in except handler
+        api_request_id = f"{turn_id}:api:{api_call_count}"
+        agent._current_api_request_id = api_request_id
+        set_turn_context(request_id=api_request_id)
+
+        while retry_count < max_retries:
+            try:
+                agent._reset_stream_delivery_tracking()
+                # api_messages is built once, before this retry loop, while the
+                # primary provider is active.  A mid-conversation fallback can
+                # switch to a require-side provider (DeepSeek / Kimi / MiMo) that
+                # rejects assistant turns lacking reasoning_content.  Re-apply the
+                # echo-back pad for the *current* provider here (idempotent no-op
+                # unless the active provider needs it) so the fallback request
+                # isn't sent with stale, primary-shaped reasoning fields.
+                agent._reapply_reasoning_echo_for_provider(api_messages)
+                api_kwargs = agent._build_api_kwargs(api_messages)
+                if agent._force_ascii_payload:
+                    _sanitize_structure_non_ascii(api_kwargs)
+                if agent.api_mode == "codex_responses":
+                    api_kwargs = agent._get_transport().preflight_kwargs(api_kwargs, allow_stream=False)
+                api_kwargs, _original_api_kwargs, _llm_middleware_trace = _apply_request_middleware(
+                    agent, api_kwargs, task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, api_call_count=api_call_count,
+                )
+
+                _announce_api_request(
+                    agent, api_kwargs, api_messages, messages,
+                    task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, user_message=original_user_message,
+                    api_call_count=api_call_count, approx_tokens=approx_tokens,
+                    total_chars=total_chars, started_at=api_start_time,
+                    middleware_trace=_llm_middleware_trace,
+                )
+
+                if env_var_enabled("JANUS_DUMP_REQUESTS"):
+                    agent._dump_api_request_debug(api_kwargs, reason="preflight")
+
+                def _stop_spinner():
+                    nonlocal thinking_spinner
+                    if thinking_spinner:
+                        thinking_spinner.stop("")
+                        thinking_spinner = None
+                    if agent.thinking_callback:
+                        agent.thinking_callback("")
+
+                response = _send_request(
+                    agent, api_kwargs, original_kwargs=_original_api_kwargs,
+                    middleware_trace=_llm_middleware_trace, on_first_delta=_stop_spinner,
+                    task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, api_call_count=api_call_count,
+                )
+
+                api_duration = time.time() - api_start_time
+                
+                # Stop thinking spinner silently -- the response box or tool
+                # execution messages that follow are more informative.
+                if thinking_spinner:
+                    thinking_spinner.stop("")
+                    thinking_spinner = None
+                if agent.thinking_callback:
+                    agent.thinking_callback("")
+                
+                if not agent.quiet_mode:
+                    agent._vprint(f"{agent.log_prefix}⏱️  API call completed in {api_duration:.2f}s")
+                
+                if agent.verbose_logging:
+                    # Log response with provider info if available
+                    resp_model = getattr(response, 'model', 'N/A') if response else 'N/A'
+                    logging.debug(f"API Response received - Model: {resp_model}, Usage: {response.usage if hasattr(response, 'usage') else 'N/A'}")
+                
+                # Validate response shape before proceeding
+                response_invalid, error_details = _check_response_shape(agent, response)
+
+                if response_invalid:
+                    agent._invoke_api_request_error_hook(
+                        task_id=effective_task_id,
+                        turn_id=turn_id,
+                        api_request_id=api_request_id,
+                        api_call_count=api_call_count,
+                        api_start_time=api_start_time,
+                        api_kwargs=api_kwargs,
+                        error_type="InvalidAPIResponse",
+                        error_message=", ".join(error_details) or "Invalid API response",
+                        status_code=getattr(getattr(response, "error", None), "code", None),
+                        retry_count=retry_count,
+                        max_retries=max_retries,
+                        retryable=True,
+                        reason="invalid_response",
+                    )
+                    # Stop spinner silently — retry status is now buffered
+                    # and only surfaced if every retry+fallback exhausts.
+                    if thinking_spinner:
+                        thinking_spinner.stop("")
+                        thinking_spinner = None
+                    if agent.thinking_callback:
+                        agent.thinking_callback("")
+                    
+                    # Invalid response — could be rate limiting, provider timeout,
+                    # upstream server error, or malformed response.
+                    retry_count += 1
+                    
+                    # Eager fallback: empty/malformed responses are a common
+                    # rate-limit symptom.  Switch to fallback immediately
+                    # rather than retrying with extended backoff.
+                    if agent._fallback_index < len(agent._fallback_chain):
+                        agent._buffer_status("⚠️ Empty/malformed response — switching to fallback...")
+                    if agent._try_activate_fallback():
+                        retry_count = 0
+                        compression_attempts = 0
+                        primary_recovery_attempted = False
+                        continue
+
+                    error_msg, provider_name, _failure_hint = _describe_invalid_response(
+                        agent, response, api_duration,
+                    )
+
+                    agent._buffer_vprint(f"⚠️  Invalid API response (attempt {retry_count}/{max_retries}): {', '.join(error_details)}")
+                    agent._buffer_vprint(f"   🏢 Provider: {provider_name}")
+                    cleaned_provider_error = agent._clean_error_message(error_msg)
+                    agent._buffer_vprint(f"   📝 Provider message: {cleaned_provider_error}")
+                    agent._buffer_vprint(f"   ⏱️  {_failure_hint}")
+                    
+                    if retry_count >= max_retries:
+                        # Try fallback before giving up
+                        if agent._has_pending_fallback():
+                            agent._buffer_status(f"⚠️ Max retries ({max_retries}) for invalid responses — trying fallback...")
+                        if agent._try_activate_fallback():
+                            retry_count = 0
+                            compression_attempts = 0
+                            primary_recovery_attempted = False
+                            continue
+                        # Terminal — flush buffered retry trace so user sees what happened.
+                        agent._flush_status_buffer()
+                        agent._emit_status(f"❌ Max retries ({max_retries}) exceeded for invalid responses. Giving up.")
+                        logger.error(f"{agent.log_prefix}Invalid API response after {max_retries} retries.")
+                        agent._persist_session(messages, conversation_history)
+                        return {
+                            "messages": messages,
+                            "completed": False,
+                            "api_calls": api_call_count,
+                            "error": f"Invalid API response after {max_retries} retries: {_failure_hint}",
+                            "failed": True  # Mark as failure for filtering
+                        }
+                    
+                    _result = _wait_after_invalid_response(
+                        agent, messages, conversation_history,
+                        error_details=error_details, provider_name=provider_name,
+                        failure_hint=_failure_hint, retry_count=retry_count,
+                        max_retries=max_retries, api_call_count=api_call_count,
+                    )
+                    if _result is not None:
+                        return _result
+                    continue  # Retry the API call
+
+                finish_reason = _read_finish_reason(agent, response, messages)
+
+                if finish_reason == "length":
+                    _result, restart_with_length_continuation = _recover_truncated(
+                        agent, response, finish_reason, api_kwargs, messages,
+                        conversation_history, truncation,
+                        task_id=effective_task_id, api_call_count=api_call_count,
+                    )
+                    if _result is not None:
+                        return _result
+                    if restart_with_length_continuation:
+                        break
+                    continue
+                
+                # Track actual token usage from response for context management
+                _record_usage(agent, response, api_duration)
+                
+                has_retried_429 = False  # Reset on success
+                # Note: don't clear the retry buffer here — an "API call
+                # success" only means we got bytes back, not that we got
+                # usable content. Empty responses still loop through the
+                # empty-retry path below; the buffer is cleared when
+                # genuinely successful content is detected later (~L4127).
+                agent._touch_activity(f"API call #{api_call_count} completed")
+                break  # Success, exit retry loop
+
+            except InterruptedError:
+                if thinking_spinner:
+                    thinking_spinner.stop("")
+                    thinking_spinner = None
+                if agent.thinking_callback:
+                    agent.thinking_callback("")
+                api_elapsed = time.time() - api_start_time
+                agent._vprint(f"{agent.log_prefix}⚡ Interrupted during API call.", force=True)
+                agent._persist_session(messages, conversation_history)
+                interrupted = True
+                final_response = f"Operation interrupted: waiting for model response ({api_elapsed:.1f}s elapsed)."
+                break
+
+            except Exception as api_error:
+                # Stop spinner silently — retry status is buffered and
+                # only flushed when every retry+fallback is exhausted.
+                if thinking_spinner:
+                    thinking_spinner.stop("")
+                    thinking_spinner = None
+                if agent.thinking_callback:
+                    agent.thinking_callback("")
+
+                # -----------------------------------------------------------
+                # UnicodeEncodeError recovery.  Two common causes:
+                #   1. Lone surrogates (U+D800..U+DFFF) from clipboard paste
+                #      (Google Docs, rich-text editors) — sanitize and retry.
+                #   2. ASCII codec on systems with LANG=C or non-UTF-8 locale
+                #      (e.g. Chromebooks) — any non-ASCII character fails.
+                #      Detect via the error message mentioning 'ascii' codec.
+                # We sanitize messages in-place and may retry twice:
+                # first to strip surrogates, then once more for pure
+                # ASCII-only locale sanitization if needed.
+                # -----------------------------------------------------------
+                if isinstance(api_error, UnicodeEncodeError) and getattr(agent, '_unicode_sanitization_passes', 0) < 2:
+                    _retry, active_system_prompt = _sanitize_after_encode_error(
+                        agent, api_error, messages, api_messages, api_kwargs,
+                        active_system_prompt,
+                    )
+                    if _retry:
+                        continue
+
+                if _drop_rejected_images(agent, api_error, messages, api_messages):
+                    continue
+
+                status_code = getattr(api_error, "status_code", None)
+                error_context = agent._extract_api_error_context(api_error)
+
+                classified = _classify_failure(
+                    agent, api_error, api_messages, api_kwargs,
+                    status_code=status_code, approx_tokens=approx_tokens,
+                    task_id=effective_task_id, turn_id=turn_id,
+                    api_request_id=api_request_id, api_call_count=api_call_count,
+                    api_start_time=api_start_time, retry_count=retry_count,
+                    max_retries=max_retries,
+                )
+
+                recovered_with_pool, has_retried_429 = agent._recover_with_credential_pool(
+                    status_code=status_code,
+                    has_retried_429=has_retried_429,
+                    classified_reason=classified.reason,
+                    error_context=error_context,
+                )
+                if recovered_with_pool:
+                    continue
+
+                if _repair_request(
+                    agent, classified, status_code, messages, api_messages, repairs,
+                ):
+                    continue
+
+                retry_count += 1
+                elapsed_time = time.time() - api_start_time
+                agent._touch_activity(
+                    f"API error recovery (attempt {retry_count}/{max_retries})"
+                )
+                
+                error_type = type(api_error).__name__
+                error_msg = str(api_error).lower()
+                _report_failed_call(
+                    agent, api_error, api_messages,
+                    error_type=error_type, error_msg=error_msg,
+                    status_code=status_code, retry_count=retry_count,
+                    max_retries=max_retries, elapsed_time=elapsed_time,
+                    approx_tokens=approx_tokens,
+                )
+                _provider = getattr(agent, "provider", "unknown")
+                _base = getattr(agent, "base_url", "unknown")
+                _model = getattr(agent, "model", "unknown")
+
+                # Check for interrupt before deciding to retry
+                if agent._interrupt_requested:
+                    agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during error handling, aborting retries.", force=True)
+                    agent._persist_session(messages, conversation_history)
+                    agent.clear_interrupt()
+                    return {
+                        "final_response": f"Operation interrupted: handling API error ({error_type}: {agent._clean_error_message(str(api_error))}).",
+                        "messages": messages,
+                        "api_calls": api_call_count,
+                        "completed": False,
+                        "interrupted": True,
+                    }
+                
+                # Check for 413 payload-too-large BEFORE generic 4xx handler.
+                # A 413 is a payload-size error — the correct response is to
+                # compress history and retry, not abort immediately.
+                status_code = getattr(api_error, "status_code", None)
+
+                # ── Respect disabled auto-compaction on overflow ──────
+                # Ported from anomalyco/opencode#30749.  When the user has
+                # turned auto-compaction off (``compression.enabled: false``),
+                # NO automatic compaction trigger may fire — including the
+                # provider/request-size overflow recovery paths below
+                # (long-context-tier 429, 413 payload-too-large, and
+                # context-overflow).  Without this guard the proactive
+                # threshold path correctly honours the setting (see the
+                # preflight check and the post-response ``should_compress``
+                # gate) but a provider overflow error would still silently
+                # compress + rotate the session, bypassing the user's
+                # explicit choice.  Surface a terminal error instead so the
+                # user can compact manually (``/compress``), start fresh
+                # (``/new``), switch to a larger-context model, or reduce
+                # attachments.  Forced compaction via ``/compress``
+                # (``force=True``) is unaffected — it never reaches this loop.
+                _overflow_reasons = {
+                    FailoverReason.long_context_tier,
+                    FailoverReason.payload_too_large,
+                    FailoverReason.context_overflow,
+                }
+                if (
+                    classified.reason in _overflow_reasons
+                    and not getattr(agent, "compression_enabled", True)
+                ):
+                    return _compaction_is_off(
+                        agent, classified, messages, conversation_history, api_call_count,
+                    )
+
+                # ── Anthropic Sonnet long-context tier gate ───────────
+                # Anthropic returns HTTP 429 "Extra usage is required for
+                # long context requests" when a Claude Max (or similar)
+                # subscription doesn't include the 1M-context tier.  This
+                # is NOT a transient rate limit — retrying or switching
+                # credentials won't help.  Reduce context to 200k (the
+                # standard tier) and compress.
+                if classified.reason == FailoverReason.long_context_tier:
+                    _shrink = _leave_long_context_tier(
+                        agent, messages, active_system_prompt, conversation_history,
+                        compression_attempts,
+                        max_compression_attempts=max_compression_attempts,
+                        compress_turn=_compress_turn, system_message=system_message,
+                        approx_tokens=approx_tokens, task_id=effective_task_id,
+                    )
+                    (
+                        _result, restart_with_compressed_messages, messages,
+                        active_system_prompt, conversation_history, compression_attempts,
+                    ) = _shrink
+                    if restart_with_compressed_messages:
+                        break
+                    # Fall through to normal error handling if compression
+                    # is exhausted or didn't help.
+
+                # Eager fallback for rate-limit errors (429 or quota exhaustion).
+                # When a fallback model is configured, switch immediately instead
+                # of burning through retries with exponential backoff -- the
+                # primary provider won't recover within the retry window.
+                is_rate_limited = classified.reason in {
+                    FailoverReason.rate_limit,
+                    FailoverReason.billing,
+                }
+                if is_rate_limited and agent._fallback_index < len(agent._fallback_chain):
+                    # Don't eagerly fallback if credential pool rotation may
+                    # still recover.  See _pool_may_recover_from_rate_limit
+                    # for the single-credential-pool and CloudCode-quota
+                    # exceptions.  Fixes #11314 and #13636.
+                    pool_may_recover = _ra()._pool_may_recover_from_rate_limit(
+                        agent._credential_pool,
+                        provider=agent.provider,
+                        base_url=getattr(agent, "base_url", None),
+                    )
+                    if not pool_may_recover:
+                        if classified.reason == FailoverReason.billing:
+                            agent._buffer_status(
+                                "⚠️ Billing or credits exhausted — switching to fallback provider..."
+                            )
+                        else:
+                            agent._buffer_status("⚠️ Rate limited — switching to fallback provider...")
+                        if agent._try_activate_fallback(reason=classified.reason):
+                            retry_count = 0
+                            compression_attempts = 0
+                            primary_recovery_attempted = False
+                            continue
+
+                is_payload_too_large = (
+                    classified.reason == FailoverReason.payload_too_large
+                )
+
+                # Actionable hint for GitHub Models (Azure) 413 errors.
+                # The free tier enforces a hard 8K token cap per request,
+                # which Janus' system prompt + tool schemas alone exceed.
+                # Compression can't help — the floor is the system prompt
+                # itself, not the conversation — so surface a clear "not
+                # compatible" message instead of looping into three futile
+                # compression attempts.
+                if (
+                    status_code == 413
+                    and base_url_host_matches(str(agent.base_url or ""), "models.inference.ai.azure.com")
+                ):
+                    agent._vprint(
+                        f"{agent.log_prefix}   💡 GitHub Models free tier (models.inference.ai.azure.com) caps every",
+                        force=True,
+                    )
+                    agent._vprint(
+                        f"{agent.log_prefix}      request at ~8K tokens. Janus' system prompt + tool schemas baseline",
+                        force=True,
+                    )
+                    agent._vprint(
+                        f"{agent.log_prefix}      exceeds that floor, so this endpoint cannot run an agentic loop.",
+                        force=True,
+                    )
+                    agent._vprint(
+                        f"{agent.log_prefix}      Use the `copilot` provider with a Copilot subscription token (`janus",
+                        force=True,
+                    )
+                    agent._vprint(
+                        f"{agent.log_prefix}      setup` → GitHub Copilot), or pick any other provider.",
+                        force=True,
+                    )
+
+                # Check for context-length errors BEFORE generic 4xx handler.
+                # The classifier detects context overflow from: explicit error
+                # messages, generic 400 + large session heuristic (#1630), and
+                # server disconnect + large session pattern (#2153).
+                is_context_length_error = (
+                    classified.reason == FailoverReason.context_overflow
+                )
+
+                if is_payload_too_large or is_context_length_error:
+                    _shrink = _shrink_request(
+                        agent, messages, active_system_prompt, conversation_history,
+                        compression_attempts,
+                        max_compression_attempts=max_compression_attempts,
+                        compress_turn=_compress_turn, system_message=system_message,
+                        approx_tokens=approx_tokens, task_id=effective_task_id,
+                        api_call_count=api_call_count, error_msg=error_msg,
+                        payload_too_large=is_payload_too_large,
+                    )
+                    (
+                        _result, restart_with_compressed_messages, messages,
+                        active_system_prompt, conversation_history, compression_attempts,
+                    ) = _shrink
+                    if _result is not None:
+                        return _result
+                    break
+
+                if _is_client_error(api_error, classified, is_context_length_error):
+                    # Try fallback before aborting — a different provider may
+                    # not have the same issue (rate limit, auth, etc.). Only
+                    # announce the attempt when a fallback chain actually
+                    # exists; otherwise "trying fallback..." is a lie and the
+                    # session looks like it's recovering when it's about to
+                    # abort silently (#35314, #17446).
+                    if agent._has_pending_fallback():
+                        if classified.reason == FailoverReason.content_policy_blocked:
+                            agent._buffer_status("⚠️ Provider safety filter blocked this request — trying fallback...")
+                        else:
+                            agent._buffer_status(f"⚠️ Non-retryable error (HTTP {status_code}) — trying fallback...")
+                    if agent._try_activate_fallback():
+                        retry_count = 0
+                        compression_attempts = 0
+                        primary_recovery_attempted = False
+                        continue
+                    return _give_up_on_client_error(
+                        agent, api_error, classified, api_kwargs, api_messages, messages,
+                        conversation_history, status_code=status_code,
+                        provider=_provider, base_url=_base, model=_model,
+                        approx_tokens=approx_tokens, api_call_count=api_call_count,
+                    )
+
+                if retry_count >= max_retries:
+                    # Before falling back, try rebuilding the primary
+                    # client once for transient transport errors (stale
+                    # connection pool, TCP reset).  Only attempted once
+                    # per API call block.
+                    if not primary_recovery_attempted and agent._try_recover_primary_transport(
+                        api_error, retry_count=retry_count, max_retries=max_retries,
+                    ):
+                        primary_recovery_attempted = True
+                        retry_count = 0
+                        continue
+                    # Try fallback before giving up entirely
+                    if agent._has_pending_fallback():
+                        agent._buffer_status(f"⚠️ Max retries ({max_retries}) exhausted — trying fallback...")
+                    if agent._try_activate_fallback():
+                        retry_count = 0
+                        compression_attempts = 0
+                        primary_recovery_attempted = False
+                        continue
+                    # Provider outage: wait it out in bounded, visible
+                    # cycles (agent.auto_recovery_cycles) before giving up.
+                    if (
+                        classified.reason in _OUTAGE_REASONS
+                        and recovery_cycles_used < getattr(agent, "_auto_recovery_cycles", 0)
+                    ):
+                        recovery_cycles_used += 1
+                        _result = _wait_out_outage(
+                            agent, api_error, classified, messages, conversation_history,
+                            recovery_cycles_used=recovery_cycles_used,
+                            api_call_count=api_call_count,
+                        )
+                        if _result is not None:
+                            return _result
+                        # The primary (or an earlier fallback) may be the
+                        # one that came back: start the chain over.
+                        agent._restore_primary_runtime()
+                        retry_count = 0
+                        compression_attempts = 0
+                        primary_recovery_attempted = False
+                        continue
+                    return _give_up_after_retries(
+                        agent, api_error, classified, api_kwargs, api_messages, messages,
+                        conversation_history, is_rate_limited=is_rate_limited,
+                        max_retries=max_retries, error_msg=error_msg,
+                        provider=_provider, base_url=_base, model=_model,
+                        approx_tokens=approx_tokens, api_call_count=api_call_count,
+                    )
+
+                _result = _wait_to_retry(
+                    agent, api_error, messages, conversation_history,
+                    is_rate_limited=is_rate_limited, retry_count=retry_count,
+                    max_retries=max_retries, api_call_count=api_call_count,
+                )
+                if _result is not None:
+                    return _result
         
         # If the API call was interrupted, skip response processing
-        if turn.interrupted:
-            turn.exit_reason = "interrupted_during_api_call"
+        if interrupted:
+            _turn_exit_reason = "interrupted_during_api_call"
             break
 
-        if call.compressed:
-            turn.api_call_count -= 1
+        if restart_with_compressed_messages:
+            api_call_count -= 1
             agent.iteration_budget.refund()
             # Count compression restarts toward the retry limit to prevent
             # infinite loops when compression reduces messages but not enough
             # to fit the context window.
-            call.retry_count += 1
-            call.compressed = False
+            retry_count += 1
+            restart_with_compressed_messages = False
             continue
 
-        if call.cut_off:
-            _raise_output_cap(agent, turn, call)
+        if restart_with_length_continuation:
+            # Progressively boost the output token budget on each retry.
+            # Retry 1 → 2× base, retry 2 → 3× base, capped at 32 768.
+            # Applies to all providers via _ephemeral_max_output_tokens.
+            # If the original request already used a larger provider/model
+            # default budget, keep that floor so continuation retries do
+            # not accidentally downshift to a much smaller cap.
+            _boost_base = agent.max_tokens if agent.max_tokens else 4096
+            _boost = _boost_base * (truncation.text_retries + 1)
+            _requested_cap = agent._requested_output_cap_from_api_kwargs(api_kwargs)
+            if _requested_cap is not None:
+                _boost = max(_boost, _requested_cap)
+            _boost_cap = max(32768, _requested_cap or 0)
+            agent._ephemeral_max_output_tokens = min(_boost, _boost_cap)
             continue
 
         # Guard: if all retries exhausted without a successful response
         # (e.g. repeated context-length errors that exhausted retry_count),
         # the `response` variable is still None. Break out cleanly.
-        if call.response is None:
-            turn.exit_reason = "all_retries_exhausted_no_response"
+        if response is None:
+            _turn_exit_reason = "all_retries_exhausted_no_response"
             print(f"{agent.log_prefix}❌ All API retries exhausted with no successful response.")
-            agent._persist_session(turn.messages, turn.conversation_history)
+            agent._persist_session(messages, conversation_history)
             break
 
         try:
-            step = _handle_reply(agent, turn, call)
-            if step is _AGAIN:
-                continue
-            if step is _LEAVE:
-                break
-            return step
+            assistant_message, finish_reason = _normalize_reply(agent, response)
 
+            _report_reply(
+                agent, response, assistant_message, finish_reason, api_messages,
+                task_id=effective_task_id, turn_id=turn_id,
+                api_request_id=api_request_id, api_call_count=api_call_count,
+                api_duration=api_duration, api_start_time=api_start_time,
+            )
+
+            # Check for incomplete <REASONING_SCRATCHPAD> (opened but never closed)
+            # This means the model ran out of output tokens mid-reasoning — retry up to 2 times
+            if has_incomplete_scratchpad(assistant_message.content or ""):
+                _result = _retry_incomplete_scratchpad(
+                    agent, messages, conversation_history,
+                    task_id=effective_task_id, api_call_count=api_call_count,
+                )
+                if _result is not None:
+                    return _result
+                continue
+            
+            # Reset incomplete scratchpad counter on clean response
+            agent._incomplete_scratchpad_retries = 0
+
+            if agent.api_mode == "codex_responses" and finish_reason == "incomplete":
+                _result = _continue_incomplete_codex(
+                    agent, assistant_message, finish_reason, messages,
+                    conversation_history, api_call_count=api_call_count,
+                )
+                if _result is not None:
+                    return _result
+                continue
+            elif hasattr(agent, "_codex_incomplete_retries"):
+                agent._codex_incomplete_retries = 0
+            
+            # Check for tool calls
+            if assistant_message.tool_calls:
+                if not agent.quiet_mode:
+                    agent._vprint(f"{agent.log_prefix}🔧 Processing {len(assistant_message.tool_calls)} tool call(s)...")
+                
+                if agent.verbose_logging:
+                    for tc in assistant_message.tool_calls:
+                        logging.debug(f"Tool call: {tc.function.name} with args: {tc.function.arguments[:200]}...")
+                
+                invalid_tool_calls = _find_unknown_tools(agent, assistant_message)
+                if invalid_tool_calls:
+                    _result = _refuse_unknown_tools(
+                        agent, assistant_message, finish_reason, invalid_tool_calls,
+                        messages, conversation_history, api_call_count=api_call_count,
+                    )
+                    if _result is not None:
+                        return _result
+                    continue
+                # Reset retry counter on successful tool call validation
+                agent._invalid_tool_retries = 0
+                
+                invalid_json_args = _find_invalid_arguments(assistant_message)
+                if invalid_json_args:
+                    _result = _recover_invalid_tool_json(
+                        agent, assistant_message, finish_reason, invalid_json_args,
+                        messages,
+                        conversation_history, task_id=effective_task_id,
+                        api_call_count=api_call_count,
+                    )
+                    if _result is not None:
+                        return _result
+                    continue
+                
+                # Reset retry counter on successful JSON validation
+                agent._invalid_json_retries = 0
+
+                _record_tool_call_message(agent, assistant_message, finish_reason, messages)
+                agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
+
+                if agent._tool_guardrail_halt_decision is not None:
+                    _turn_exit_reason = "guardrail_halt"
+                    final_response = _halt_on_guardrail(agent, messages)
+                    break
+
+                # Reset per-turn retry counters after successful tool
+                # execution so a single truncation doesn't poison the
+                # entire conversation.
+                truncation.tool_call_retries = 0
+
+                # Signal that a paragraph break is needed before the next
+                # streamed text.  We don't emit it immediately because
+                # multiple consecutive tool iterations would stack up
+                # redundant blank lines.  Instead, _fire_stream_delta()
+                # will prepend a single "\n\n" the next time real text
+                # arrives.
+                agent._stream_needs_break = True
+
+                # Refund the iteration if the ONLY tool(s) called were
+                # execute_code (programmatic tool calling).  These are
+                # cheap RPC-style calls that shouldn't eat the budget.
+                _tc_names = {tc.function.name for tc in assistant_message.tool_calls}
+                if _tc_names == {"execute_code"}:
+                    agent.iteration_budget.refund()
+                
+                _compressor = agent.context_compressor
+                _real_tokens = _context_tokens(agent, messages)
+                if agent.compression_enabled and _compressor.should_compress(_real_tokens):
+                    agent._safe_print("  ⟳ compacting context…")
+                    messages, active_system_prompt = _compress_turn(
+                        messages, system_message,
+                        approx_tokens=agent.context_compressor.last_prompt_tokens,
+                        task_id=effective_task_id,
+                    )
+                    # Compression created a new session — clear history so
+                    # _flush_messages_to_session_db writes compressed messages
+                    # to the new session (see preflight compression comment).
+                    conversation_history = None
+                
+                # Save session log incrementally (so progress is visible even if interrupted)
+                agent._session_messages = messages
+                if getattr(agent, "_flush_db_each_iteration", False):
+                    # Background delegation children stream their transcript
+                    # to the session DB after every tool iteration so another
+                    # process can follow it live. _last_flushed_db_idx keeps
+                    # the exit-path flush from writing these rows twice.
+                    agent._flush_messages_to_session_db(messages, conversation_history)
+
+                # Continue loop for next response
+                continue
+            
+            else:
+                # No tool calls - this is the final response
+                final_response = assistant_message.content or ""
+                
+                # Fix: unmute output when entering the no-tool-call branch
+                # so the user can see empty-response warnings and recovery
+                # status messages.  _mute_post_response was set during a
+                # prior housekeeping tool turn and should not silence the
+                # final response path.
+                agent._mute_post_response = False
+                
+                # Check if response only has think block with no actual content after it
+                if not agent._has_content_after_think_block(final_response):
+                    _ending = _recover_empty_reply(
+                        agent, assistant_message, finish_reason, final_response, messages,
+                    )
+                    if _ending is None:
+                        continue
+                    final_response, _turn_exit_reason, failed = _ending
+                    break
+                
+                # Reset retry counter/signature on successful content
+                agent._empty_content_retries = 0
+                agent._thinking_prefill_retries = 0
+                # Successful content reached — drop any buffered retry
+                # status from earlier failed attempts in this turn.
+                agent._clear_status_buffer()
+
+                if (
+                    agent.api_mode == "codex_responses"
+                    and agent.valid_tool_names
+                    and codex_ack_continuations < 2
+                    and agent._looks_like_codex_intermediate_ack(
+                        user_message=user_message,
+                        assistant_content=final_response,
+                        messages=messages,
+                    )
+                ):
+                    codex_ack_continuations += 1
+                    interim_msg = agent._build_assistant_message(assistant_message, "incomplete")
+                    messages.append(interim_msg)
+                    agent._emit_interim_assistant_message(interim_msg)
+
+                    continue_msg = {
+                        "role": "user",
+                        "content": (
+                            "[System: Continue now. Execute the required tool calls and only "
+                            "send your final answer after completing the task.]"
+                        ),
+                    }
+                    messages.append(continue_msg)
+                    agent._session_messages = messages
+                    continue
+
+                codex_ack_continuations = 0
+
+                if truncation.parts:
+                    final_response = "".join(truncation.parts) + final_response
+                    truncation.parts = []
+                    truncation.text_retries = 0
+                
+                final_response = agent._strip_think_blocks(final_response).strip()
+                
+                final_msg = _record_final_message(agent, assistant_message, finish_reason, messages)
+
+                _check = completion_gate.review(
+                    agent, original_user_message, final_response,
+                    can_continue=(
+                        api_call_count < agent.max_iterations and agent.iteration_budget.remaining > 0
+                    ),
+                )
+                if _check:
+                    agent._emit_interim_assistant_message(final_msg)
+                    agent._stream_needs_break = True
+                    unsent_check = {"role": "user", "content": _check}
+                    messages.append(unsent_check)
+                    completion_gate.send_back(final_msg, final_response)
+                    final_response = None
+                    agent._session_messages = messages
+                    continue
+
+                _turn_exit_reason = f"text_response(finish_reason={finish_reason})"
+                if not agent.quiet_mode:
+                    agent._safe_print(f"🎉 Conversation completed after {api_call_count} OpenAI-compatible API call(s)")
+                break
+            
         except Exception as e:
-            error_msg = _report_loop_error(turn, e)
+            error_msg = f"Error during OpenAI-compatible API call #{api_call_count}: {str(e)}"
+            try:
+                print(f"❌ {error_msg}")
+            except (OSError, ValueError):
+                logger.error(error_msg)
+
+            # Emit the full traceback at ERROR level so it lands in both
+            # agent.log AND errors.log.  Previously this was logged at DEBUG,
+            # which meant intermittent outer-loop failures were unreproducible
+            # — users would see a one-line summary on screen with no way to
+            # recover the call site.  logger.exception() includes the
+            # traceback automatically and emits at ERROR.
+            logger.exception("Outer loop error in API call #%d", api_call_count)
+            
+            _answer_open_tool_calls(messages, error_msg)
 
             # Non-tool errors don't need a synthetic message injected.
             # The error is already printed to the user (line above), and
@@ -5773,16 +5591,109 @@ def _run_conversation_inner(
             # role-alternation invariants.
 
             # If we're near the limit, break to avoid infinite loops
-            if turn.api_call_count >= agent.max_iterations - 1:
-                turn.exit_reason = f"error_near_max_iterations({error_msg[:80]})"
-                turn.final_response = f"I apologize, but I encountered repeated errors: {error_msg}"
-                turn.failed = True
+            if api_call_count >= agent.max_iterations - 1:
+                _turn_exit_reason = f"error_near_max_iterations({error_msg[:80]})"
+                final_response = f"I apologize, but I encountered repeated errors: {error_msg}"
+                failed = True
                 # Append as assistant so the history stays valid for
                 # session resume (avoids consecutive user messages).
-                turn.messages.append({"role": "assistant", "content": turn.final_response})
+                messages.append({"role": "assistant", "content": final_response})
                 break
+    
+    if rejected_reply := _unanswered_reply(agent, completion_gate, messages):
+        final_response = rejected_reply
+        stopped = interrupted or _turn_exit_reason == "cost_budget_exhausted"
+        if not stopped:
+            failed = False
+            _turn_exit_reason = "text_response(check_unanswered)"
+    else:
+        stopped = False
 
-    return _finish_turn(agent, turn)
+    if final_response is None and (
+        api_call_count >= agent.max_iterations
+        or agent.iteration_budget.remaining <= 0
+    ):
+        _turn_exit_reason = f"max_iterations_reached({api_call_count}/{agent.max_iterations})"
+        final_response = _summarize_over_budget(agent, messages, api_call_count)
+        if getattr(agent, "_iteration_summary_failed", False):
+            # No summary came back: final_response is the fallback/error
+            # text, not an answer.
+            failed = True
+
+
+    # Determine if conversation completed successfully
+    completed = (
+        final_response is not None
+        and api_call_count < agent.max_iterations
+        and not failed
+        and not stopped
+    )
+
+    # Save trajectory if enabled.  ``user_message`` may be a multimodal
+    # list of parts; the trajectory format wants a plain string.
+    agent._save_trajectory(messages, _summarize_user_message_for_log(user_message), completed)
+
+    # Clean up VM and browser for this task after conversation completes
+    agent._cleanup_task_resources(effective_task_id)
+
+    # Persist session to both JSON log and SQLite only after private retry
+    # scaffolding has been removed. Otherwise a later user "continue" turn
+    # can replay assistant("(empty)") / recovery nudges and fall into the
+    # same empty-response loop again.
+    agent._drop_trailing_empty_response_scaffolding(messages)
+    agent._persist_session(messages, conversation_history)
+
+    _log_turn_end(
+        agent, messages, final_response, exit_reason=_turn_exit_reason,
+        interrupted=interrupted, api_call_count=api_call_count,
+    )
+
+    final_response = _add_notices(
+        agent, final_response, exit_reason=_turn_exit_reason, interrupted=interrupted,
+    )
+
+    final_response, _response_transformed = _run_reply_hooks(
+        agent, messages, final_response, original_user_message,
+        interrupted=interrupted, task_id=effective_task_id, turn_id=turn_id,
+    )
+
+    result = _turn_result(
+        agent, messages, final_response, api_call_count=api_call_count,
+        completed=completed, exit_reason=_turn_exit_reason, failed=failed,
+        interrupted=interrupted, response_transformed=_response_transformed,
+    )
+    _verification = completion_gate.result()
+    if _verification is not None:
+        result["verification"] = _verification
+    if agent._tool_guardrail_halt_decision is not None:
+        result["guardrail"] = agent._tool_guardrail_halt_decision.to_metadata()
+    # If a /steer landed after the final assistant turn (no more tool
+    # batches to drain into), hand it back to the caller so it can be
+    # delivered as the next user turn instead of being silently lost.
+    _leftover_steer = agent._drain_pending_steer()
+    if _leftover_steer:
+        result["pending_steer"] = _leftover_steer
+    agent._response_was_previewed = False
+    
+    # Include interrupt message if one triggered the interrupt
+    if interrupted and agent._interrupt_message:
+        result["interrupt_message"] = agent._interrupt_message
+    
+    # Clear interrupt state after handling
+    agent.clear_interrupt()
+
+    # Clear stream callback so it doesn't leak into future calls
+    agent._stream_callback = None
+
+    _after_turn(
+        agent, messages, final_response, original_user_message,
+        completed=completed, interrupted=interrupted,
+        review_memory=_should_review_memory,
+        task_id=effective_task_id, turn_id=turn_id,
+    )
+
+    return result
+
 
 
 __all__ = ["run_conversation"]
