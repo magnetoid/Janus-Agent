@@ -13191,41 +13191,8 @@ def _try_termux_fast_tui_launch() -> bool:
     return True
 
 
-def main():
-    """Main entry point for janus CLI."""
-    # Cosmetic: make the process show up as 'janus' instead of 'python3.11'
-    # in ps/top/htop.  Non-fatal — just a nicer UX.
-    _set_process_title()
-
-    # Force UTF-8 stdio on Windows before anything prints.  No-op elsewhere.
-    try:
-        from janus_cli.stdio import configure_windows_stdio
-        configure_windows_stdio()
-    except Exception:
-        pass
-
-    # Sweep stale ``janus.exe.old.*`` quarantine files left by previous
-    # ``janus update`` runs on Windows. Silent no-op on non-Windows or when
-    # there's nothing to clean. See ``_quarantine_running_janus_exe``.
-    try:
-        _cleanup_quarantined_exes()
-    except Exception:
-        pass
-
-    # Discover built-in tools explicitly now that we removed the import-time side effect
-    from tools.registry import discover_builtin_tools
-    discover_builtin_tools()
-
-    if _try_termux_fast_tui_launch():
-        return
-    if _try_termux_fast_cli_launch():
-        return
-
-    from janus_cli._parser import build_top_level_parser
-
-    parser, subparsers, chat_parser = build_top_level_parser()
-    chat_parser.set_defaults(func=cmd_chat)
-
+def _register_model_command(subparsers):
+    """Add `janus model` to the command line."""
     # =========================================================================
     # model command
     # =========================================================================
@@ -13288,6 +13255,9 @@ def main():
     )
     model_parser.set_defaults(func=cmd_model)
 
+
+def _register_fallback_command(subparsers):
+    """Add `janus fallback` to the command line."""
     # =========================================================================
     # fallback command — manage the fallback provider chain
     # =========================================================================
@@ -13328,6 +13298,9 @@ def main():
     )
     fallback_parser.set_defaults(func=cmd_fallback)
 
+
+def _register_secrets_command(subparsers):
+    """Add `janus secrets` to the command line."""
     # =========================================================================
     # secrets command — external secret managers (currently: Bitwarden)
     # =========================================================================
@@ -13364,6 +13337,9 @@ def main():
 
     secrets_parser.set_defaults(func=_dispatch_secrets)
 
+
+def _register_migrate_command(subparsers):
+    """Add `janus migrate` to the command line."""
     # =========================================================================
     # migrate command
     # =========================================================================
@@ -13449,6 +13425,9 @@ def main():
 
     migrate_parser.set_defaults(func=cmd_migrate)
 
+
+def _register_gateway_command(subparsers):
+    """Add `janus gateway` and `janus proxy` to the command line."""
     # =========================================================================
     # gateway command
     # =========================================================================
@@ -13717,6 +13696,9 @@ def main():
         # failure break the CLI overall.
         logger.debug("LSP CLI registration failed: %s", _lsp_err)
 
+
+def _register_setup_command(subparsers):
+    """Add `janus setup` to the command line."""
     # =========================================================================
     # setup command
     # =========================================================================
@@ -13756,6 +13738,9 @@ def main():
     )
     setup_parser.set_defaults(func=cmd_setup)
 
+
+def _register_postinstall_command(subparsers):
+    """Add `janus postinstall` to the command line."""
     # =========================================================================
     # postinstall command
     # =========================================================================
@@ -13767,6 +13752,9 @@ def main():
     )
     postinstall_parser.set_defaults(func=cmd_postinstall)
 
+
+def _register_whatsapp_command(subparsers):
+    """Add `janus whatsapp` to the command line."""
     # =========================================================================
     # whatsapp command
     # =========================================================================
@@ -13777,6 +13765,9 @@ def main():
     )
     whatsapp_parser.set_defaults(func=cmd_whatsapp)
 
+
+def _register_slack_command(subparsers):
+    """Add `janus slack` to the command line."""
     # =========================================================================
     # slack command
     # =========================================================================
@@ -13831,6 +13822,9 @@ def main():
     from janus_cli.send_cmd import register_send_subparser
     register_send_subparser(subparsers)
 
+
+def _register_logout_command(subparsers):
+    """Add `janus logout` to the command line."""
     # =========================================================================
     # logout command
     # =========================================================================
@@ -13847,6 +13841,9 @@ def main():
     )
     logout_parser.set_defaults(func=cmd_logout)
 
+
+def _register_auth_command(subparsers):
+    """Add `janus auth` to the command line."""
     auth_parser = subparsers.add_parser(
         "auth",
         help="Manage pooled provider credentials",
@@ -13942,6 +13939,9 @@ def main():
     )
     auth_parser.set_defaults(func=cmd_auth)
 
+
+def _register_status_command(subparsers):
+    """Add `janus status` to the command line."""
     # =========================================================================
     # status command
     # =========================================================================
@@ -13958,6 +13958,9 @@ def main():
     )
     status_parser.set_defaults(func=cmd_status)
 
+
+def _register_cron_command(subparsers):
+    """Add `janus cron` to the command line."""
     # =========================================================================
     # cron command
     # =========================================================================
@@ -14117,6 +14120,9 @@ def main():
     _add_accept_hooks_flag(cron_parser)
     cron_parser.set_defaults(func=cmd_cron)
 
+
+def _register_webhook_command(subparsers):
+    """Add `janus webhook` to the command line."""
     # =========================================================================
     # webhook command
     # =========================================================================
@@ -14189,6 +14195,9 @@ def main():
     kanban_parser = _build_kanban_parser(subparsers)
     kanban_parser.set_defaults(func=cmd_kanban)
 
+
+def _register_hooks_command(subparsers):
+    """Add `janus hooks` to the command line."""
     # =========================================================================
     # hooks command — shell-hook inspection and management
     # =========================================================================
@@ -14256,6 +14265,9 @@ def main():
 
     hooks_parser.set_defaults(func=cmd_hooks)
 
+
+def _register_doctor_command(subparsers):
+    """Add `janus doctor` to the command line."""
     # =========================================================================
     # doctor command
     # =========================================================================
@@ -14279,6 +14291,9 @@ def main():
     )
     doctor_parser.set_defaults(func=cmd_doctor)
 
+
+def _register_security_command(subparsers):
+    """Add `janus security` to the command line."""
     # =========================================================================
     # security command — on-demand supply-chain audit
     # =========================================================================
@@ -14356,6 +14371,9 @@ def main():
     audit_parser.set_defaults(func=cmd_security)
     security_parser.set_defaults(func=cmd_security)
 
+
+def _register_dump_command(subparsers):
+    """Add `janus dump` to the command line."""
     # =========================================================================
     # dump command
     # =========================================================================
@@ -14372,6 +14390,9 @@ def main():
     )
     dump_parser.set_defaults(func=cmd_dump)
 
+
+def _register_debug_command(subparsers):
+    """Add `janus debug` to the command line."""
     # =========================================================================
     # debug command
     # =========================================================================
@@ -14436,6 +14457,9 @@ Examples:
     )
     debug_parser.set_defaults(func=cmd_debug)
 
+
+def _register_backup_command(subparsers):
+    """Add `janus backup` to the command line."""
     # =========================================================================
     # backup command
     # =========================================================================
@@ -14478,6 +14502,9 @@ Examples:
     )
     backup_parser.set_defaults(func=cmd_backup)
 
+
+def _register_checkpoints_command(subparsers):
+    """Add `janus checkpoints` to the command line."""
     # =========================================================================
     # checkpoints command
     # =========================================================================
@@ -14492,6 +14519,9 @@ Examples:
     from janus_cli.checkpoints import register_cli as _register_checkpoints_cli
     _register_checkpoints_cli(checkpoints_parser)
 
+
+def _register_import_command(subparsers):
+    """Add `janus import` to the command line."""
     # =========================================================================
     # import command
     # =========================================================================
@@ -14515,6 +14545,9 @@ Examples:
     )
     import_parser.set_defaults(func=cmd_import)
 
+
+def _register_config_command(subparsers):
+    """Add `janus config` to the command line."""
     # =========================================================================
     # config command
     # =========================================================================
@@ -14563,6 +14596,9 @@ Examples:
 
     config_parser.set_defaults(func=cmd_config)
 
+
+def _register_pairing_command(subparsers):
+    """Add `janus pairing` to the command line."""
     # =========================================================================
     # pairing command
     # =========================================================================
@@ -14596,6 +14632,9 @@ Examples:
 
     pairing_parser.set_defaults(func=cmd_pairing)
 
+
+def _register_skills_command(subparsers):
+    """Add `janus skills` to the command line."""
     # =========================================================================
     # skills command
     # =========================================================================
@@ -14965,6 +15004,9 @@ Examples:
 
     skills_parser.set_defaults(func=cmd_skills)
 
+
+def _register_bundles_command(subparsers):
+    """Add `janus bundles` to the command line."""
     # =========================================================================
     # bundles command — skill bundles (alias /<name> for multiple skills)
     # =========================================================================
@@ -14981,6 +15023,9 @@ Examples:
     _bundles_register(bundles_parser)
     bundles_parser.set_defaults(func=bundles_command)
 
+
+def _register_plugins_command(subparsers):
+    """Add `janus plugins` to the command line."""
     # =========================================================================
     # plugins command
     # =========================================================================
@@ -15078,6 +15123,9 @@ Examples:
 
     plugins_parser.set_defaults(func=cmd_plugins)
 
+
+def _register_plugin_command(subparsers):
+    """Add the plugins' own commands to the command line."""
     # =========================================================================
     # Plugin CLI commands — dynamically registered by memory/general plugins.
     # Plugins provide a register_cli(subparser) function that builds their
@@ -15123,6 +15171,9 @@ Examples:
         except Exception as _exc:
             logging.getLogger(__name__).debug("Plugin CLI discovery failed: %s", _exc)
 
+
+def _register_curator_command(subparsers):
+    """Add `janus curator` to the command line."""
     # =========================================================================
     # curator command — background skill maintenance
     # =========================================================================
@@ -15144,6 +15195,9 @@ Examples:
     except Exception as _exc:
         logging.getLogger(__name__).debug("curator CLI wiring failed: %s", _exc)
 
+
+def _register_evals_command(subparsers):
+    """Add `janus evals` to the command line."""
     # =========================================================================
     # evals command — agent behavior regression checks
     # =========================================================================
@@ -15164,6 +15218,9 @@ Examples:
     except Exception as _exc:
         logging.getLogger(__name__).debug("evals CLI wiring failed: %s", _exc)
 
+
+def _register_contribute_command(subparsers):
+    """Add `janus contribute` to the command line."""
     # =========================================================================
     # contribute command — Janus fixes one bug of its own, on a local branch
     # =========================================================================
@@ -15180,6 +15237,9 @@ Examples:
 
     _register_contribute_cli(contribute_parser)
 
+
+def _register_consensus_command(subparsers):
+    """Add `janus consensus` to the command line."""
     # =========================================================================
     # consensus command (smart model routing)
     # =========================================================================
@@ -15200,6 +15260,9 @@ Examples:
     except Exception as _exc:
         logging.getLogger(__name__).debug("consensus CLI wiring failed: %s", _exc)
 
+
+def _register_memory_command(subparsers):
+    """Add `janus memory` to the command line."""
     # =========================================================================
     # memory command
     # =========================================================================
@@ -15455,6 +15518,9 @@ Examples:
 
     memory_parser.set_defaults(func=cmd_memory)
 
+
+def _register_aspire_command(subparsers):
+    """Add `janus aspire` to the command line."""
     # =========================================================================
     # aspire command — long-horizon goals Janus holds + proactively checks in on
     # =========================================================================
@@ -15560,6 +15626,9 @@ Examples:
 
     aspire_parser.set_defaults(func=cmd_aspire)
 
+
+def _register_models_command(subparsers):
+    """Add `janus models` to the command line."""
     # =========================================================================
     # models command — model-strengths intelligence (best model per task)
     # =========================================================================
@@ -15609,6 +15678,9 @@ Examples:
 
     models_parser.set_defaults(func=cmd_models)
 
+
+def _register_interest_command(subparsers):
+    """Add `janus interest` to the command line."""
     # =========================================================================
     # interest command — interest-driven self-learning (keep up with your field)
     # =========================================================================
@@ -15699,6 +15771,9 @@ Examples:
 
     interest_parser.set_defaults(func=cmd_interest)
 
+
+def _register_workflow_command(subparsers):
+    """Add `janus workflow` to the command line."""
     # =========================================================================
     # workflow command — declarative multi-step orchestration
     # =========================================================================
@@ -15806,6 +15881,9 @@ Examples:
 
     workflow_parser.set_defaults(func=cmd_workflow)
 
+
+def _register_learning_command(subparsers):
+    """Add `janus learning` to the command line."""
     # =========================================================================
     # learning command — self-learning reinforcement metrics
     # =========================================================================
@@ -16015,6 +16093,9 @@ Examples:
 
     learning_parser.set_defaults(func=cmd_learning)
 
+
+def _register_delegation_command(subparsers):
+    """Add `janus delegation` to the command line."""
     # =========================================================================
     # delegation command — named subagent profiles (delegation.profiles)
     # =========================================================================
@@ -16051,6 +16132,9 @@ Examples:
 
     delegation_parser.set_defaults(func=cmd_delegation)
 
+
+def _register_autonomy_command(subparsers):
+    """Add `janus autonomy` to the command line."""
     # =========================================================================
     # autonomy command — the safety floor: kill switch + rolling spend view
     # =========================================================================
@@ -16104,6 +16188,9 @@ Examples:
 
     autonomy_parser.set_defaults(func=cmd_autonomy)
 
+
+def _register_delegations_command(subparsers):
+    """Add `janus delegations` to the command line."""
     # =========================================================================
     # delegations command — background delegate_task children
     # =========================================================================
@@ -16130,6 +16217,9 @@ Examples:
 
     delegations_parser.set_defaults(func=cmd_delegations)
 
+
+def _register_self_improve_command(subparsers):
+    """Add `janus self-improve` to the command line."""
     # =========================================================================
     # self-improve command — human-in-the-loop review of the agent's proposed
     # variants of its own skills/prompts/policies (DGM-lite, move 9)
@@ -16327,6 +16417,9 @@ Examples:
 
     si_parser.set_defaults(func=cmd_self_improve)
 
+
+def _register_team_command(subparsers):
+    """Add `janus team` to the command line."""
     # =========================================================================
     # team command — shared team memory (common knowledge across assistants)
     # =========================================================================
@@ -16392,6 +16485,9 @@ Examples:
 
     team_parser.set_defaults(func=cmd_team)
 
+
+def _register_persona_command(subparsers):
+    """Add `janus persona` to the command line."""
     # =========================================================================
     # persona command — A/B telemetry + recommender over agent.personalities
     # =========================================================================
@@ -16436,6 +16532,9 @@ Examples:
 
     persona_parser.set_defaults(func=cmd_persona)
 
+
+def _register_sleep_command(subparsers):
+    """Add `janus sleep` to the command line."""
     # =========================================================================
     # sleep command — offline memory consolidation
     # =========================================================================
@@ -16528,6 +16627,9 @@ Examples:
 
     sleep_parser.set_defaults(func=cmd_sleep)
 
+
+def _register_corpus_command(subparsers):
+    """Add `janus corpus` to the command line."""
     # =========================================================================
     # corpus command — agentic RAG over a registered corpus
     # =========================================================================
@@ -16579,6 +16681,9 @@ Examples:
 
     corpus_parser.set_defaults(func=cmd_corpus)
 
+
+def _register_tools_command(subparsers):
+    """Add `janus tools` to the command line."""
     # =========================================================================
     # tools command
     # =========================================================================
@@ -16682,6 +16787,9 @@ Examples:
 
     tools_parser.set_defaults(func=cmd_tools)
 
+
+def _register_computer_use_command(subparsers):
+    """Add `janus computer-use` to the command line."""
     # =========================================================================
     # computer-use command — manage Computer Use (cua-driver) on macOS
     # =========================================================================
@@ -16751,6 +16859,10 @@ Examples:
         computer_use_parser.print_help()
 
     computer_use_parser.set_defaults(func=cmd_computer_use)
+
+
+def _register_mcp_command(subparsers):
+    """Add `janus mcp` to the command line."""
     # =========================================================================
     # mcp command — manage MCP server connections
     # =========================================================================
@@ -16850,6 +16962,9 @@ Examples:
 
     mcp_parser.set_defaults(func=cmd_mcp)
 
+
+def _register_sessions_command(subparsers):
+    """Add `janus sessions` to the command line."""
     # =========================================================================
     # sessions command
     # =========================================================================
@@ -17128,6 +17243,9 @@ Examples:
     # =========================================================================
     _add_insights_parser(subparsers)
 
+
+def _register_usage_command(subparsers):
+    """Add `janus usage` to the command line."""
     # =========================================================================
     # usage command
     # =========================================================================
@@ -17150,6 +17268,9 @@ Examples:
 
     usage_parser.set_defaults(func=cmd_usage)
 
+
+def _register_claw_command(subparsers):
+    """Add `janus claw` to the command line."""
     # =========================================================================
     # claw command (OpenClaw migration)
     # =========================================================================
@@ -17239,12 +17360,18 @@ Examples:
 
     claw_parser.set_defaults(func=cmd_claw)
 
+
+def _register_version_command(subparsers):
+    """Add `janus version` to the command line."""
     # =========================================================================
     # version command
     # =========================================================================
     version_parser = subparsers.add_parser("version", help="Show version information")
     version_parser.set_defaults(func=cmd_version)
 
+
+def _register_update_command(subparsers):
+    """Add `janus update` to the command line."""
     # =========================================================================
     # update command
     # =========================================================================
@@ -17321,6 +17448,9 @@ Examples:
     )
     update_parser.set_defaults(func=cmd_update)
 
+
+def _register_uninstall_command(subparsers):
+    """Add `janus uninstall` to the command line."""
     # =========================================================================
     # uninstall command
     # =========================================================================
@@ -17350,6 +17480,9 @@ Examples:
     )
     uninstall_parser.set_defaults(func=cmd_uninstall)
 
+
+def _register_acp_command(subparsers):
+    """Add `janus acp` to the command line."""
     # =========================================================================
     # acp command
     # =========================================================================
@@ -17414,6 +17547,9 @@ Examples:
 
     acp_parser.set_defaults(func=cmd_acp)
 
+
+def _register_profile_command(subparsers):
+    """Add `janus profile` to the command line."""
     # =========================================================================
     # profile command
     # =========================================================================
@@ -17612,6 +17748,9 @@ Examples:
 
     profile_parser.set_defaults(func=cmd_profile)
 
+
+def _register_completion_command(subparsers, parser):
+    """Add `janus completion` to the command line."""
     # =========================================================================
     # completion command
     # =========================================================================
@@ -17628,6 +17767,9 @@ Examples:
     )
     completion_parser.set_defaults(func=lambda args: cmd_completion(args, parser))
 
+
+def _register_dashboard_command(subparsers):
+    """Add `janus dashboard` to the command line."""
     # =========================================================================
     # dashboard command
     # =========================================================================
@@ -17692,6 +17834,9 @@ Examples:
     )
     dashboard_parser.set_defaults(func=cmd_dashboard)
 
+
+def _register_desktop_command(subparsers):
+    """Add `janus desktop` to the command line."""
     # =========================================================================
     # desktop (a.k.a. gui) command
     #
@@ -17751,6 +17896,9 @@ Examples:
     )
     gui_parser.set_defaults(func=cmd_gui)
 
+
+def _register_logs_command(subparsers):
+    """Add `janus logs` to the command line."""
     # =========================================================================
     # logs command
     # =========================================================================
@@ -17816,6 +17964,9 @@ Examples:
     )
     logs_parser.set_defaults(func=cmd_logs)
 
+
+def _register_prompt_size_command(subparsers):
+    """Add `janus prompt-size` to the command line."""
     # =========================================================================
     # prompt-size command
     # =========================================================================
@@ -17859,6 +18010,106 @@ Examples:
         # Unreachable: os.execvp never returns on success (process is replaced)
         # and raises OSError on failure (which propagates as a traceback).
         sys.exit(1)
+
+
+
+def main():
+    """Main entry point for janus CLI."""
+    # Cosmetic: make the process show up as 'janus' instead of 'python3.11'
+    # in ps/top/htop.  Non-fatal — just a nicer UX.
+    _set_process_title()
+
+    # Force UTF-8 stdio on Windows before anything prints.  No-op elsewhere.
+    try:
+        from janus_cli.stdio import configure_windows_stdio
+        configure_windows_stdio()
+    except Exception:
+        pass
+
+    # Sweep stale ``janus.exe.old.*`` quarantine files left by previous
+    # ``janus update`` runs on Windows. Silent no-op on non-Windows or when
+    # there's nothing to clean. See ``_quarantine_running_janus_exe``.
+    try:
+        _cleanup_quarantined_exes()
+    except Exception:
+        pass
+
+    # Discover built-in tools explicitly now that we removed the import-time side effect
+    from tools.registry import discover_builtin_tools
+    discover_builtin_tools()
+
+    if _try_termux_fast_tui_launch():
+        return
+    if _try_termux_fast_cli_launch():
+        return
+
+    from janus_cli._parser import build_top_level_parser
+
+    parser, subparsers, chat_parser = build_top_level_parser()
+    chat_parser.set_defaults(func=cmd_chat)
+
+    _register_model_command(subparsers)
+    _register_fallback_command(subparsers)
+    _register_secrets_command(subparsers)
+    _register_migrate_command(subparsers)
+    _register_gateway_command(subparsers)
+    _register_setup_command(subparsers)
+    _register_postinstall_command(subparsers)
+    _register_whatsapp_command(subparsers)
+    _register_slack_command(subparsers)
+    _register_logout_command(subparsers)
+    _register_auth_command(subparsers)
+    _register_status_command(subparsers)
+    _register_cron_command(subparsers)
+    _register_webhook_command(subparsers)
+    _register_hooks_command(subparsers)
+    _register_doctor_command(subparsers)
+    _register_security_command(subparsers)
+    _register_dump_command(subparsers)
+    _register_debug_command(subparsers)
+    _register_backup_command(subparsers)
+    _register_checkpoints_command(subparsers)
+    _register_import_command(subparsers)
+    _register_config_command(subparsers)
+    _register_pairing_command(subparsers)
+    _register_skills_command(subparsers)
+    _register_bundles_command(subparsers)
+    _register_plugins_command(subparsers)
+    _register_plugin_command(subparsers)
+    _register_curator_command(subparsers)
+    _register_evals_command(subparsers)
+    _register_contribute_command(subparsers)
+    _register_consensus_command(subparsers)
+    _register_memory_command(subparsers)
+    _register_aspire_command(subparsers)
+    _register_models_command(subparsers)
+    _register_interest_command(subparsers)
+    _register_workflow_command(subparsers)
+    _register_learning_command(subparsers)
+    _register_delegation_command(subparsers)
+    _register_autonomy_command(subparsers)
+    _register_delegations_command(subparsers)
+    _register_self_improve_command(subparsers)
+    _register_team_command(subparsers)
+    _register_persona_command(subparsers)
+    _register_sleep_command(subparsers)
+    _register_corpus_command(subparsers)
+    _register_tools_command(subparsers)
+    _register_computer_use_command(subparsers)
+    _register_mcp_command(subparsers)
+    _register_sessions_command(subparsers)
+    _register_usage_command(subparsers)
+    _register_claw_command(subparsers)
+    _register_version_command(subparsers)
+    _register_update_command(subparsers)
+    _register_uninstall_command(subparsers)
+    _register_acp_command(subparsers)
+    _register_profile_command(subparsers)
+    _register_completion_command(subparsers, parser)
+    _register_dashboard_command(subparsers)
+    _register_desktop_command(subparsers)
+    _register_logs_command(subparsers)
+    _register_prompt_size_command(subparsers)
 
     _processed_argv = _coalesce_session_name_args(sys.argv[1:])
 
