@@ -241,7 +241,6 @@ tools/page_memory_tool.py
 tools/plan_tool.py
 tools/process_registry.py
 tools/registry.py
-tools/send_message_tool.py
 tools/session_search_tool.py
 tools/skill_manager_tool.py
 tools/skill_usage.py
