@@ -122,12 +122,10 @@ janus_cli/main.py::_register_gateway_command
 janus_cli/main.py::_register_learning_command
 janus_cli/main.py::_register_memory_command
 janus_cli/main.py::_register_sessions_command
-janus_cli/main.py::_register_skills_command
 janus_cli/main.py::_session_browse_picker
 janus_cli/main.py::cmd_chat
 janus_cli/main.py::cmd_whatsapp
 janus_cli/main.py::main
-janus_cli/main.py::select_provider_and_model
 janus_cli/model_switch.py::list_authenticated_providers
 janus_cli/model_switch.py::switch_model
 janus_cli/models.py::validate_requested_model
