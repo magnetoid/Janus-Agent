@@ -24,7 +24,7 @@ scripts/run_tests.sh -- -v --tb=long                  # pass-through pytest args
 
 # Lint / typecheck (dev extra)
 ruff check .                         # only PLW1514 (unspecified-encoding) is enforced repo-wide
-ty check                             # type checker (config in pyproject [tool.ty])
+python scripts/check_type_errors.py  # type checker; files not in scripts/type_errors.txt must pass
 
 # Run the agent
 python run_agent.py --help
