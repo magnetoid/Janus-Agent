@@ -11,6 +11,7 @@ import logging
 import os
 import re
 import ssl
+import sys
 import time
 from email.utils import formatdate
 
@@ -485,6 +486,45 @@ def _maybe_skip_cron_duplicate_send(platform_name: str, chat_id: str, thread_id:
     }
 
 
+# A live send that takes longer than this is given up on (cron uses the same).
+_LIVE_SEND_TIMEOUT_S = 60.0
+
+
+def _running_gateway():
+    """The GatewayRunner of this process, or None when no gateway runs in it."""
+    module = sys.modules.get("gateway.runner")  # not loaded: no gateway here
+    return module._gateway_runner_ref() if module is not None else None
+
+
+async def _send_via_live_adapter(platform, chat_id, chunk, *, thread_id=None):
+    """Send through the running gateway's own connection. None: there is none.
+
+    The tool runs on an event loop of its own, while the connection belongs to
+    the gateway's loop, so the send is handed over to that one.
+    """
+    runner = _running_gateway()
+    adapter = runner.adapters.get(platform) if runner is not None else None
+    loop = getattr(runner, "_gateway_loop", None)
+    if adapter is None or loop is None or not loop.is_running():
+        return None
+
+    from agent.async_utils import safe_schedule_threadsafe
+
+    metadata = {"thread_id": thread_id} if thread_id else None
+    future = safe_schedule_threadsafe(adapter.send(chat_id=chat_id, content=chunk, metadata=metadata), loop)
+    if future is None:
+        return None
+    try:
+        result = await asyncio.wait_for(asyncio.wrap_future(future), _LIVE_SEND_TIMEOUT_S)
+    except asyncio.TimeoutError:
+        return {"error": f"Send timed out after {_LIVE_SEND_TIMEOUT_S:g}s; the message may have been delivered."}
+    except Exception as e:
+        return {"error": f"Plugin platform send failed: {e}"}
+    if result.success:
+        return {"success": True, "message_id": result.message_id}
+    return {"error": f"Adapter send failed: {result.error}"}
+
+
 async def _send_via_adapter(
     platform,
     pconfig,
@@ -495,47 +535,18 @@ async def _send_via_adapter(
     media_files=None,
     force_document=False,
 ):
-    """Send a message via a live gateway adapter, with a standalone fallback
-    for out-of-process callers (e.g. cron running separately from the gateway).
+    """Send a message to a plugin platform.
 
     Order of attempts:
-      1. Live in-process adapter via ``_gateway_runner_ref()`` (the path that
-         existed before this change).
-      2. The plugin's ``standalone_sender_fn`` registered on its
-         ``PlatformEntry`` (used when the gateway is not in this process, so
-         the runner weakref is ``None``).
+      1. The plugin's ``standalone_sender_fn`` registered on its
+         ``PlatformEntry``. It goes first because an adapter can take a live
+         send for the answer of a turn that is still running in that chat
+         (LINE stores it behind the pending button, Google Chat writes it into
+         the typing card).
+      2. The adapter of the gateway running in this process.
       3. A descriptive error explaining both options.
     """
     platform_name = platform.value if hasattr(platform, "value") else str(platform)
-    runner = None
-    try:
-        from gateway.run import _gateway_runner_ref
-        runner = _gateway_runner_ref()
-    except Exception:
-        runner = None
-
-    if runner is not None:
-        try:
-            adapter = runner.adapters.get(platform)
-        except Exception:
-            adapter = None
-        if adapter is not None:
-            try:
-                metadata = {}
-                if thread_id:
-                    metadata["thread_id"] = thread_id
-                if platform_name == "ntfy" and chat_id:
-                    metadata["publish_topic"] = chat_id
-                if not metadata:
-                    metadata = None
-                result = await adapter.send(chat_id=chat_id, content=chunk, metadata=metadata)
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:
-                return {"error": f"Plugin platform send failed: {e}"}
-            if result.success:
-                return {"success": True, "message_id": result.message_id}
-            return {"error": f"Adapter send failed: {result.error}"}
 
     entry = None
     try:
@@ -569,6 +580,10 @@ async def _send_via_adapter(
                 f"keys, got {type(result).__name__}"
             )
         }
+
+    result = await _send_via_live_adapter(platform, chat_id, chunk, thread_id=thread_id)
+    if result is not None:
+        return result
 
     return {
         "error": (
@@ -670,10 +685,9 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
     # --- Discord: chunked delivery via the registry's standalone_sender_fn.
     # The plugin's ``_standalone_send`` (registered in
     # plugins/platforms/discord/adapter.py) handles forum channels, threads,
-    # and multipart media uploads.  ``_send_via_adapter`` tries the live
-    # in-process adapter first via ``adapter.send()``, but Discord's elif
-    # historically went straight to the HTTP path; we preserve that by
-    # explicitly invoking the registry hook here so behavior is unchanged.
+    # and multipart media uploads.  ``_send_via_adapter`` would fall
+    # back to the live adapter, which Discord never did, so the registry hook
+    # is invoked here directly.
     if platform == Platform.DISCORD:
         from gateway.platform_registry import platform_registry
         entry = platform_registry.get("discord")
@@ -801,8 +815,8 @@ async def _send_to_platform(platform, pconfig, chat_id, message, thread_id=None,
         elif platform == Platform.YUANBAO:
             result = await _send_yuanbao(chat_id, chunk)
         else:
-            # Plugin platform: route through the gateway's live adapter if
-            # available, otherwise the plugin's standalone_sender_fn.
+            # Plugin platform: the plugin's standalone_sender_fn, otherwise
+            # the live adapter of the gateway in this process.
             result = await _send_via_adapter(
                 platform,
                 pconfig,

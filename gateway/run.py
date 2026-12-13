@@ -26,9 +26,19 @@ import gateway.core as _core
 import gateway.runner as _runner
 for _src in (_core, _runner):
     for _n in dir(_src):
-        if _n.startswith("_") and not _n.startswith("__") and _n not in globals():
+        if _n.startswith("_") and not _n.startswith("__") and _n not in {*globals(), "_gateway_runner_ref"}:
             globals()[_n] = getattr(_src, _n)
 del _core, _runner, _src, _n
+
+
+def __getattr__(name: str):
+    """``_gateway_runner_ref`` is rebound when the gateway starts; a copy made here would stay empty."""
+    if name == "_gateway_runner_ref":
+        import gateway.runner
+
+        return gateway.runner._gateway_runner_ref
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
 
 if __name__ == "__main__":
     import sys
