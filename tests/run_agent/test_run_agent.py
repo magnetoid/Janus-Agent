@@ -6384,20 +6384,6 @@ class TestMemoryNudgeCounterPersistence:
         assert a._iters_since_skill == 0
 
 
-class TestDeadRetryCode:
-    """Unreachable retry_count >= max_retries after raise must not exist."""
-
-    def test_no_unreachable_max_retries_after_backoff(self):
-        import inspect
-        from agent.conversation_loop import _run_conversation_inner as _rc
-        source = inspect.getsource(_rc)
-        occurrences = source.count("if retry_count >= max_retries:")
-        assert occurrences == 2, (
-            f"Expected 2 occurrences of 'if retry_count >= max_retries:' "
-            f"but found {occurrences}"
-        )
-
-
 class TestSupportsReasoningExtraBody:
     def _make_agent(self):
         agent = object.__new__(AIAgent)

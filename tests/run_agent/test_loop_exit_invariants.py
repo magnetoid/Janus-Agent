@@ -708,3 +708,100 @@ def test_crash_between_tool_calls_leaves_none_unanswered(turn):
     assert t.result["final_response"] == "Done."
     assert "lost the terminal" in t.sent[1][-1]["content"]
     assert_rules(t)
+
+
+# ---------------------------------------------------------------------------
+# Ways out of a failed model call
+# ---------------------------------------------------------------------------
+
+RATE_LIMIT = _Refused("Rate limit reached, slow down", 429)
+DOWN = RuntimeError("upstream timed out")
+
+
+def _no_wait():
+    return patch("agent.conversation_loop.jittered_backoff", return_value=0)
+
+
+def _with_fallback(agent):
+    """Give the agent one other provider; switching keeps the scripted client."""
+    agent._fallback_chain, agent._fallback_index = [{"provider": "other", "model": "m2"}], 0
+
+    def switch(*args, **kwargs):
+        left = agent._fallback_index < len(agent._fallback_chain)
+        agent._fallback_index += 1
+        return left
+
+    agent._try_activate_fallback = MagicMock(side_effect=switch)
+
+
+def test_failing_call_is_tried_max_retries_times(turn):
+    t = turn(call(command="ls"), *[DOWN] * 9, patches=(_no_wait(),),
+             prepare=lambda agent: setattr(agent, "_api_max_retries", 4))
+    assert t.result["failed"] is True
+    assert len(t.sent) == 1 + 4
+
+
+def test_rotated_credential_is_used_without_counting_a_retry(turn):
+    def prepare(agent):
+        agent._api_max_retries = 1
+        agent._recover_with_credential_pool = MagicMock(return_value=(True, False))
+
+    t = turn(call(command="ls"), RATE_LIMIT, say("Done."), prepare=prepare)
+    assert t.result["final_response"] == "Done."
+    assert t.sent[2] == t.sent[1]
+    assert_rules(t)
+
+
+def test_interrupt_while_handling_a_failed_call(turn):
+    def prepare(agent):
+        def stop(**kwargs):
+            agent.interrupt("stop")
+            return False, False
+
+        agent._recover_with_credential_pool = stop
+
+    t = turn(call(command="ls"), DOWN, say("not asked for"), prepare=prepare)
+    assert t.result["interrupted"] is True and t.result["completed"] is False
+    assert "handling API error" in t.result["final_response"]
+    assert len(t.sent) == 2
+    assert_rules(t)
+
+
+@pytest.mark.parametrize("pool_may_recover, failures", [(False, 1), (True, 3)])
+def test_rate_limit_switches_provider_at_once_unless_the_pool_may_recover(turn, pool_may_recover, failures):
+    """The loop must ask through run_agent, where wrappers and tests patch it."""
+    may_recover = patch("run_agent._pool_may_recover_from_rate_limit", return_value=pool_may_recover)
+
+    def prepare(agent):
+        _with_fallback(agent)
+        agent._api_max_retries = 3
+
+    t = turn(call(command="ls"), *[RATE_LIMIT] * failures, say("Done."),
+             prepare=prepare, patches=(may_recover, _no_wait()))
+    assert t.result["final_response"] == "Done."
+    assert t.agent._try_activate_fallback.call_count == 1
+    assert len(t.sent) == 1 + failures + 1
+    assert_rules(t)
+
+
+def test_refused_request_goes_to_the_other_provider(turn):
+    t = turn(call(command="ls"), _BadRequest(), say("Done."), prepare=_with_fallback)
+    assert t.result["final_response"] == "Done."
+    assert t.agent._try_activate_fallback.call_count == 1
+    assert_rules(t)
+
+
+def test_connection_is_rebuilt_once_when_retries_run_out(turn):
+    def prepare(agent):
+        agent._api_max_retries = 2
+        agent._try_recover_primary_transport = MagicMock(return_value=True)
+
+    t = turn(call(command="ls"), DOWN, DOWN, say("Done."), prepare=prepare, patches=(_no_wait(),))
+    assert t.result["final_response"] == "Done."
+    assert_rules(t)
+
+    t = turn(call(command="ls"), *[DOWN] * 9, prepare=prepare, patches=(_no_wait(),))
+    assert t.result["failed"] is True
+    assert t.agent._try_recover_primary_transport.call_count == 1
+    assert len(t.sent) == 1 + 2 + 2
+    assert_rules(t)
