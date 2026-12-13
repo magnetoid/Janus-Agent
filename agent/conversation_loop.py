@@ -25,6 +25,7 @@ import ssl
 import threading
 import time
 import uuid
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from agent.agent_runtime_helpers import unknown_tool_message
@@ -949,6 +950,581 @@ def _summarize_over_budget(agent, messages, api_call_count):
     return final_response
 
 
+@dataclass
+class _Truncation:
+    """What the turn remembers about answers cut off at the output limit."""
+
+    text_retries: int = 0
+    tool_call_retries: int = 0
+    parts: List[str] = field(default_factory=list)
+
+
+def _recover_truncated(
+    agent, response, finish_reason, api_kwargs, messages, conversation_history,
+    truncation: _Truncation, *, task_id, api_call_count,
+):
+    """Handle an answer that was cut off (``finish_reason == "length"``).
+
+    Returns ``(result, continue_text)``. ``result`` ends the turn. Without one
+    the model is asked again: to go on from the text it has sent so far when
+    ``continue_text`` is true, else with the same request.
+    """
+    if getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID:
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Stream interrupted by network error "
+            f"(finish_reason='length' on partial-stream-stub)",
+            force=True,
+        )
+    else:
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Response truncated "
+            f"(finish_reason='length') - model hit max output tokens",
+            force=True,
+        )
+
+    # Normalize the truncated response to a single OpenAI-style
+    # message shape so text-continuation and tool-call retry
+    # work uniformly across chat_completions, bedrock_converse,
+    # and anthropic_messages.  For Anthropic we use the same
+    # adapter the agent loop already relies on so the rebuilt
+    # interim assistant message is byte-identical to what
+    # would have been appended in the non-truncated path.
+    _trunc_msg = None
+    _trunc_transport = agent._get_transport()
+    if agent.api_mode == "anthropic_messages":
+        _trunc_result = _trunc_transport.normalize_response(
+            response, strip_tool_prefix=agent._is_anthropic_oauth
+        )
+    else:
+        _trunc_result = _trunc_transport.normalize_response(response)
+    _trunc_msg = _trunc_result
+
+    _trunc_content = getattr(_trunc_msg, "content", None) if _trunc_msg else None
+    _trunc_has_tool_calls = bool(getattr(_trunc_msg, "tool_calls", None)) if _trunc_msg else False
+
+    # ── Detect thinking-budget exhaustion ──────────────
+    # When the model spends ALL output tokens on reasoning
+    # and has none left for the response, continuation
+    # retries are pointless.  Detect this early and give a
+    # targeted error instead of wasting 3 API calls.
+    # A response is "thinking exhausted" only when the model
+    # actually produced reasoning blocks but no visible text after
+    # them.  Models that do not use <think> tags (e.g. GLM-4.7 on
+    # NVIDIA Build, minimax) may return content=None or an empty
+    # string for unrelated reasons — treat those as normal
+    # truncations that deserve continuation retries, not as
+    # thinking-budget exhaustion.
+    _has_think_tags = bool(
+        _trunc_content and re.search(
+            r'<(?:think|thinking|reasoning|REASONING_SCRATCHPAD)[^>]*>',
+            _trunc_content,
+            re.IGNORECASE,
+        )
+    )
+    _thinking_exhausted = (
+        not _trunc_has_tool_calls
+        and _has_think_tags
+        and (
+            (_trunc_content is not None and not agent._has_content_after_think_block(_trunc_content))
+            or _trunc_content is None
+        )
+    )
+
+    if _thinking_exhausted:
+        _exhaust_error = (
+            "Model used all output tokens on reasoning with none left "
+            "for the response. Try lowering reasoning effort or "
+            "increasing max_tokens."
+        )
+        agent._vprint(
+            f"{agent.log_prefix}💭 Reasoning exhausted the output token budget — "
+            f"no visible response was produced.",
+            force=True,
+        )
+        # Return a user-friendly message as the response so
+        # CLI (response box) and gateway (chat message) both
+        # display it naturally instead of a suppressed error.
+        _exhaust_response = (
+            "⚠️ **Thinking Budget Exhausted**\n\n"
+            "The model used all its output tokens on reasoning "
+            "and had none left for the actual response.\n\n"
+            "To fix this:\n"
+            "→ Lower reasoning effort: `/thinkon low` or `/thinkon minimal`\n"
+            "→ Or switch to a larger/non-reasoning model with `/model`"
+        )
+        agent._cleanup_task_resources(task_id)
+        agent._persist_session(messages, conversation_history)
+        return {
+            "final_response": _exhaust_response,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "partial": True,
+            "error": _exhaust_error,
+        }, False
+
+    if agent.api_mode in {"chat_completions", "bedrock_converse", "anthropic_messages"}:
+        assistant_message = _trunc_msg
+        if assistant_message is not None and not _trunc_has_tool_calls:
+            truncation.text_retries += 1
+            interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
+            messages.append(interim_msg)
+            if assistant_message.content:
+                truncation.parts.append(assistant_message.content)
+
+            if truncation.text_retries < 3:
+                _is_partial_stream_stub = (
+                    getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
+                )
+                _dropped_tools = getattr(
+                    response, "_dropped_tool_names", None
+                )
+
+                if _is_partial_stream_stub and _dropped_tools:
+                    _tool_list = ", ".join(_dropped_tools[:3])
+                    agent._vprint(
+                        f"{agent.log_prefix}↻ Stream interrupted mid "
+                        f"tool-call ({_tool_list}) — requesting "
+                        f"chunked retry "
+                        f"({truncation.text_retries}/3)..."
+                    )
+                elif _is_partial_stream_stub:
+                    agent._vprint(
+                        f"{agent.log_prefix}↻ Stream interrupted — "
+                        f"requesting continuation "
+                        f"({truncation.text_retries}/3)..."
+                    )
+                else:
+                    agent._vprint(
+                        f"{agent.log_prefix}↻ Requesting continuation "
+                        f"({truncation.text_retries}/3)..."
+                    )
+
+                _continue_content = _get_continuation_prompt(
+                    _is_partial_stream_stub, _dropped_tools
+                )
+                continue_msg = {
+                    "role": "user",
+                    "content": _continue_content,
+                }
+                messages.append(continue_msg)
+                agent._session_messages = messages
+                return None, True
+
+            partial_response = agent._strip_think_blocks("".join(truncation.parts)).strip()
+            agent._cleanup_task_resources(task_id)
+            agent._persist_session(messages, conversation_history)
+            return {
+                "final_response": partial_response or None,
+                "messages": messages,
+                "api_calls": api_call_count,
+                "completed": False,
+                "partial": True,
+                "error": "Response remained truncated after 3 continuation attempts",
+            }, False
+
+    if agent.api_mode in {"chat_completions", "bedrock_converse", "anthropic_messages"}:
+        assistant_message = _trunc_msg
+        if assistant_message is not None and _trunc_has_tool_calls:
+            _is_stub_stall = (
+                getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
+            )
+            if truncation.tool_call_retries < 3:
+                truncation.tool_call_retries += 1
+                if _is_stub_stall:
+                    # The stream broke mid tool-call (network /
+                    # peer-closed connection), not a real output
+                    # cap — say so instead of "max output tokens".
+                    agent._buffer_vprint(
+                        f"⚠️  Stream interrupted mid tool-call — "
+                        f"retrying ({truncation.tool_call_retries}/3)..."
+                    )
+                else:
+                    agent._buffer_vprint(
+                        f"⚠️  Truncated tool call detected — "
+                        f"retrying API call "
+                        f"({truncation.tool_call_retries}/3)..."
+                    )
+                # Boost max_tokens on each retry so the model has
+                # more room to complete the tool-call JSON. A
+                # network stall doesn't need a bigger budget, but
+                # a genuine output-cap truncation does, and the
+                # boost is harmless for the stall case.
+                _tc_boost_base = agent.max_tokens if agent.max_tokens else 4096
+                _tc_boost = _tc_boost_base * (truncation.tool_call_retries + 1)
+                _tc_requested_cap = agent._requested_output_cap_from_api_kwargs(api_kwargs)
+                if _tc_requested_cap is not None:
+                    _tc_boost = max(_tc_boost, _tc_requested_cap)
+                _tc_boost_cap = max(32768, _tc_requested_cap or 0)
+                agent._ephemeral_max_output_tokens = min(_tc_boost, _tc_boost_cap)
+                # Don't append the broken response to messages;
+                # just re-run the same API call from the current
+                # message state, giving the model another chance.
+                return None, False
+            agent._flush_status_buffer()
+            if _is_stub_stall:
+                agent._vprint(
+                    f"{agent.log_prefix}⚠️  Stream kept dropping mid tool-call after 3 retries — the action was not executed.",
+                    force=True,
+                )
+            else:
+                agent._vprint(
+                    f"{agent.log_prefix}⚠️  Truncated tool call response detected again — refusing to execute incomplete tool arguments.",
+                    force=True,
+                )
+            agent._cleanup_task_resources(task_id)
+            agent._persist_session(messages, conversation_history)
+            return {
+                "final_response": None,
+                "messages": messages,
+                "api_calls": api_call_count,
+                "completed": False,
+                "partial": True,
+                "error": (
+                    "Stream repeatedly dropped mid tool-call (network); "
+                    "the tool was not executed"
+                    if _is_stub_stall
+                    else "Response truncated due to output length limit"
+                ),
+            }, False
+
+    # If we have prior messages, roll back to last complete state
+    if len(messages) > 1:
+        agent._vprint(f"{agent.log_prefix}   ⏪ Rolling back to last complete assistant turn")
+        rolled_back_messages = agent._get_messages_up_to_last_assistant(messages)
+
+        agent._cleanup_task_resources(task_id)
+        agent._persist_session(messages, conversation_history)
+
+        return {
+            "final_response": None,
+            "messages": rolled_back_messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "partial": True,
+            "error": "Response truncated due to output length limit"
+        }, False
+    else:
+        # First message was truncated - mark as failed
+        agent._flush_status_buffer()
+        agent._vprint(f"{agent.log_prefix}❌ First response truncated - cannot recover", force=True)
+        agent._persist_session(messages, conversation_history)
+        return {
+            "final_response": None,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "failed": True,
+            "error": "First response truncated due to output length limit"
+        }, False
+
+
+def _sanitize_after_encode_error(
+    agent, api_error, messages, api_messages, api_kwargs, active_system_prompt,
+):
+    """Remove the characters a request could not be encoded with.
+
+    Returns ``(retry, active_system_prompt)``.
+    """
+    _err_str = str(api_error).lower()
+    _is_ascii_codec = "'ascii'" in _err_str or "ascii" in _err_str
+    # Detect surrogate errors — utf-8 codec refusing to
+    # encode U+D800..U+DFFF.  The error text is:
+    #   "'utf-8' codec can't encode characters in position
+    #    N-M: surrogates not allowed"
+    _is_surrogate_error = (
+        "surrogate" in _err_str
+        or ("'utf-8'" in _err_str and not _is_ascii_codec)
+    )
+    # Sanitize surrogates from both the canonical `messages`
+    # list AND `api_messages` (the API-copy, which may carry
+    # `reasoning_content`/`reasoning_details` transformed
+    # from `reasoning` — fields the canonical list doesn't
+    # have directly).  Also clean `api_kwargs` if built and
+    # `prefill_messages` if present.  Mirrors the ASCII
+    # codec recovery below.
+    _surrogates_found = _sanitize_messages_surrogates(messages)
+    if isinstance(api_messages, list):
+        if _sanitize_messages_surrogates(api_messages):
+            _surrogates_found = True
+    if isinstance(api_kwargs, dict):
+        if _sanitize_structure_surrogates(api_kwargs):
+            _surrogates_found = True
+    if isinstance(getattr(agent, "prefill_messages", None), list):
+        if _sanitize_messages_surrogates(agent.prefill_messages):
+            _surrogates_found = True
+    # Gate the retry on the error type, not on whether we
+    # found anything — _force_ascii_payload / the extended
+    # surrogate walker above cover all known paths, but a
+    # new transformed field could still slip through.  If
+    # the error was a surrogate encode failure, always let
+    # the retry run; the proactive sanitizer at line ~8781
+    # runs again on the next iteration.  Bounded by
+    # _unicode_sanitization_passes < 2 (outer guard).
+    if _surrogates_found or _is_surrogate_error:
+        agent._unicode_sanitization_passes += 1
+        if _surrogates_found:
+            agent._buffer_vprint(
+                f"⚠️  Stripped invalid surrogate characters from messages. Retrying..."
+            )
+        else:
+            agent._buffer_vprint(
+                f"⚠️  Surrogate encoding error — retrying after full-payload sanitization..."
+            )
+        return True, active_system_prompt
+    if _is_ascii_codec:
+        agent._force_ascii_payload = True
+        # ASCII codec: the system encoding can't handle
+        # non-ASCII characters at all. Sanitize all
+        # non-ASCII content from messages/tool schemas and retry.
+        # Sanitize both the canonical `messages` list and
+        # `api_messages` (the API-copy built before the retry
+        # loop, which may contain extra fields like
+        # reasoning_content that are not in `messages`).
+        _messages_sanitized = _sanitize_messages_non_ascii(messages)
+        if isinstance(api_messages, list):
+            _sanitize_messages_non_ascii(api_messages)
+        # Also sanitize the last api_kwargs if already built,
+        # so a leftover non-ASCII value in a transformed field
+        # (e.g. extra_body, reasoning_content) doesn't survive
+        # into the next attempt via _build_api_kwargs cache paths.
+        if isinstance(api_kwargs, dict):
+            _sanitize_structure_non_ascii(api_kwargs)
+        _prefill_sanitized = False
+        if isinstance(getattr(agent, "prefill_messages", None), list):
+            _prefill_sanitized = _sanitize_messages_non_ascii(agent.prefill_messages)
+
+        _tools_sanitized = False
+        if isinstance(getattr(agent, "tools", None), list):
+            _tools_sanitized = _sanitize_tools_non_ascii(agent.tools)
+
+        _system_sanitized = False
+        if isinstance(active_system_prompt, str):
+            _sanitized_system = _strip_non_ascii(active_system_prompt)
+            if _sanitized_system != active_system_prompt:
+                active_system_prompt = _sanitized_system
+                agent._cached_system_prompt = _sanitized_system
+                _system_sanitized = True
+        if isinstance(getattr(agent, "ephemeral_system_prompt", None), str):
+            _sanitized_ephemeral = _strip_non_ascii(agent.ephemeral_system_prompt)
+            if _sanitized_ephemeral != agent.ephemeral_system_prompt:
+                agent.ephemeral_system_prompt = _sanitized_ephemeral
+                _system_sanitized = True
+
+        _headers_sanitized = False
+        _default_headers = (
+            agent._client_kwargs.get("default_headers")
+            if isinstance(getattr(agent, "_client_kwargs", None), dict)
+            else None
+        )
+        if isinstance(_default_headers, dict):
+            _headers_sanitized = _sanitize_structure_non_ascii(_default_headers)
+
+        # Sanitize the API key — non-ASCII characters in
+        # credentials (e.g. ʋ instead of v from a bad
+        # copy-paste) cause httpx to fail when encoding
+        # the Authorization header as ASCII.  This is the
+        # most common cause of persistent UnicodeEncodeError
+        # that survives message/tool sanitization (#6843).
+        _credential_sanitized = False
+        _raw_key = getattr(agent, "api_key", None) or ""
+        # Entra ID bearer providers are callables — their
+        # minted JWTs are always ASCII, so no sanitization
+        # is needed (and ``_strip_non_ascii`` would crash
+        # on a callable input).
+        if _raw_key and isinstance(_raw_key, str):
+            _clean_key = _strip_non_ascii(_raw_key)
+            if _clean_key != _raw_key:
+                agent.api_key = _clean_key
+                if isinstance(getattr(agent, "_client_kwargs", None), dict):
+                    agent._client_kwargs["api_key"] = _clean_key
+                # Also update the live client — it holds its
+                # own copy of api_key which auth_headers reads
+                # dynamically on every request.
+                if getattr(agent, "client", None) is not None and hasattr(agent.client, "api_key"):
+                    agent.client.api_key = _clean_key
+                _credential_sanitized = True
+                agent._vprint(
+                    f"{agent.log_prefix}⚠️  API key contained non-ASCII characters "
+                    f"(bad copy-paste?) — stripped them. If auth fails, "
+                    f"re-copy the key from your provider's dashboard.",
+                    force=True,
+                )
+
+        # Always retry on ASCII codec detection —
+        # _force_ascii_payload guarantees the full
+        # api_kwargs payload is sanitized on the
+        # next iteration (line ~8475).  Even when
+        # per-component checks above find nothing
+        # (e.g. non-ASCII only in api_messages'
+        # reasoning_content), the flag catches it.
+        # Bounded by _unicode_sanitization_passes < 2.
+        agent._unicode_sanitization_passes += 1
+        _any_sanitized = (
+            _messages_sanitized
+            or _prefill_sanitized
+            or _tools_sanitized
+            or _system_sanitized
+            or _headers_sanitized
+            or _credential_sanitized
+        )
+        if _any_sanitized:
+            agent._vprint(
+                f"{agent.log_prefix}⚠️  System encoding is ASCII — stripped non-ASCII characters from request payload. Retrying...",
+                force=True,
+            )
+        else:
+            agent._vprint(
+                f"{agent.log_prefix}⚠️  System encoding is ASCII — enabling full-payload sanitization for retry...",
+                force=True,
+            )
+        return True, active_system_prompt
+    return False, active_system_prompt
+
+
+def _continue_incomplete_codex(
+    agent, assistant_message, finish_reason, messages, conversation_history, *,
+    api_call_count,
+):
+    """Keep an incomplete Codex response and go on, up to three times.
+
+    Returns the result to end the turn with, or None to ask the model again.
+    """
+    agent._codex_incomplete_retries += 1
+
+    interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    interim_has_content = bool((interim_msg.get("content") or "").strip())
+    interim_has_reasoning = bool(interim_msg.get("reasoning", "").strip()) if isinstance(interim_msg.get("reasoning"), str) else False
+    interim_has_codex_reasoning = bool(interim_msg.get("codex_reasoning_items"))
+    interim_has_codex_message_items = bool(interim_msg.get("codex_message_items"))
+
+    if (
+        interim_has_content
+        or interim_has_reasoning
+        or interim_has_codex_reasoning
+        or interim_has_codex_message_items
+    ):
+        last_msg = messages[-1] if messages else None
+        # Duplicate detection: two consecutive incomplete assistant
+        # messages with identical content AND reasoning are collapsed.
+        # For provider-state-only changes (encrypted reasoning
+        # items or replayable message ids/phases/statuses differ
+        # while visible content/reasoning are unchanged), compare
+        # those opaque payloads too so we don't silently drop the
+        # newer continuation state.
+        last_codex_items = last_msg.get("codex_reasoning_items") if isinstance(last_msg, dict) else None
+        interim_codex_items = interim_msg.get("codex_reasoning_items")
+        last_codex_message_items = last_msg.get("codex_message_items") if isinstance(last_msg, dict) else None
+        interim_codex_message_items = interim_msg.get("codex_message_items")
+        duplicate_interim = (
+            isinstance(last_msg, dict)
+            and last_msg.get("role") == "assistant"
+            and last_msg.get("finish_reason") == "incomplete"
+            and (last_msg.get("content") or "") == (interim_msg.get("content") or "")
+            and (last_msg.get("reasoning") or "") == (interim_msg.get("reasoning") or "")
+            and last_codex_items == interim_codex_items
+            and last_codex_message_items == interim_codex_message_items
+        )
+        if not duplicate_interim:
+            messages.append(interim_msg)
+            agent._emit_interim_assistant_message(interim_msg)
+
+    if agent._codex_incomplete_retries < 3:
+        if not agent.quiet_mode:
+            agent._vprint(f"{agent.log_prefix}↻ Codex response incomplete; continuing turn ({agent._codex_incomplete_retries}/3)")
+        agent._session_messages = messages
+        return None
+
+    agent._codex_incomplete_retries = 0
+    agent._persist_session(messages, conversation_history)
+    return {
+        "final_response": None,
+        "messages": messages,
+        "api_calls": api_call_count,
+        "completed": False,
+        "partial": True,
+        "error": "Codex response remained incomplete after 3 continuation attempts",
+    }
+
+
+def _recover_invalid_tool_json(
+    agent, assistant_message, finish_reason, invalid_json_args, messages,
+    conversation_history, *, task_id, api_call_count,
+):
+    """Handle tool calls whose arguments are not valid JSON.
+
+    Returns the result to end the turn with, or None to ask the model again.
+    """
+    # Check if the invalid JSON is due to truncation rather
+    # than a model formatting mistake.  Routers sometimes
+    # rewrite finish_reason from "length" to "tool_calls",
+    # hiding the truncation from the length handler above.
+    # Detect truncation: args that don't end with } or ]
+    # (after stripping whitespace) are cut off mid-stream.
+    _truncated = any(
+        not (tc.function.arguments or "").rstrip().endswith(("}", "]"))
+        for tc in assistant_message.tool_calls
+        if tc.function.name in {n for n, _ in invalid_json_args}
+    )
+    if _truncated:
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Truncated tool call arguments detected "
+            f"(finish_reason={finish_reason!r}) — refusing to execute.",
+            force=True,
+        )
+        agent._invalid_json_retries = 0
+        agent._cleanup_task_resources(task_id)
+        agent._persist_session(messages, conversation_history)
+        return {
+            "final_response": None,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "partial": True,
+            "error": "Response truncated due to output length limit",
+        }
+
+    # Track retries for invalid JSON arguments
+    agent._invalid_json_retries += 1
+
+    tool_name, error_msg = invalid_json_args[0]
+    agent._buffer_vprint(f"⚠️  Invalid JSON in tool call arguments for '{tool_name}': {error_msg}")
+
+    if agent._invalid_json_retries < 3:
+        agent._buffer_vprint(f"🔄 Retrying API call ({agent._invalid_json_retries}/3)...")
+        # Don't add anything to messages, just retry the API call
+        return None
+    else:
+        # Instead of returning partial, inject tool error results so the model can recover.
+        # Using tool results (not user messages) preserves role alternation.
+        agent._buffer_vprint(f"⚠️  Injecting recovery tool results for invalid JSON...")
+        agent._invalid_json_retries = 0  # Reset for next attempt
+
+        # Append the assistant message with its (broken) tool_calls
+        recovery_assistant = agent._build_assistant_message(assistant_message, finish_reason)
+        messages.append(recovery_assistant)
+
+        # Respond with tool error results for each tool call
+        invalid_names = {name for name, _ in invalid_json_args}
+        for tc in assistant_message.tool_calls:
+            if tc.function.name in invalid_names:
+                err = next(e for n, e in invalid_json_args if n == tc.function.name)
+                tool_result = (
+                    f"Error: Invalid JSON arguments. {err}. "
+                    f"For tools with no required parameters, use an empty object: {{}}. "
+                    f"Please retry with valid JSON."
+                )
+            else:
+                tool_result = "Skipped: other tool call in this response had invalid JSON."
+            messages.append({
+                "role": "tool",
+                "name": tc.function.name,
+                "tool_call_id": tc.id,
+                "content": tool_result,
+            })
+        return None
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -1313,9 +1889,7 @@ def _run_conversation_inner(
     interrupted = False
     failed = False
     codex_ack_continuations = 0
-    length_continue_retries = 0
-    truncated_tool_call_retries = 0
-    truncated_response_parts: List[str] = []
+    truncation = _Truncation()
     compression_attempts = 0
     _turn_exit_reason = "unknown"  # Diagnostic: why the loop ended
 
@@ -2119,255 +2693,16 @@ def _run_conversation_inner(
                         finish_reason = "length"
 
                 if finish_reason == "length":
-                    if getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID:
-                        agent._vprint(
-                            f"{agent.log_prefix}⚠️  Stream interrupted by network error "
-                            f"(finish_reason='length' on partial-stream-stub)",
-                            force=True,
-                        )
-                    else:
-                        agent._vprint(
-                            f"{agent.log_prefix}⚠️  Response truncated "
-                            f"(finish_reason='length') - model hit max output tokens",
-                            force=True,
-                        )
-
-                    # Normalize the truncated response to a single OpenAI-style
-                    # message shape so text-continuation and tool-call retry
-                    # work uniformly across chat_completions, bedrock_converse,
-                    # and anthropic_messages.  For Anthropic we use the same
-                    # adapter the agent loop already relies on so the rebuilt
-                    # interim assistant message is byte-identical to what
-                    # would have been appended in the non-truncated path.
-                    _trunc_msg = None
-                    _trunc_transport = agent._get_transport()
-                    if agent.api_mode == "anthropic_messages":
-                        _trunc_result = _trunc_transport.normalize_response(
-                            response, strip_tool_prefix=agent._is_anthropic_oauth
-                        )
-                    else:
-                        _trunc_result = _trunc_transport.normalize_response(response)
-                    _trunc_msg = _trunc_result
-
-                    _trunc_content = getattr(_trunc_msg, "content", None) if _trunc_msg else None
-                    _trunc_has_tool_calls = bool(getattr(_trunc_msg, "tool_calls", None)) if _trunc_msg else False
-
-                    # ── Detect thinking-budget exhaustion ──────────────
-                    # When the model spends ALL output tokens on reasoning
-                    # and has none left for the response, continuation
-                    # retries are pointless.  Detect this early and give a
-                    # targeted error instead of wasting 3 API calls.
-                    # A response is "thinking exhausted" only when the model
-                    # actually produced reasoning blocks but no visible text after
-                    # them.  Models that do not use <think> tags (e.g. GLM-4.7 on
-                    # NVIDIA Build, minimax) may return content=None or an empty
-                    # string for unrelated reasons — treat those as normal
-                    # truncations that deserve continuation retries, not as
-                    # thinking-budget exhaustion.
-                    _has_think_tags = bool(
-                        _trunc_content and re.search(
-                            r'<(?:think|thinking|reasoning|REASONING_SCRATCHPAD)[^>]*>',
-                            _trunc_content,
-                            re.IGNORECASE,
-                        )
+                    _result, restart_with_length_continuation = _recover_truncated(
+                        agent, response, finish_reason, api_kwargs, messages,
+                        conversation_history, truncation,
+                        task_id=effective_task_id, api_call_count=api_call_count,
                     )
-                    _thinking_exhausted = (
-                        not _trunc_has_tool_calls
-                        and _has_think_tags
-                        and (
-                            (_trunc_content is not None and not agent._has_content_after_think_block(_trunc_content))
-                            or _trunc_content is None
-                        )
-                    )
-
-                    if _thinking_exhausted:
-                        _exhaust_error = (
-                            "Model used all output tokens on reasoning with none left "
-                            "for the response. Try lowering reasoning effort or "
-                            "increasing max_tokens."
-                        )
-                        agent._vprint(
-                            f"{agent.log_prefix}💭 Reasoning exhausted the output token budget — "
-                            f"no visible response was produced.",
-                            force=True,
-                        )
-                        # Return a user-friendly message as the response so
-                        # CLI (response box) and gateway (chat message) both
-                        # display it naturally instead of a suppressed error.
-                        _exhaust_response = (
-                            "⚠️ **Thinking Budget Exhausted**\n\n"
-                            "The model used all its output tokens on reasoning "
-                            "and had none left for the actual response.\n\n"
-                            "To fix this:\n"
-                            "→ Lower reasoning effort: `/thinkon low` or `/thinkon minimal`\n"
-                            "→ Or switch to a larger/non-reasoning model with `/model`"
-                        )
-                        agent._cleanup_task_resources(effective_task_id)
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "final_response": _exhaust_response,
-                            "messages": messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "partial": True,
-                            "error": _exhaust_error,
-                        }
-
-                    if agent.api_mode in {"chat_completions", "bedrock_converse", "anthropic_messages"}:
-                        assistant_message = _trunc_msg
-                        if assistant_message is not None and not _trunc_has_tool_calls:
-                            length_continue_retries += 1
-                            interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
-                            messages.append(interim_msg)
-                            if assistant_message.content:
-                                truncated_response_parts.append(assistant_message.content)
-
-                            if length_continue_retries < 3:
-                                _is_partial_stream_stub = (
-                                    getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
-                                )
-                                _dropped_tools = getattr(
-                                    response, "_dropped_tool_names", None
-                                )
-
-                                if _is_partial_stream_stub and _dropped_tools:
-                                    _tool_list = ", ".join(_dropped_tools[:3])
-                                    agent._vprint(
-                                        f"{agent.log_prefix}↻ Stream interrupted mid "
-                                        f"tool-call ({_tool_list}) — requesting "
-                                        f"chunked retry "
-                                        f"({length_continue_retries}/3)..."
-                                    )
-                                elif _is_partial_stream_stub:
-                                    agent._vprint(
-                                        f"{agent.log_prefix}↻ Stream interrupted — "
-                                        f"requesting continuation "
-                                        f"({length_continue_retries}/3)..."
-                                    )
-                                else:
-                                    agent._vprint(
-                                        f"{agent.log_prefix}↻ Requesting continuation "
-                                        f"({length_continue_retries}/3)..."
-                                    )
-
-                                _continue_content = _get_continuation_prompt(
-                                    _is_partial_stream_stub, _dropped_tools
-                                )
-                                continue_msg = {
-                                    "role": "user",
-                                    "content": _continue_content,
-                                }
-                                messages.append(continue_msg)
-                                agent._session_messages = messages
-                                restart_with_length_continuation = True
-                                break
-
-                            partial_response = agent._strip_think_blocks("".join(truncated_response_parts)).strip()
-                            agent._cleanup_task_resources(effective_task_id)
-                            agent._persist_session(messages, conversation_history)
-                            return {
-                                "final_response": partial_response or None,
-                                "messages": messages,
-                                "api_calls": api_call_count,
-                                "completed": False,
-                                "partial": True,
-                                "error": "Response remained truncated after 3 continuation attempts",
-                            }
-
-                    if agent.api_mode in {"chat_completions", "bedrock_converse", "anthropic_messages"}:
-                        assistant_message = _trunc_msg
-                        if assistant_message is not None and _trunc_has_tool_calls:
-                            _is_stub_stall = (
-                                getattr(response, "id", "") == PARTIAL_STREAM_STUB_ID
-                            )
-                            if truncated_tool_call_retries < 3:
-                                truncated_tool_call_retries += 1
-                                if _is_stub_stall:
-                                    # The stream broke mid tool-call (network /
-                                    # peer-closed connection), not a real output
-                                    # cap — say so instead of "max output tokens".
-                                    agent._buffer_vprint(
-                                        f"⚠️  Stream interrupted mid tool-call — "
-                                        f"retrying ({truncated_tool_call_retries}/3)..."
-                                    )
-                                else:
-                                    agent._buffer_vprint(
-                                        f"⚠️  Truncated tool call detected — "
-                                        f"retrying API call "
-                                        f"({truncated_tool_call_retries}/3)..."
-                                    )
-                                # Boost max_tokens on each retry so the model has
-                                # more room to complete the tool-call JSON. A
-                                # network stall doesn't need a bigger budget, but
-                                # a genuine output-cap truncation does, and the
-                                # boost is harmless for the stall case.
-                                _tc_boost_base = agent.max_tokens if agent.max_tokens else 4096
-                                _tc_boost = _tc_boost_base * (truncated_tool_call_retries + 1)
-                                _tc_requested_cap = agent._requested_output_cap_from_api_kwargs(api_kwargs)
-                                if _tc_requested_cap is not None:
-                                    _tc_boost = max(_tc_boost, _tc_requested_cap)
-                                _tc_boost_cap = max(32768, _tc_requested_cap or 0)
-                                agent._ephemeral_max_output_tokens = min(_tc_boost, _tc_boost_cap)
-                                # Don't append the broken response to messages;
-                                # just re-run the same API call from the current
-                                # message state, giving the model another chance.
-                                continue
-                            agent._flush_status_buffer()
-                            if _is_stub_stall:
-                                agent._vprint(
-                                    f"{agent.log_prefix}⚠️  Stream kept dropping mid tool-call after 3 retries — the action was not executed.",
-                                    force=True,
-                                )
-                            else:
-                                agent._vprint(
-                                    f"{agent.log_prefix}⚠️  Truncated tool call response detected again — refusing to execute incomplete tool arguments.",
-                                    force=True,
-                                )
-                            agent._cleanup_task_resources(effective_task_id)
-                            agent._persist_session(messages, conversation_history)
-                            return {
-                                "final_response": None,
-                                "messages": messages,
-                                "api_calls": api_call_count,
-                                "completed": False,
-                                "partial": True,
-                                "error": (
-                                    "Stream repeatedly dropped mid tool-call (network); "
-                                    "the tool was not executed"
-                                    if _is_stub_stall
-                                    else "Response truncated due to output length limit"
-                                ),
-                            }
-
-                    # If we have prior messages, roll back to last complete state
-                    if len(messages) > 1:
-                        agent._vprint(f"{agent.log_prefix}   ⏪ Rolling back to last complete assistant turn")
-                        rolled_back_messages = agent._get_messages_up_to_last_assistant(messages)
-
-                        agent._cleanup_task_resources(effective_task_id)
-                        agent._persist_session(messages, conversation_history)
-
-                        return {
-                            "final_response": None,
-                            "messages": rolled_back_messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "partial": True,
-                            "error": "Response truncated due to output length limit"
-                        }
-                    else:
-                        # First message was truncated - mark as failed
-                        agent._flush_status_buffer()
-                        agent._vprint(f"{agent.log_prefix}❌ First response truncated - cannot recover", force=True)
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "final_response": None,
-                            "messages": messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "failed": True,
-                            "error": "First response truncated due to output length limit"
-                        }
+                    if _result is not None:
+                        return _result
+                    if restart_with_length_continuation:
+                        break
+                    continue
                 
                 # Track actual token usage from response for context management
                 _record_usage(agent, response, api_duration)
@@ -2415,158 +2750,11 @@ def _run_conversation_inner(
                 # ASCII-only locale sanitization if needed.
                 # -----------------------------------------------------------
                 if isinstance(api_error, UnicodeEncodeError) and getattr(agent, '_unicode_sanitization_passes', 0) < 2:
-                    _err_str = str(api_error).lower()
-                    _is_ascii_codec = "'ascii'" in _err_str or "ascii" in _err_str
-                    # Detect surrogate errors — utf-8 codec refusing to
-                    # encode U+D800..U+DFFF.  The error text is:
-                    #   "'utf-8' codec can't encode characters in position
-                    #    N-M: surrogates not allowed"
-                    _is_surrogate_error = (
-                        "surrogate" in _err_str
-                        or ("'utf-8'" in _err_str and not _is_ascii_codec)
+                    _retry, active_system_prompt = _sanitize_after_encode_error(
+                        agent, api_error, messages, api_messages, api_kwargs,
+                        active_system_prompt,
                     )
-                    # Sanitize surrogates from both the canonical `messages`
-                    # list AND `api_messages` (the API-copy, which may carry
-                    # `reasoning_content`/`reasoning_details` transformed
-                    # from `reasoning` — fields the canonical list doesn't
-                    # have directly).  Also clean `api_kwargs` if built and
-                    # `prefill_messages` if present.  Mirrors the ASCII
-                    # codec recovery below.
-                    _surrogates_found = _sanitize_messages_surrogates(messages)
-                    if isinstance(api_messages, list):
-                        if _sanitize_messages_surrogates(api_messages):
-                            _surrogates_found = True
-                    if isinstance(api_kwargs, dict):
-                        if _sanitize_structure_surrogates(api_kwargs):
-                            _surrogates_found = True
-                    if isinstance(getattr(agent, "prefill_messages", None), list):
-                        if _sanitize_messages_surrogates(agent.prefill_messages):
-                            _surrogates_found = True
-                    # Gate the retry on the error type, not on whether we
-                    # found anything — _force_ascii_payload / the extended
-                    # surrogate walker above cover all known paths, but a
-                    # new transformed field could still slip through.  If
-                    # the error was a surrogate encode failure, always let
-                    # the retry run; the proactive sanitizer at line ~8781
-                    # runs again on the next iteration.  Bounded by
-                    # _unicode_sanitization_passes < 2 (outer guard).
-                    if _surrogates_found or _is_surrogate_error:
-                        agent._unicode_sanitization_passes += 1
-                        if _surrogates_found:
-                            agent._buffer_vprint(
-                                f"⚠️  Stripped invalid surrogate characters from messages. Retrying..."
-                            )
-                        else:
-                            agent._buffer_vprint(
-                                f"⚠️  Surrogate encoding error — retrying after full-payload sanitization..."
-                            )
-                        continue
-                    if _is_ascii_codec:
-                        agent._force_ascii_payload = True
-                        # ASCII codec: the system encoding can't handle
-                        # non-ASCII characters at all. Sanitize all
-                        # non-ASCII content from messages/tool schemas and retry.
-                        # Sanitize both the canonical `messages` list and
-                        # `api_messages` (the API-copy built before the retry
-                        # loop, which may contain extra fields like
-                        # reasoning_content that are not in `messages`).
-                        _messages_sanitized = _sanitize_messages_non_ascii(messages)
-                        if isinstance(api_messages, list):
-                            _sanitize_messages_non_ascii(api_messages)
-                        # Also sanitize the last api_kwargs if already built,
-                        # so a leftover non-ASCII value in a transformed field
-                        # (e.g. extra_body, reasoning_content) doesn't survive
-                        # into the next attempt via _build_api_kwargs cache paths.
-                        if isinstance(api_kwargs, dict):
-                            _sanitize_structure_non_ascii(api_kwargs)
-                        _prefill_sanitized = False
-                        if isinstance(getattr(agent, "prefill_messages", None), list):
-                            _prefill_sanitized = _sanitize_messages_non_ascii(agent.prefill_messages)
-
-                        _tools_sanitized = False
-                        if isinstance(getattr(agent, "tools", None), list):
-                            _tools_sanitized = _sanitize_tools_non_ascii(agent.tools)
-
-                        _system_sanitized = False
-                        if isinstance(active_system_prompt, str):
-                            _sanitized_system = _strip_non_ascii(active_system_prompt)
-                            if _sanitized_system != active_system_prompt:
-                                active_system_prompt = _sanitized_system
-                                agent._cached_system_prompt = _sanitized_system
-                                _system_sanitized = True
-                        if isinstance(getattr(agent, "ephemeral_system_prompt", None), str):
-                            _sanitized_ephemeral = _strip_non_ascii(agent.ephemeral_system_prompt)
-                            if _sanitized_ephemeral != agent.ephemeral_system_prompt:
-                                agent.ephemeral_system_prompt = _sanitized_ephemeral
-                                _system_sanitized = True
-
-                        _headers_sanitized = False
-                        _default_headers = (
-                            agent._client_kwargs.get("default_headers")
-                            if isinstance(getattr(agent, "_client_kwargs", None), dict)
-                            else None
-                        )
-                        if isinstance(_default_headers, dict):
-                            _headers_sanitized = _sanitize_structure_non_ascii(_default_headers)
-
-                        # Sanitize the API key — non-ASCII characters in
-                        # credentials (e.g. ʋ instead of v from a bad
-                        # copy-paste) cause httpx to fail when encoding
-                        # the Authorization header as ASCII.  This is the
-                        # most common cause of persistent UnicodeEncodeError
-                        # that survives message/tool sanitization (#6843).
-                        _credential_sanitized = False
-                        _raw_key = getattr(agent, "api_key", None) or ""
-                        # Entra ID bearer providers are callables — their
-                        # minted JWTs are always ASCII, so no sanitization
-                        # is needed (and ``_strip_non_ascii`` would crash
-                        # on a callable input).
-                        if _raw_key and isinstance(_raw_key, str):
-                            _clean_key = _strip_non_ascii(_raw_key)
-                            if _clean_key != _raw_key:
-                                agent.api_key = _clean_key
-                                if isinstance(getattr(agent, "_client_kwargs", None), dict):
-                                    agent._client_kwargs["api_key"] = _clean_key
-                                # Also update the live client — it holds its
-                                # own copy of api_key which auth_headers reads
-                                # dynamically on every request.
-                                if getattr(agent, "client", None) is not None and hasattr(agent.client, "api_key"):
-                                    agent.client.api_key = _clean_key
-                                _credential_sanitized = True
-                                agent._vprint(
-                                    f"{agent.log_prefix}⚠️  API key contained non-ASCII characters "
-                                    f"(bad copy-paste?) — stripped them. If auth fails, "
-                                    f"re-copy the key from your provider's dashboard.",
-                                    force=True,
-                                )
-
-                        # Always retry on ASCII codec detection —
-                        # _force_ascii_payload guarantees the full
-                        # api_kwargs payload is sanitized on the
-                        # next iteration (line ~8475).  Even when
-                        # per-component checks above find nothing
-                        # (e.g. non-ASCII only in api_messages'
-                        # reasoning_content), the flag catches it.
-                        # Bounded by _unicode_sanitization_passes < 2.
-                        agent._unicode_sanitization_passes += 1
-                        _any_sanitized = (
-                            _messages_sanitized
-                            or _prefill_sanitized
-                            or _tools_sanitized
-                            or _system_sanitized
-                            or _headers_sanitized
-                            or _credential_sanitized
-                        )
-                        if _any_sanitized:
-                            agent._vprint(
-                                f"{agent.log_prefix}⚠️  System encoding is ASCII — stripped non-ASCII characters from request payload. Retrying...",
-                                force=True,
-                            )
-                        else:
-                            agent._vprint(
-                                f"{agent.log_prefix}⚠️  System encoding is ASCII — enabling full-payload sanitization for retry...",
-                                force=True,
-                            )
+                    if _retry:
                         continue
 
                 # ── Image-rejection recovery ──────────────────────────────
@@ -3838,7 +4026,7 @@ def _run_conversation_inner(
             # default budget, keep that floor so continuation retries do
             # not accidentally downshift to a much smaller cap.
             _boost_base = agent.max_tokens if agent.max_tokens else 4096
-            _boost = _boost_base * (length_continue_retries + 1)
+            _boost = _boost_base * (truncation.text_retries + 1)
             _requested_cap = agent._requested_output_cap_from_api_kwargs(api_kwargs)
             if _requested_cap is not None:
                 _boost = max(_boost, _requested_cap)
@@ -3990,61 +4178,13 @@ def _run_conversation_inner(
             agent._incomplete_scratchpad_retries = 0
 
             if agent.api_mode == "codex_responses" and finish_reason == "incomplete":
-                agent._codex_incomplete_retries += 1
-
-                interim_msg = agent._build_assistant_message(assistant_message, finish_reason)
-                interim_has_content = bool((interim_msg.get("content") or "").strip())
-                interim_has_reasoning = bool(interim_msg.get("reasoning", "").strip()) if isinstance(interim_msg.get("reasoning"), str) else False
-                interim_has_codex_reasoning = bool(interim_msg.get("codex_reasoning_items"))
-                interim_has_codex_message_items = bool(interim_msg.get("codex_message_items"))
-
-                if (
-                    interim_has_content
-                    or interim_has_reasoning
-                    or interim_has_codex_reasoning
-                    or interim_has_codex_message_items
-                ):
-                    last_msg = messages[-1] if messages else None
-                    # Duplicate detection: two consecutive incomplete assistant
-                    # messages with identical content AND reasoning are collapsed.
-                    # For provider-state-only changes (encrypted reasoning
-                    # items or replayable message ids/phases/statuses differ
-                    # while visible content/reasoning are unchanged), compare
-                    # those opaque payloads too so we don't silently drop the
-                    # newer continuation state.
-                    last_codex_items = last_msg.get("codex_reasoning_items") if isinstance(last_msg, dict) else None
-                    interim_codex_items = interim_msg.get("codex_reasoning_items")
-                    last_codex_message_items = last_msg.get("codex_message_items") if isinstance(last_msg, dict) else None
-                    interim_codex_message_items = interim_msg.get("codex_message_items")
-                    duplicate_interim = (
-                        isinstance(last_msg, dict)
-                        and last_msg.get("role") == "assistant"
-                        and last_msg.get("finish_reason") == "incomplete"
-                        and (last_msg.get("content") or "") == (interim_msg.get("content") or "")
-                        and (last_msg.get("reasoning") or "") == (interim_msg.get("reasoning") or "")
-                        and last_codex_items == interim_codex_items
-                        and last_codex_message_items == interim_codex_message_items
-                    )
-                    if not duplicate_interim:
-                        messages.append(interim_msg)
-                        agent._emit_interim_assistant_message(interim_msg)
-
-                if agent._codex_incomplete_retries < 3:
-                    if not agent.quiet_mode:
-                        agent._vprint(f"{agent.log_prefix}↻ Codex response incomplete; continuing turn ({agent._codex_incomplete_retries}/3)")
-                    agent._session_messages = messages
-                    continue
-
-                agent._codex_incomplete_retries = 0
-                agent._persist_session(messages, conversation_history)
-                return {
-                    "final_response": None,
-                    "messages": messages,
-                    "api_calls": api_call_count,
-                    "completed": False,
-                    "partial": True,
-                    "error": "Codex response remained incomplete after 3 continuation attempts",
-                }
+                _result = _continue_incomplete_codex(
+                    agent, assistant_message, finish_reason, messages,
+                    conversation_history, api_call_count=api_call_count,
+                )
+                if _result is not None:
+                    return _result
+                continue
             elif hasattr(agent, "_codex_incomplete_retries"):
                 agent._codex_incomplete_retries = 0
             
@@ -4130,74 +4270,15 @@ def _run_conversation_inner(
                         invalid_json_args.append((tc.function.name, str(e)))
                 
                 if invalid_json_args:
-                    # Check if the invalid JSON is due to truncation rather
-                    # than a model formatting mistake.  Routers sometimes
-                    # rewrite finish_reason from "length" to "tool_calls",
-                    # hiding the truncation from the length handler above.
-                    # Detect truncation: args that don't end with } or ]
-                    # (after stripping whitespace) are cut off mid-stream.
-                    _truncated = any(
-                        not (tc.function.arguments or "").rstrip().endswith(("}", "]"))
-                        for tc in assistant_message.tool_calls
-                        if tc.function.name in {n for n, _ in invalid_json_args}
+                    _result = _recover_invalid_tool_json(
+                        agent, assistant_message, finish_reason, invalid_json_args,
+                        messages,
+                        conversation_history, task_id=effective_task_id,
+                        api_call_count=api_call_count,
                     )
-                    if _truncated:
-                        agent._vprint(
-                            f"{agent.log_prefix}⚠️  Truncated tool call arguments detected "
-                            f"(finish_reason={finish_reason!r}) — refusing to execute.",
-                            force=True,
-                        )
-                        agent._invalid_json_retries = 0
-                        agent._cleanup_task_resources(effective_task_id)
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "final_response": None,
-                            "messages": messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "partial": True,
-                            "error": "Response truncated due to output length limit",
-                        }
-
-                    # Track retries for invalid JSON arguments
-                    agent._invalid_json_retries += 1
-
-                    tool_name, error_msg = invalid_json_args[0]
-                    agent._buffer_vprint(f"⚠️  Invalid JSON in tool call arguments for '{tool_name}': {error_msg}")
-
-                    if agent._invalid_json_retries < 3:
-                        agent._buffer_vprint(f"🔄 Retrying API call ({agent._invalid_json_retries}/3)...")
-                        # Don't add anything to messages, just retry the API call
-                        continue
-                    else:
-                        # Instead of returning partial, inject tool error results so the model can recover.
-                        # Using tool results (not user messages) preserves role alternation.
-                        agent._buffer_vprint(f"⚠️  Injecting recovery tool results for invalid JSON...")
-                        agent._invalid_json_retries = 0  # Reset for next attempt
-                        
-                        # Append the assistant message with its (broken) tool_calls
-                        recovery_assistant = agent._build_assistant_message(assistant_message, finish_reason)
-                        messages.append(recovery_assistant)
-                        
-                        # Respond with tool error results for each tool call
-                        invalid_names = {name for name, _ in invalid_json_args}
-                        for tc in assistant_message.tool_calls:
-                            if tc.function.name in invalid_names:
-                                err = next(e for n, e in invalid_json_args if n == tc.function.name)
-                                tool_result = (
-                                    f"Error: Invalid JSON arguments. {err}. "
-                                    f"For tools with no required parameters, use an empty object: {{}}. "
-                                    f"Please retry with valid JSON."
-                                )
-                            else:
-                                tool_result = "Skipped: other tool call in this response had invalid JSON."
-                            messages.append({
-                                "role": "tool",
-                                "name": tc.function.name,
-                                "tool_call_id": tc.id,
-                                "content": tool_result,
-                            })
-                        continue
+                    if _result is not None:
+                        return _result
+                    continue
                 
                 # Reset retry counter on successful JSON validation
                 agent._invalid_json_retries = 0
@@ -4308,7 +4389,7 @@ def _run_conversation_inner(
                 # Reset per-turn retry counters after successful tool
                 # execution so a single truncation doesn't poison the
                 # entire conversation.
-                truncated_tool_call_retries = 0
+                truncation.tool_call_retries = 0
 
                 # Signal that a paragraph break is needed before the next
                 # streamed text.  We don't emit it immediately because
@@ -4691,10 +4772,10 @@ def _run_conversation_inner(
 
                 codex_ack_continuations = 0
 
-                if truncated_response_parts:
-                    final_response = "".join(truncated_response_parts) + final_response
-                    truncated_response_parts = []
-                    length_continue_retries = 0
+                if truncation.parts:
+                    final_response = "".join(truncation.parts) + final_response
+                    truncation.parts = []
+                    truncation.text_retries = 0
                 
                 final_response = agent._strip_think_blocks(final_response).strip()
                 
