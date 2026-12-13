@@ -731,6 +731,19 @@ def _configured_model() -> tuple:
     return "", None
 
 
+def _configured_reasoning() -> Optional[Dict[str, Any]]:
+    """``agent.reasoning_effort`` as AIAgent takes it; None (the default) when unset."""
+    from janus_constants import parse_reasoning_effort
+
+    try:
+        from janus_cli.config import load_config
+
+        effort = (load_config().get("agent") or {}).get("reasoning_effort")
+    except Exception:
+        return None
+    return parse_reasoning_effort(str(effort or ""))
+
+
 def _make_eval_agent(spec: EvalSpec) -> Any:
     """A fresh AIAgent configured for ``spec``.
 
@@ -738,7 +751,8 @@ def _make_eval_agent(spec: EvalSpec) -> Any:
     provider's whole runtime (key, endpoint such as ``model.base_url``, API
     mode) resolved as a cron job resolves it; AIAgent doesn't read
     ``model.default`` itself. A spec that names a ``provider`` gets that
-    provider's runtime, with its own ``model`` or the configured one.
+    provider's runtime, with its own ``model`` or the configured one. It
+    reasons as hard as ``agent.reasoning_effort`` says, like a real session.
     """
     from run_agent import AIAgent
 
@@ -764,6 +778,7 @@ def _make_eval_agent(spec: EvalSpec) -> Any:
         model=model,
         provider=provider,
         max_iterations=spec.max_iterations,
+        reasoning_config=_configured_reasoning(),
         enabled_toolsets=spec.toolsets,
         quiet_mode=True,
         save_trajectories=False,
@@ -1065,6 +1080,7 @@ def _run_suite(
             "input_tokens": _run_count(run, "input_tokens"),
             "output_tokens": _run_count(run, "output_tokens"),
             "cache_read_tokens": _run_count(run, "cache_read_tokens"),
+            "reasoning_tokens": _run_count(run, "reasoning_tokens"),
             "cost_usd": _run_cost_usd(run),
             "cost_status": run.get("cost_status") if isinstance(run.get("cost_status"), str) else None,
             "cost_unpriced_calls": _run_count(run, "cost_unpriced_calls"),

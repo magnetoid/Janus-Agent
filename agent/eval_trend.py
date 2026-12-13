@@ -15,6 +15,7 @@ import hashlib
 import json
 import logging
 import os
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
@@ -274,22 +275,25 @@ def _known_key(dotted: str) -> bool:
 _NOT_COMPARABLE = {
     "terminal": "the eval worker takes its terminal backend from the environment it inherits",
     "agent.max_turns": "only the interactive CLI reads it; an eval's budget is the spec's max_iterations",
-    "agent.reasoning_effort": "only the interactive CLI reads it",
     "security.redact_secrets": "it reaches the agent through an environment variable set at startup",
     "network.force_ipv4": "it is applied once at startup, from the real config",
     "memory.provider": "an external provider keys memories by account, so runs would use your real memories",
 }
 
 
-def _leaves(overrides: Dict[str, Any]) -> List[str]:
-    """Dotted keys of every value the overrides set, nested mappings flattened."""
-    out: List[str] = []
+def _leaf_values(overrides: Dict[str, Any]) -> Dict[str, Any]:
+    """Every value the overrides set, by dotted key, nested mappings flattened."""
+    out: Dict[str, Any] = {}
     for key, value in overrides.items():
         if isinstance(value, dict) and value:
-            out.extend(f"{key}.{leaf}" for leaf in _leaves(value))
+            out.update({f"{key}.{leaf}": v for leaf, v in _leaf_values(value).items()})
         else:
-            out.append(key)
+            out[key] = value
     return out
+
+
+def _leaves(overrides: Dict[str, Any]) -> List[str]:
+    return list(_leaf_values(overrides))
 
 
 def _check_comparable(overrides: Dict[str, Any]) -> None:
@@ -297,6 +301,12 @@ def _check_comparable(overrides: Dict[str, Any]) -> None:
         for prefix, why in _NOT_COMPARABLE.items():
             if leaf == prefix or leaf.startswith(prefix + "."):
                 raise ValueError(f"{leaf} can't be compared: {why}")
+        if leaf == "agent.reasoning_effort":
+            from janus_constants import parse_reasoning_effort
+
+            value = _leaf_values(overrides)[leaf]
+            if not isinstance(value, str) or parse_reasoning_effort(value) is None:
+                raise ValueError(f"{leaf}={value!r} is not a level, so the variant would run at the default")
     # A JANUS_FLAG_* variable beats config.yaml and reaches both arms.
     masked = sorted(
         _flag_env_var(k) for k in _leaves(overrides)
@@ -324,6 +334,7 @@ def _arm_stats(rows: List[Dict[str, Any]], per_eval: Dict[str, float],
         "passed": passed,
         "total": total,
         "runs": len(rows),
+        "passing_runs": passing_runs,
         "errors": sum(1 for r in rows if r.get("error")),
         "false_done_rate": (
             round(sum(1 for r in claimed if not r.get("passed")) / len(claimed), 4)
@@ -340,6 +351,19 @@ def _arm_stats(rows: List[Dict[str, Any]], per_eval: Dict[str, float],
     }
 
 
+def _save_comparison(path: Path, record: Dict[str, Any]) -> bool:
+    """Write ``record`` to ``path``, whole or not at all."""
+    tmp = path.with_suffix(".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(record, ensure_ascii=False, indent=1, default=str), encoding="utf-8")
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        logger.warning("could not save the comparison: %s", exc)
+        return False
+
+
 def compare_config(
     overrides: Dict[str, Any],
     specs: Optional[list] = None,
@@ -347,6 +371,7 @@ def compare_config(
     trials: int = 1,
     path: Optional[Path] = None,
     on_progress: Optional[Callable[[str], None]] = None,
+    save: bool = False,
 ) -> Dict[str, Any]:
     """The suite under this home's config ("base") vs. with ``overrides`` ("variant").
 
@@ -356,6 +381,10 @@ def compare_config(
     isolated, in a fresh throwaway home per run made from that copy, with the
     overrides on the variant's; the real home is never changed. The arms
     take turns going first, one trial each.
+
+    ``save`` keeps the comparison, every run in it included, in
+    ``evals/results/ab/`` of this home. The file is written after each run,
+    so a comparison that is stopped halfway keeps what it has paid for.
 
     Raises ValueError, before any run, for no overrides, for settings the
     eval agent never sees (``_NOT_COMPARABLE``), for a key whose
@@ -367,7 +396,7 @@ def compare_config(
         raise ValueError("compare_config needs at least one override")
     _check_comparable(overrides)
     from agent import eval_worker
-    from agent.evals import gate_specs, load_eval_specs, run_evals
+    from agent.evals import gate_specs, load_eval_specs, results_dir, run_evals
     from janus_constants import get_janus_home
     if specs is None:
         specs = load_eval_specs(path) if path is not None else gate_specs()
@@ -380,6 +409,12 @@ def compare_config(
     k = max(1, int(trials))
 
     import shutil
+    record: Dict[str, Any] = {
+        "started_at": _now_iso(), "finished": False, "overrides": dict(overrides),
+        "trials": k, "suite_hash": _suite_hash(specs), "runs": [],
+    }
+    record_path = results_dir() / "ab" / (
+        datetime.now(timezone.utc).strftime("%Y%m%d-%H%M%S-%f") + ".json")
     snapshot = eval_worker.prepare_home(get_janus_home())
     try:
         # Raises now, rather than failing every variant run, when an
@@ -393,21 +428,24 @@ def compare_config(
             for arm in order:
                 if on_progress:
                     on_progress(f"trial {trial + 1}/{k}: {arm}")
-                summary = run_evals(
-                    specs, on_progress=on_progress, save_results=False,
-                    isolated=True, overrides=arms[arm], base_home=snapshot,
-                )
-                for r in summary["results"]:
+                for spec in specs:
+                    [r] = run_evals(
+                        [spec], on_progress=on_progress, save_results=False,
+                        isolated=True, overrides=arms[arm], base_home=snapshot,
+                    )["results"]
                     rows[arm].append(r)
                     if r["passed"]:
                         passes[arm][r["name"]] += 1
+                    record["runs"].append({"arm": arm, "trial": trial + 1, **r})
+                    if save:
+                        _save_comparison(record_path, record)
     finally:
         shutil.rmtree(snapshot, ignore_errors=True)
     minutes = {s.name: float(getattr(s, "est_minutes", 0) or 0) for s in specs}
     per_arm = {arm: {name: round(n / k, 4) for name, n in passes[arm].items()} for arm in arms}
     base = _arm_stats(rows["base"], per_arm["base"], minutes)
     variant = _arm_stats(rows["variant"], per_arm["variant"], minutes)
-    return {
+    out = {
         "overrides": dict(overrides),
         "unknown_keys": sorted(key for key in _leaves(overrides) if not _known_key(key)),
         "trials": k,
@@ -421,8 +459,11 @@ def compare_config(
             name: {"base": per_arm["base"][name], "variant": per_arm["variant"][name]}
             for name in names
         },
-        "suite_hash": _suite_hash(specs),
+        "suite_hash": record["suite_hash"],
     }
+    if save and _save_comparison(record_path, {**record, **out, "finished": True}):
+        out["results_path"] = str(record_path)
+    return out
 
 
 def _state_path() -> Path:

@@ -128,18 +128,20 @@ Values are YAML (`7`, `true`, `enforce`). Before it starts, `ab` prints how many
 
 For each arm it reports:
 
-- the pass rate (with `--trials`, a spec passes only if it passed every trial);
+- the pass rate (with `--trials`, a spec passes only if it passed every trial), and how many runs passed;
 - the false-done rate;
 - the cost, and the cost per pass (left out when any run's cost is unknown);
 - the time horizon;
 - how many runs errored.
 
-Then it lists the specs whose result changed. A key that isn't a known setting is run anyway, with a warning. An override that can't be set on your config (a key below a plain value) is an error before anything runs.
+Then it lists the specs whose result changed. The comparison is saved in `~/.janus/evals/results/ab/`, with every run's checks, time, tokens and cost. The file is written after each run, so stopping a long comparison keeps the runs already made.
+
+A change in one or two specs is within chance for a suite this size; use `--trials` before drawing a conclusion. A key that isn't a known setting is run anyway, with a warning. An override that can't be set on your config (a key below a plain value) is an error before anything runs.
 
 Some overrides are refused because the eval agent would never see them, so the A/B would compare nothing:
 
 - `terminal.*`: the terminal comes from the environment;
-- `agent.max_turns` and `agent.reasoning_effort`: only the interactive CLI reads them, and an eval's budget is its spec's `max_iterations`;
+- `agent.max_turns`: only the interactive CLI reads it, and an eval's budget is its spec's `max_iterations`;
 - `security.redact_secrets` and `network.force_ipv4`: they are applied at startup;
 - a key whose `JANUS_FLAG_*` variable is set: it wins over the config in both arms.
 

@@ -669,3 +669,23 @@ class TestFamilyHeldOutIsolated:
     def test_malformed_values_are_rejected(self, tmp_path, fields):
         with pytest.raises(ValueError):
             load_eval_specs(_spec_file(tmp_path / "s.yaml", **fields))
+
+
+@pytest.mark.parametrize("configured, expected", [
+    ("high", {"enabled": True, "effort": "high"}),
+    ("none", {"enabled": False}),
+    ("", None),
+])
+def test_eval_agent_thinks_as_hard_as_the_configured_agent(monkeypatch, configured, expected):
+    """The gateway, cron and the CLI read agent.reasoning_effort; so must an eval."""
+    import run_agent
+    from agent import evals as evals_mod
+    from janus_constants import get_janus_home
+
+    home = get_janus_home()
+    home.mkdir(parents=True, exist_ok=True)
+    (home / "config.yaml").write_text(f"agent:\n  reasoning_effort: '{configured}'\n", encoding="utf-8")
+    seen = {}
+    monkeypatch.setattr(run_agent, "AIAgent", lambda **kw: seen.update(kw))
+    evals_mod._make_eval_agent(EvalSpec(name="t", prompt="p", checks=[], model="m"))
+    assert seen["reasoning_config"] == expected
