@@ -598,3 +598,59 @@ def test_text_given_with_housekeeping_is_the_answer_when_nothing_follows(turn):
     assert t.result["failed"] is False
     assert len(t.sent) == 2
     assert_rules(t)
+
+
+# ---------------------------------------------------------------------------
+# What carries over from turn to turn
+# ---------------------------------------------------------------------------
+
+def test_review_counters_carry_over(turn):
+    """A turn counts toward the memory and skill reviews; it never starts them over."""
+    def prepare(agent):
+        agent.valid_tool_names |= {"memory", "skill_manage"}
+        agent._memory_store = MagicMock()
+        agent._memory_nudge_interval = agent._skill_nudge_interval = 100
+        agent._turns_since_memory, agent._iters_since_skill = 3, 5
+
+    t = turn(call(command="ls"), say("Done."), prepare=prepare)
+    assert t.agent._turns_since_memory == 4
+    assert t.agent._iters_since_skill == 7  # two model calls
+
+
+def test_memory_provider_hears_of_the_turn_before_it_is_asked(turn):
+    """Providers such as Honcho decide by the turn number whether to refresh."""
+    asked = []
+    memory = MagicMock()
+    memory.on_turn_start.side_effect = lambda number, message: asked.append(("start", number, message))
+    memory.prefetch_all.side_effect = lambda query: asked.append(("prefetch", query)) or "likes tea"
+
+    def prepare(agent):
+        agent._memory_manager = memory
+        agent._user_turn_count = 6
+
+    t = turn(say("Done."), prepare=prepare)
+    assert asked == [("start", 7, "Do the task"), ("prefetch", "Do the task")]
+    assert "likes tea" in t.sent[0][-1]["content"]
+    assert "likes tea" not in json.dumps(t.result["messages"])  # sent, not stored
+
+
+def test_notice_and_plugin_text_reach_the_user(turn):
+    """After the loop: an unsaved file edit is reported, then plugins see the reply."""
+    seen = {}
+
+    def hook(name, **kw):
+        seen[name] = kw
+        return ["shouted: " + kw["response_text"]] if name == "transform_llm_output" else []
+
+    def fail_an_edit(agent):
+        agent._turn_failed_file_mutations["/x/a.py"] = {"tool": "patch", "error_preview": "no match"}
+        return say("All edited.")
+
+    t = turn(fail_an_edit, prepare=lambda agent: setattr(agent, "_file_mutation_verifier_enabled", lambda: True),
+             patches=(patch("janus_cli.plugins.invoke_hook", side_effect=hook),))
+    reply = t.result["final_response"]
+    assert reply.startswith("shouted: All edited.") and "/x/a.py" in reply
+    assert t.result["response_transformed"] is True
+    assert seen["post_llm_call"]["assistant_response"] == reply
+    assert seen["on_session_end"]["completed"] is True
+    assert seen["pre_llm_call"]["turn_id"] == seen["on_session_end"]["turn_id"]
