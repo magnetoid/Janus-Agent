@@ -796,7 +796,7 @@ def test_voice_key_starts_and_stops_a_recording(chat):
 
 @pytest.mark.parametrize("key", [ctrl("c"), ctrl("q")])
 def test_recording_is_cancelled_first(chat, key):
-    recorder = Mock()
+    recorder = Mock(current_rms=0)
 
     def script(session):
         chat.cli._voice_recorder, chat.cli._voice_recording = recorder, True
