@@ -1247,3 +1247,60 @@ def test_real_configurable_changes_still_reported_in_diff():
     assert ((new_enabled2 - current) & universe) == {"vision"}
 
 
+
+
+@pytest.fixture
+def builtin_tools():
+    from tools.registry import discover_builtin_tools, registry
+
+    discover_builtin_tools()
+    return registry
+
+
+@pytest.mark.parametrize("platform", ["cli", "telegram", "cron"])
+def test_unconfigured_platform_gets_every_toolset_that_is_on_by_default(platform, builtin_tools):
+    from janus_cli.tools_config import PLATFORMS
+    from toolsets import TOOLSETS
+
+    bundle = set(TOOLSETS[PLATFORMS[platform]["default_toolset"]]["tools"])
+    expected = {
+        key for key, _, _ in CONFIGURABLE_TOOLSETS
+        if key not in _DEFAULT_OFF_TOOLSETS
+        and (declared := set(TOOLSETS.get(key, {}).get("tools", [])))
+        and declared & bundle
+    }
+    assert "delegation" in expected
+    assert expected - _get_platform_tools({}, platform) == set()
+
+
+def test_every_unconfigured_platform_that_may_delegate_can(builtin_tools):
+    from janus_cli.tools_config import PLATFORMS
+    from toolsets import TOOLSETS
+
+    for platform, info in PLATFORMS.items():
+        bundle = TOOLSETS.get(info["default_toolset"], {})
+        if "delegate_task" in bundle.get("tools", []):
+            assert "delegation" in _get_platform_tools({}, platform), platform
+
+
+@pytest.mark.parametrize("config", [{}, {"platform_toolsets": {"cli": ["janus-cli", "spotify"]}}])
+def test_a_tool_added_to_a_toolset_does_not_switch_the_toolset_off(config, builtin_tools):
+    builtin_tools.register(
+        name="extra_web_tool", toolset="web", handler=lambda args, **kw: "",
+        schema={"name": "extra_web_tool", "description": "x", "parameters": {"type": "object", "properties": {}}},
+    )
+    try:
+        assert "web" in _get_platform_tools(config, "cli")
+    finally:
+        builtin_tools.deregister("extra_web_tool")
+
+
+def test_every_session_that_can_delegate_can_also_manage_its_subagents(builtin_tools):
+    """The answer of delegate_task points the model at these tools."""
+    from toolsets import TOOLSETS, resolve_toolset
+
+    controls = {"list_children", "stop_child", "steer_child"}
+    for name in TOOLSETS:
+        tools = set(resolve_toolset(name))
+        if "delegate_task" in tools:
+            assert controls <= tools, name

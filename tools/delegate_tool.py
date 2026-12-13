@@ -224,6 +224,37 @@ def list_active_subagents() -> List[Dict[str, Any]]:
         ]
 
 
+def _child_owners(parent_agent) -> tuple:
+    """Sessions that may control a child of ``parent_agent``: its own, then those that own it."""
+    inherited = getattr(parent_agent, "_delegation_owners", ())
+    owners = (getattr(parent_agent, "session_id", None), *(inherited if isinstance(inherited, tuple) else ()))
+    return tuple(sid for sid in owners if isinstance(sid, str) and sid)
+
+
+def _is_owner(session_id: Optional[str], child: Any) -> bool:
+    """Whether ``session_id`` started ``child``, or continues the session that did after a compression."""
+    if not session_id:
+        return False
+    owners = getattr(child, "_delegation_owners", ())
+    if session_id in owners:
+        return True
+    db = getattr(child, "_session_db", None)
+    if db is None:
+        return False
+    try:
+        return any(session_id in db.get_compression_chain(owner) for owner in owners)
+    except Exception as exc:
+        logger.debug("could not look up who owns a subagent: %s", exc)
+        return False
+
+
+def _owned_subagents(session_id: Optional[str]) -> set:
+    """Ids of the running subagents ``session_id`` may list, stop and steer."""
+    with _active_subagents_lock:
+        running = [(sid, r.get("agent")) for sid, r in _active_subagents.items()]
+    return {sid for sid, child in running if _is_owner(session_id, child)}
+
+
 def _extract_output_tail(
     result: Dict[str, Any],
     *,
@@ -1201,6 +1232,7 @@ def _build_child_agent(
     # for _run_single_child / interrupt_subagent to look up by id.
     child._subagent_id = subagent_id
     child._parent_subagent_id = parent_subagent_id
+    child._delegation_owners = _child_owners(parent_agent)
     child._subagent_goal = goal
     child._parent_turn_id = getattr(parent_agent, "_current_turn_id", "") or ""
 
@@ -3633,21 +3665,39 @@ registry.register(
     dynamic_schema_overrides=_build_dynamic_schema_overrides,
 )
 
+def control_children(tool: str, args: Dict[str, Any], session_id: Optional[str]) -> str:
+    """The model's list/stop/steer tools, limited to the subagents of its own session.
+
+    The registry of running subagents covers the whole process, and a gateway
+    serves many chats in one. The functions above are for the person at the
+    keyboard (TUI, /agents), who may see them all.
+    """
+    owned = _owned_subagents(session_id)
+    if tool == "list_children":
+        children = [c for c in list_active_subagents() if c.get("subagent_id") in owned]
+        return json.dumps({"success": True, "count": len(children), "children": children}, indent=2)
+    sid = str(args.get("subagent_id") or "").strip()
+    if sid and sid not in owned:
+        return tool_error(f"No running child with id '{sid}'. Use list_children first.")
+    if tool == "stop_child":
+        return stop_child(sid)
+    return steer_child(sid, args.get("message") or "")
+
+
 registry.register(
     name="list_children",
     toolset="delegation",
     schema={
         "name": "list_children",
         "description": (
-            "List running subagents in this Janus process. Returns subagent_id, "
-            "goal, depth, status. Use before stop_child / steer_child. "
-            "Empty when no children are in flight (delegate_task is synchronous "
-            "by default — these tools are for TUI/gateway/same-process observers "
-            "and nested trees)."
+            "List the running subagents this conversation started. Returns "
+            "subagent_id, goal, depth, status. Use before stop_child / steer_child. "
+            "Empty when none are running: delegate_task waits for its children "
+            "unless background=true."
         ),
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
-    handler=lambda args, **kw: list_children(),
+    handler=lambda args, **kw: control_children("list_children", args, kw.get("session_id")),
     check_fn=check_delegate_requirements,
     emoji="📋",
 )
@@ -3673,7 +3723,7 @@ registry.register(
             "required": ["subagent_id"],
         },
     },
-    handler=lambda args, **kw: stop_child(args.get("subagent_id") or ""),
+    handler=lambda args, **kw: control_children("stop_child", args, kw.get("session_id")),
     check_fn=check_delegate_requirements,
     emoji="🛑",
 )
@@ -3703,10 +3753,7 @@ registry.register(
             "required": ["subagent_id", "message"],
         },
     },
-    handler=lambda args, **kw: steer_child(
-        args.get("subagent_id") or "",
-        args.get("message") or "",
-    ),
+    handler=lambda args, **kw: control_children("steer_child", args, kw.get("session_id")),
     check_fn=check_delegate_requirements,
     emoji="🎯",
 )
