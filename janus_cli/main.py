@@ -2630,179 +2630,156 @@ def _is_profile_api_key_provider(provider_id: str) -> bool:
         return False
 
 
-def select_provider_and_model(args=None):
-    """Core provider selection + model picking logic.
+def _raw_custom_provider_refs() -> tuple[dict[tuple, str], dict[tuple, str]]:
+    """Keys and addresses that config.yaml gives as ${VARIABLE}, per provider."""
+    from janus_cli.config import read_raw_config
+    
+    # Build lookups of raw (un-expanded) templates keyed by a
+    # stable identity. We intentionally bypass
+    # ``get_compatible_custom_providers(read_raw_config())`` here because
+    # its ``_normalize_custom_provider_entry`` step calls ``urlparse()``
+    # on ``base_url`` and drops any entry whose ``base_url`` is itself an
+    # env-ref template (e.g. ``${NEURALWATT_API_BASE}``). Dropping those
+    # entries is exactly how env-ref preservation fails for the user
+    # config that motivated this fix.
+    raw_api_key_refs: dict[tuple, str] = {}
+    raw_base_url_refs: dict[tuple, str] = {}
+    raw_cfg = read_raw_config()
 
-    Shared by ``cmd_model`` (``janus model``) and the setup wizard
-    (``setup_model_provider`` in setup.py).  Handles the full flow:
-    provider picker, credential prompting, model selection, and config
-    persistence.
-    """
-    from janus_cli.auth import (
-        resolve_provider,
-        AuthError,
-        format_auth_error,
-    )
-    from janus_cli.config import (
-        get_compatible_custom_providers,
-        load_config,
-        get_env_value,
-    )
+    def _record_raw(
+        name: str,
+        provider_key: str,
+        model: str,
+        api_key: str,
+        base_url: str,
+    ) -> None:
+        template = str(api_key or "").strip()
+        base_template = str(base_url or "").strip()
+        name = str(name or "").strip()
+        provider_key = str(provider_key or "").strip()
+        model = str(model or "").strip()
+        # Index by every plausible identity the loaded (expanded) config
+        # might present: (name), (name, model), (provider_key), and
+        # (provider_key, model). Case-insensitive on name/provider_key so
+        # the loaded entry matches regardless of display casing.
+        identities = []
+        if name:
+            identities.extend(((name.lower(),), (name.lower(), model)))
+        if provider_key:
+            identities.extend(
+                ((provider_key.lower(),), (provider_key.lower(), model))
+            )
+        if "${" in template:
+            for identity in identities:
+                raw_api_key_refs.setdefault(identity, template)
+        if "${" in base_template:
+            for identity in identities:
+                raw_base_url_refs.setdefault(identity, base_template)
+
+    raw_list = raw_cfg.get("custom_providers")
+    if isinstance(raw_list, list):
+        for raw_entry in raw_list:
+            if not isinstance(raw_entry, dict):
+                continue
+            _record_raw(
+                raw_entry.get("name", ""),
+                "",
+                raw_entry.get("model", "") or raw_entry.get("default_model", ""),
+                raw_entry.get("api_key", ""),
+                raw_entry.get("base_url", "")
+                or raw_entry.get("url", "")
+                or raw_entry.get("api", ""),
+            )
+    raw_providers = raw_cfg.get("providers")
+    if isinstance(raw_providers, dict):
+        for raw_key, raw_entry in raw_providers.items():
+            if not isinstance(raw_entry, dict):
+                continue
+            _record_raw(
+                raw_entry.get("name", "") or raw_key,
+                raw_key,
+                raw_entry.get("model", "") or raw_entry.get("default_model", ""),
+                raw_entry.get("api_key", ""),
+                raw_entry.get("base_url", "")
+                or raw_entry.get("url", "")
+                or raw_entry.get("api", ""),
+            )
+
+    return raw_api_key_refs, raw_base_url_refs
+
+
+def _lookup_ref(
+    refs: dict[tuple, str],
+    name: str,
+    provider_key: str,
+    model: str,
+) -> str:
+    name_lc = str(name or "").strip().lower()
+    pkey_lc = str(provider_key or "").strip().lower()
+    model = str(model or "").strip()
+    for identity in (
+        (pkey_lc, model),
+        (pkey_lc,),
+        (name_lc, model),
+        (name_lc,),
+    ):
+        if identity[0] and identity in refs:
+            return refs[identity]
+    return ""
+
+
+def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
+    """Custom providers of the config and the built-in presets, by menu key."""
+    from janus_cli.auth import AuthError, resolve_provider
+    from janus_cli.config import custom_providers_for_picker
+
+    raw_api_key_refs, raw_base_url_refs = _raw_custom_provider_refs()
+    custom_provider_map = {}
+    for entry in custom_providers_for_picker(cfg):
+        if not isinstance(entry, dict):
+            continue
+        name = (entry.get("name") or "").strip()
+        base_url = (entry.get("base_url") or "").strip()
+        if not name or not base_url:
+            continue
+        key = "custom:" + name.lower().replace(" ", "-")
+        provider_key = (entry.get("provider_key") or "").strip()
+        if provider_key:
+            try:
+                resolve_provider(provider_key)
+            except AuthError:
+                key = provider_key
+        custom_provider_map[key] = {
+            "name": name,
+            "base_url": base_url,
+            "api_key": entry.get("api_key", ""),
+            "key_env": entry.get("key_env", ""),
+            "model": entry.get("model", ""),
+            "models": entry.get("models", {}),
+            "discover_models": entry.get("discover_models", True),
+            "api_mode": entry.get("api_mode", ""),
+            "provider_key": provider_key,
+            "api_key_ref": _lookup_ref(
+                raw_api_key_refs, name, provider_key, entry.get("model", "")
+            ),
+            "base_url_ref": _lookup_ref(
+                raw_base_url_refs, name, provider_key, entry.get("model", "")
+            ),
+        }
+    return custom_provider_map
+
+
+def _norm_base_url(url: str) -> str:
+    return str(url or "").strip().rstrip("/").lower()
+
+
+def _active_provider(
+    config, model_cfg, effective_provider, compatible_custom_providers, _custom_provider_map
+) -> Optional[str]:
+    """The provider in use now, as a menu key; None when nothing is set up."""
+    from janus_cli.auth import AuthError, format_auth_error, resolve_provider
+    from janus_cli.config import get_env_value
     from janus_cli.providers import resolve_provider_full
-
-    config = load_config()
-    current_model = config.get("model")
-    if isinstance(current_model, dict):
-        current_model = current_model.get("default", "")
-    current_model = current_model or "(not set)"
-
-    # Read effective provider the same way the CLI does at startup:
-    # config.yaml model.provider > env var > auto-detect
-    config_provider = None
-    model_cfg = config.get("model")
-    if isinstance(model_cfg, dict):
-        config_provider = model_cfg.get("provider")
-
-    effective_provider = (
-        config_provider or os.getenv("JANUS_INFERENCE_PROVIDER") or "auto"
-    )
-    compatible_custom_providers = get_compatible_custom_providers(config)
-    def _named_custom_provider_map(cfg) -> dict[str, dict[str, str]]:
-        from janus_cli.config import read_raw_config
-
-        # Build lookups of raw (un-expanded) templates keyed by a
-        # stable identity. We intentionally bypass
-        # ``get_compatible_custom_providers(read_raw_config())`` here because
-        # its ``_normalize_custom_provider_entry`` step calls ``urlparse()``
-        # on ``base_url`` and drops any entry whose ``base_url`` is itself an
-        # env-ref template (e.g. ``${NEURALWATT_API_BASE}``). Dropping those
-        # entries is exactly how env-ref preservation fails for the user
-        # config that motivated this fix.
-        raw_api_key_refs: dict[tuple, str] = {}
-        raw_base_url_refs: dict[tuple, str] = {}
-        raw_cfg = read_raw_config()
-
-        def _record_raw(
-            name: str,
-            provider_key: str,
-            model: str,
-            api_key: str,
-            base_url: str,
-        ) -> None:
-            template = str(api_key or "").strip()
-            base_template = str(base_url or "").strip()
-            name = str(name or "").strip()
-            provider_key = str(provider_key or "").strip()
-            model = str(model or "").strip()
-            # Index by every plausible identity the loaded (expanded) config
-            # might present: (name), (name, model), (provider_key), and
-            # (provider_key, model). Case-insensitive on name/provider_key so
-            # the loaded entry matches regardless of display casing.
-            identities = []
-            if name:
-                identities.extend(((name.lower(),), (name.lower(), model)))
-            if provider_key:
-                identities.extend(
-                    ((provider_key.lower(),), (provider_key.lower(), model))
-                )
-            if "${" in template:
-                for identity in identities:
-                    raw_api_key_refs.setdefault(identity, template)
-            if "${" in base_template:
-                for identity in identities:
-                    raw_base_url_refs.setdefault(identity, base_template)
-
-        raw_list = raw_cfg.get("custom_providers")
-        if isinstance(raw_list, list):
-            for raw_entry in raw_list:
-                if not isinstance(raw_entry, dict):
-                    continue
-                _record_raw(
-                    raw_entry.get("name", ""),
-                    "",
-                    raw_entry.get("model", "") or raw_entry.get("default_model", ""),
-                    raw_entry.get("api_key", ""),
-                    raw_entry.get("base_url", "")
-                    or raw_entry.get("url", "")
-                    or raw_entry.get("api", ""),
-                )
-        raw_providers = raw_cfg.get("providers")
-        if isinstance(raw_providers, dict):
-            for raw_key, raw_entry in raw_providers.items():
-                if not isinstance(raw_entry, dict):
-                    continue
-                _record_raw(
-                    raw_entry.get("name", "") or raw_key,
-                    raw_key,
-                    raw_entry.get("model", "") or raw_entry.get("default_model", ""),
-                    raw_entry.get("api_key", ""),
-                    raw_entry.get("base_url", "")
-                    or raw_entry.get("url", "")
-                    or raw_entry.get("api", ""),
-                )
-
-        def _lookup_ref(
-            refs: dict[tuple, str],
-            name: str,
-            provider_key: str,
-            model: str,
-        ) -> str:
-            name_lc = str(name or "").strip().lower()
-            pkey_lc = str(provider_key or "").strip().lower()
-            model = str(model or "").strip()
-            for identity in (
-                (pkey_lc, model),
-                (pkey_lc,),
-                (name_lc, model),
-                (name_lc,),
-            ):
-                if identity[0] and identity in refs:
-                    return refs[identity]
-            return ""
-
-        from janus_cli.config import custom_providers_for_picker
-
-        custom_provider_map = {}
-        for entry in custom_providers_for_picker(cfg):
-            if not isinstance(entry, dict):
-                continue
-            name = (entry.get("name") or "").strip()
-            base_url = (entry.get("base_url") or "").strip()
-            if not name or not base_url:
-                continue
-            key = "custom:" + name.lower().replace(" ", "-")
-            provider_key = (entry.get("provider_key") or "").strip()
-            if provider_key:
-                try:
-                    resolve_provider(provider_key)
-                except AuthError:
-                    key = provider_key
-            custom_provider_map[key] = {
-                "name": name,
-                "base_url": base_url,
-                "api_key": entry.get("api_key", ""),
-                "key_env": entry.get("key_env", ""),
-                "model": entry.get("model", ""),
-                "models": entry.get("models", {}),
-                "discover_models": entry.get("discover_models", True),
-                "api_mode": entry.get("api_mode", ""),
-                "provider_key": provider_key,
-                "api_key_ref": _lookup_ref(
-                    raw_api_key_refs, name, provider_key, entry.get("model", "")
-                ),
-                "base_url_ref": _lookup_ref(
-                    raw_base_url_refs, name, provider_key, entry.get("model", "")
-                ),
-            }
-        return custom_provider_map
-
-    def _norm_base_url(url: str) -> str:
-        return str(url or "").strip().rstrip("/").lower()
-
-    # Add user-defined custom providers from config.yaml
-    _custom_provider_map = _named_custom_provider_map(
-        config
-    )  # key → {name, base_url, api_key}
 
     def _active_custom_key_from_base_url() -> str:
         if effective_provider != "custom" or not isinstance(model_cfg, dict):
@@ -2845,32 +2822,15 @@ def select_provider_and_model(args=None):
     # Detect custom endpoint
     if active == "openrouter" and get_env_value("OPENAI_BASE_URL"):
         active = "custom"
+    return active
 
-    from janus_cli.models import (
-        CANONICAL_PROVIDERS,
-        _PROVIDER_LABELS,
-        group_providers,
-        provider_group_for_slug,
-    )
 
-    provider_labels = dict(_PROVIDER_LABELS)  # derive from canonical list
-    if active and active in _custom_provider_map:
-        active_label = _custom_provider_map[active]["name"]
-    else:
-        active_label = provider_labels.get(active, active) if active else "none"
+def _provider_menu(
+    config, active, provider_labels, _custom_provider_map
+) -> tuple[list[tuple[str, str, list[str]]], int]:
+    """The rows of the provider menu and the position of the active one."""
+    from janus_cli.models import CANONICAL_PROVIDERS, group_providers, provider_group_for_slug
 
-    print()
-    print(f"  Current model:    {current_model}")
-    print(f"  Active provider:  {active_label}")
-    print()
-
-    # Step 1: Provider selection.
-    #
-    # Canonical providers are folded into top-level groups (display only — see
-    # PROVIDER_GROUPS in janus_cli/models.py). A multi-member group shows one
-    # row ("Kimi / Moonshot ▸"); picking it opens a member sub-picker that
-    # resolves back to a concrete slug, so the dispatch chain below is
-    # unchanged. Custom providers and the trailing actions stay flat.
     canonical_descs = {p.slug: p.tui_desc for p in CANONICAL_PROVIDERS}
     grouped_rows = group_providers([p.slug for p in CANONICAL_PROVIDERS])
 
@@ -2924,14 +2884,18 @@ def select_provider_and_model(args=None):
         ordered.append(("remove-custom", "Remove a saved custom provider", []))
     ordered.append(("aux-config", "Configure auxiliary models...", []))
     ordered.append(("cancel", "Leave unchanged", []))
+    return ordered, default_idx
 
+
+def _choose_provider(ordered, default_idx, active, provider_labels) -> Optional[str]:
+    """Ask for a provider, then for a member of its group; None to leave as is."""
     provider_idx = _prompt_provider_choice(
         [label for _, label, _ in ordered],
         default=default_idx,
     )
     if provider_idx is None or ordered[provider_idx][0] == "cancel":
         print("No change.")
-        return
+        return None
 
     selected_key = ordered[provider_idx][0]
     selected_members = ordered[provider_idx][2]
@@ -2949,16 +2913,19 @@ def select_provider_and_model(args=None):
         member_idx = _prompt_provider_choice(member_labels, default=member_default)
         if member_idx is None:
             print("No change.")
-            return
+            return None
         selected_provider = selected_members[member_idx]
     else:
         selected_provider = selected_key
+    return selected_provider
 
-    if selected_provider == "aux-config":
-        _aux_config_menu()
-        return
 
-    # Step 2: Provider-specific setup + model selection
+def _start_provider_setup(
+    config, selected_provider, current_model, _custom_provider_map, args
+) -> bool:
+    """Run the setup of one provider; False when it is no longer there."""
+    from janus_cli.config import load_config
+
     if selected_provider == "openrouter":
         _model_flow_openrouter(config, current_model)
     elif selected_provider == "openai-codex":
@@ -2987,7 +2954,7 @@ def select_provider_and_model(args=None):
                 "Warning: the selected saved custom provider is no longer available. "
                 "It may have been removed from config.yaml. No change."
             )
-            return
+            return False
         _model_flow_named_custom(config, provider_info)
     elif selected_provider == "remove-custom":
         _remove_custom_provider(config)
@@ -3024,6 +2991,83 @@ def select_provider_and_model(args=None):
         "lmstudio",
     } or _is_profile_api_key_provider(selected_provider):
         _model_flow_api_key_provider(config, selected_provider, current_model)
+    return True
+
+
+def select_provider_and_model(args=None):
+    """Core provider selection + model picking logic.
+
+    Shared by ``cmd_model`` (``janus model``) and the setup wizard
+    (``setup_model_provider`` in setup.py).  Handles the full flow:
+    provider picker, credential prompting, model selection, and config
+    persistence.
+    """
+    from janus_cli.config import get_compatible_custom_providers, load_config
+
+    config = load_config()
+    current_model = config.get("model")
+    if isinstance(current_model, dict):
+        current_model = current_model.get("default", "")
+    current_model = current_model or "(not set)"
+
+    # Read effective provider the same way the CLI does at startup:
+    # config.yaml model.provider > env var > auto-detect
+    config_provider = None
+    model_cfg = config.get("model")
+    if isinstance(model_cfg, dict):
+        config_provider = model_cfg.get("provider")
+
+    effective_provider = (
+        config_provider or os.getenv("JANUS_INFERENCE_PROVIDER") or "auto"
+    )
+    compatible_custom_providers = get_compatible_custom_providers(config)
+
+    # Add user-defined custom providers from config.yaml
+    _custom_provider_map = _named_custom_provider_map(
+        config
+    )  # key → {name, base_url, api_key}
+
+    active = _active_provider(
+        config, model_cfg, effective_provider, compatible_custom_providers, _custom_provider_map
+    )
+
+    from janus_cli.models import _PROVIDER_LABELS
+
+    provider_labels = dict(_PROVIDER_LABELS)  # derive from canonical list
+    if active and active in _custom_provider_map:
+        active_label = _custom_provider_map[active]["name"]
+    else:
+        active_label = provider_labels.get(active, active) if active else "none"
+
+    print()
+    print(f"  Current model:    {current_model}")
+    print(f"  Active provider:  {active_label}")
+    print()
+
+    # Step 1: Provider selection.
+    #
+    # Canonical providers are folded into top-level groups (display only — see
+    # PROVIDER_GROUPS in janus_cli/models.py). A multi-member group shows one
+    # row ("Kimi / Moonshot ▸"); picking it opens a member sub-picker that
+    # resolves back to a concrete slug, so the dispatch chain below is
+    # unchanged. Custom providers and the trailing actions stay flat.
+    ordered, default_idx = _provider_menu(
+        config, active, provider_labels, _custom_provider_map
+    )
+
+    selected_provider = _choose_provider(ordered, default_idx, active, provider_labels)
+    if selected_provider is None:
+        return
+
+    if selected_provider == "aux-config":
+        _aux_config_menu()
+        return
+
+    # Step 2: Provider-specific setup + model selection
+    if not _start_provider_setup(
+        config, selected_provider, current_model, _custom_provider_map, args
+    ):
+        return
 
     # ── Post-switch cleanup: clear stale OPENAI_BASE_URL ──────────────
     # When the user switches to a named provider (anything except "custom"),
@@ -14767,18 +14811,8 @@ def _register_pairing_command(subparsers):
     pairing_parser.set_defaults(func=cmd_pairing)
 
 
-def _register_skills_command(subparsers):
-    """Add `janus skills` to the command line."""
-    # =========================================================================
-    # skills command
-    # =========================================================================
-    skills_parser = subparsers.add_parser(
-        "skills",
-        help="Search, install, configure, and manage skills",
-        description="Search, install, inspect, audit, configure, and manage skills from skills.sh, well-known agent skill endpoints, GitHub, ClawHub, and other registries.",
-    )
-    skills_subparsers = skills_parser.add_subparsers(dest="skills_action")
-
+def _add_skills_find_actions(skills_subparsers) -> None:
+    """Actions that look for skills and install them."""
     skills_browse = skills_subparsers.add_parser(
         "browse", help="Browse all available skills (paginated)"
     )
@@ -14857,6 +14891,9 @@ def _register_skills_command(subparsers):
     )
     skills_inspect.add_argument("identifier", help="Skill identifier")
 
+
+def _add_skills_installed_actions(skills_subparsers) -> None:
+    """Actions on the skills that are installed."""
     skills_list = skills_subparsers.add_parser("list", help="List installed skills")
     skills_list.add_argument(
         "--source", default="all", choices=["all", "hub", "builtin", "local"]
@@ -14918,6 +14955,9 @@ def _register_skills_command(subparsers):
                              help="Version id or prefix (default: newest)")
     skills_undo.add_argument("--force", action="store_true", help="Also restore a pinned skill")
 
+
+def _add_skills_bundled_actions(skills_subparsers) -> None:
+    """Actions on the skills that come with Janus."""
     skills_reset = skills_subparsers.add_parser(
         "reset",
         help="Reset a bundled skill — clears 'user-modified' tracking so updates work again",
@@ -15004,6 +15044,9 @@ def _register_skills_command(subparsers):
         help="Skip confirmation prompt when using --restore",
     )
 
+
+def _add_skills_sharing_actions(skills_subparsers) -> None:
+    """Actions that publish, export and add sources."""
     skills_publish = skills_subparsers.add_parser(
         "publish", help="Publish a skill to a registry"
     )
@@ -15039,6 +15082,9 @@ def _register_skills_command(subparsers):
     tap_rm = tap_subparsers.add_parser("remove", help="Remove a tap")
     tap_rm.add_argument("name", help="Tap name to remove")
 
+
+def _add_skills_own_actions(skills_subparsers) -> None:
+    """Actions on the skills Janus wrote itself."""
     # config sub-action: interactive enable/disable
     skills_subparsers.add_parser(
         "config",
@@ -15056,86 +15102,106 @@ def _register_skills_command(subparsers):
     skills_subparsers.add_parser(
         "graph", help="Skill DAG: promotion tiers + verifiable-reward assessment")
 
-    def _cmd_skills_graph(args):
-        from agent import skill_graph as sg
 
-        sg.build_graph_from_skills()  # refresh nodes from current skills
-        names = sg.graph_node_keys()
-        if not names:
-            print("\n  No agent-created skills in the graph yet.\n")
-            return
-        print(f"\n  Skill graph ({len(names)} node(s)):")
-        assessments = sg.assess_all(names)
-        for name in names:
-            node = sg.get_node(name) or {}
-            a = assessments[name]
-            mark = "▲ promotable" if a["promotable"] else ("⚠ refine" if a["refinement_needed"] else "· stable")
-            deps = sg.dependencies_of(name)
-            dep_s = f"  ← needs {', '.join(deps)}" if deps else ""
-            print(f"    L{node.get('promotion_level', 0)} {mark:14} {name}  ({a['reason']}){dep_s}")
-        print()
+def _cmd_skills_graph(args):
+    from agent import skill_graph as sg
 
-    def _cmd_skills_mine(args):
-        from janus_state import SessionDB
-        from agent.skill_miner import mine_session_skills
-        from janus_constants import display_janus_home
+    sg.build_graph_from_skills()  # refresh nodes from current skills
+    names = sg.graph_node_keys()
+    if not names:
+        print("\n  No agent-created skills in the graph yet.\n")
+        return
+    print(f"\n  Skill graph ({len(names)} node(s)):")
+    assessments = sg.assess_all(names)
+    for name in names:
+        node = sg.get_node(name) or {}
+        a = assessments[name]
+        mark = "▲ promotable" if a["promotable"] else ("⚠ refine" if a["refinement_needed"] else "· stable")
+        deps = sg.dependencies_of(name)
+        dep_s = f"  ← needs {', '.join(deps)}" if deps else ""
+        print(f"    L{node.get('promotion_level', 0)} {mark:14} {name}  ({a['reason']}){dep_s}")
+    print()
 
-        session_id = getattr(args, "session", None) or _resolve_last_session("cli")
-        if not session_id:
-            print("\n  No session found to mine. Have a conversation first.\n")
-            return
-        db = SessionDB()
+
+def _cmd_skills_mine(args):
+    from janus_state import SessionDB
+    from agent.skill_miner import mine_session_skills
+    from janus_constants import display_janus_home
+
+    session_id = getattr(args, "session", None) or _resolve_last_session("cli")
+    if not session_id:
+        print("\n  No session found to mine. Have a conversation first.\n")
+        return
+    db = SessionDB()
+    try:
+        messages = db.get_messages_as_conversation(session_id)
+    finally:
         try:
-            messages = db.get_messages_as_conversation(session_id)
-        finally:
-            try:
-                db.close()
-            except Exception:
-                pass
-        if not messages:
-            print(f"\n  Session {session_id} has no messages to mine.\n")
-            return
-        try:
-            from tools.skills_tool import _find_all_skills
-            existing = [s["name"] for s in _find_all_skills()]
+            db.close()
         except Exception:
-            existing = []
-        print(f"\n  Mining session {session_id} for reusable procedures…")
-        res = mine_session_skills(messages, existing_skill_names=existing)
-        if res.get("error"):
-            print(f"  ⚠ Mining failed: {res['error']}\n")
-            return
-        written = res.get("written", [])
-        if not written:
-            print("  No reusable procedures found worth saving.\n")
-            return
-        print(f"  ✓ Drafted {len(written)} skill(s) under {display_janus_home()}/skills/.drafts/:")
-        for w in written:
-            print(f"    • {w}")
-        for f in res.get("flagged", []):
-            print(f"    ⚠ {f['path']} — failed verification: {'; '.join(f['issues'])}")
-        print("  Review them, then move out of .drafts/ to activate.\n")
+            pass
+    if not messages:
+        print(f"\n  Session {session_id} has no messages to mine.\n")
+        return
+    try:
+        from tools.skills_tool import _find_all_skills
+        existing = [s["name"] for s in _find_all_skills()]
+    except Exception:
+        existing = []
+    print(f"\n  Mining session {session_id} for reusable procedures…")
+    res = mine_session_skills(messages, existing_skill_names=existing)
+    if res.get("error"):
+        print(f"  ⚠ Mining failed: {res['error']}\n")
+        return
+    written = res.get("written", [])
+    if not written:
+        print("  No reusable procedures found worth saving.\n")
+        return
+    print(f"  ✓ Drafted {len(written)} skill(s) under {display_janus_home()}/skills/.drafts/:")
+    for w in written:
+        print(f"    • {w}")
+    for f in res.get("flagged", []):
+        print(f"    ⚠ {f['path']} — failed verification: {'; '.join(f['issues'])}")
+    print("  Review them, then move out of .drafts/ to activate.\n")
 
-    def cmd_skills(args):
-        # Route 'config' action to skills_config module
-        if getattr(args, "skills_action", None) == "config":
-            _require_tty("skills config")
-            from janus_cli.skills_config import skills_command as skills_config_command
 
-            skills_config_command(args)
-        elif getattr(args, "skills_action", None) == "graph":
-            _cmd_skills_graph(args)
-        elif getattr(args, "skills_action", None) == "mine":
-            _cmd_skills_mine(args)
-        elif getattr(args, "skills_action", None) in {"history", "diff", "undo"}:
-            from janus_cli.skills_versions_cli import run as _skills_versions_run
+def cmd_skills(args):
+    # Route 'config' action to skills_config module
+    if getattr(args, "skills_action", None) == "config":
+        _require_tty("skills config")
+        from janus_cli.skills_config import skills_command as skills_config_command
 
-            return _skills_versions_run(args)
-        else:
-            from janus_cli.skills_hub import skills_command
+        skills_config_command(args)
+    elif getattr(args, "skills_action", None) == "graph":
+        _cmd_skills_graph(args)
+    elif getattr(args, "skills_action", None) == "mine":
+        _cmd_skills_mine(args)
+    elif getattr(args, "skills_action", None) in {"history", "diff", "undo"}:
+        from janus_cli.skills_versions_cli import run as _skills_versions_run
 
-            skills_command(args)
+        return _skills_versions_run(args)
+    else:
+        from janus_cli.skills_hub import skills_command
 
+        skills_command(args)
+
+
+def _register_skills_command(subparsers):
+    """Add `janus skills` to the command line."""
+    # =========================================================================
+    # skills command
+    # =========================================================================
+    skills_parser = subparsers.add_parser(
+        "skills",
+        help="Search, install, configure, and manage skills",
+        description="Search, install, inspect, audit, configure, and manage skills from skills.sh, well-known agent skill endpoints, GitHub, ClawHub, and other registries.",
+    )
+    skills_subparsers = skills_parser.add_subparsers(dest="skills_action")
+    _add_skills_find_actions(skills_subparsers)
+    _add_skills_installed_actions(skills_subparsers)
+    _add_skills_bundled_actions(skills_subparsers)
+    _add_skills_sharing_actions(skills_subparsers)
+    _add_skills_own_actions(skills_subparsers)
     skills_parser.set_defaults(func=cmd_skills)
 
 
