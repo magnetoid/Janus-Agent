@@ -1355,6 +1355,13 @@ class CredentialPool:
             self._current_id = None
         return removed
 
+    def remove_entry(self, entry_id: str) -> Optional[PooledCredential]:
+        """Remove the entry with this id; None when there is none."""
+        for index, entry in enumerate(self._entries, start=1):
+            if entry.id == entry_id:
+                return self.remove_index(index)
+        return None
+
     def resolve_target(self, target: Any) -> Tuple[Optional[int], Optional[PooledCredential], Optional[str]]:
         raw = str(target or "").strip()
         if not raw:

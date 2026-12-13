@@ -1303,6 +1303,26 @@ class TestAuxiliaryFallbackLayering:
         # Main agent fallback should NOT have been consulted — chain succeeded first
         main_called.assert_not_called()
 
+    @pytest.mark.parametrize("entry, model", [
+        ({"provider": "custom", "model": "small", "base_url": "http://localhost:1/v1", "api_key": "k"}, "small"),
+        ({"provider": "openrouter", "model": "some/model"}, "some/model"),
+        ({"provider": "openrouter"}, None),
+    ])
+    def test_configured_chain_entry_becomes_a_client(self, monkeypatch, entry, model):
+        """The real lookup: the tests around this one replace it."""
+        from agent.auxiliary_client import _try_configured_fallback_chain
+
+        monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+        with patch("agent.auxiliary_client._get_auxiliary_task_config",
+                   return_value={"fallback_chain": [entry]}):
+            client, used_model, label = _try_configured_fallback_chain("vision", "glm")
+        assert client is not None
+        assert label == f"fallback_chain[0]({entry['provider']})"
+        if "base_url" in entry:
+            assert str(client.base_url).startswith(entry["base_url"])
+        # Without a model in the entry the provider's default is used, never none.
+        assert used_model == model if model else used_model
+
     def test_explicit_provider_falls_back_to_main_when_chain_exhausted(self, monkeypatch):
         """If configured fallback_chain returns nothing, main agent model is tried next."""
         monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
