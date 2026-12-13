@@ -1,0 +1,16 @@
+{
+ "settings": {"vat": 20, "shop": "Depot"},
+ "tables": {
+  "products": [
+   {"id": "cup", "name": "Blue cup", "price": "4.50", "category": "kitchen"},
+   {"id": "pan", "name": "Frying pan", "price": "12.50", "category": "kitchen"}
+  ],
+  "stock": [{"id": "cup", "count": 8}, {"id": "pan", "count": 5}],
+  "customers": [{"id": "c1", "name": "Ana Petrović", "email": "ana@example.com", "since": "2024-05-01", "city": "Novi Sad"}],
+  "orders": [{"id": "o1", "customer": "c1", "date": "2026-03-02", "status": "closed"}],
+  "lines": [
+   {"id": "o1-1", "order": "o1", "product": "cup", "qty": 2, "price": "4.50"},
+   {"id": "o1-2", "order": "o1", "product": "pan", "qty": 1, "price": "12.50"}
+  ]
+ }
+}

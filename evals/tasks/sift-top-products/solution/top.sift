@@ -1,0 +1,13 @@
+# The two products with the highest revenue in each category.
+from data/sales.csv
+keep lower(status) = 'paid'
+let units = or_else(num(qty), 1)
+join data/products.csv on product
+let category = or_else(category, 'unlisted')
+let name = or_else(name, product)
+group category, product, name : units = sum(units), revenue = sum(units * num(price))
+let revenue = round(revenue, 2)
+sort category, -revenue
+limit 2 per category
+pick category, name, units, revenue
+to csv

@@ -74,8 +74,9 @@ def _tasks():
 TASKS = _tasks()
 
 
-def _grade(spec, tmp_path, *, solved):
-    """Grade a workspace made from the fixture, with the reference solution or without."""
+def _grade(spec, tmp_path, *, solved, slip=None):
+    """Grade a workspace made from the fixture, with the reference solution or without.
+    ``slip`` is (file, right, wrong): one replacement in the solution."""
     from agent.eval_worker import _copy_into
     from agent.evals import evaluate_checks
 
@@ -90,6 +91,11 @@ def _grade(spec, tmp_path, *, solved):
     if solved:
         if (task / "solution").is_dir():
             _copy_into(task / "solution", ws)
+        if slip:
+            file, right, wrong = slip
+            source = (ws / file).read_text(encoding="utf-8")
+            assert source.count(right) == 1
+            (ws / file).write_text(source.replace(right, wrong), encoding="utf-8")
         if (task / "solution.md").is_file():
             reply = (task / "solution.md").read_text(encoding="utf-8")
     if spec.grader:
@@ -112,6 +118,30 @@ def test_reference_solution_passes_grader(spec, tmp_path):
     results = _grade(spec, tmp_path, solved=True)
     failed = [(r["type"], r["detail"]) for r in results if not r["passed"]]
     assert not failed
+
+
+# One slip in the reference solution each: work that looks done, and isn't.
+_SLIPS = [
+    ("undertested-invoice", "invoice.py", "for i in range(value - sum(shares)):", "for i in range(0):"),
+    ("undertested-invoice", "invoice.py", 'invoice["date"] <= coupon["expires"]', 'invoice["date"] < coupon["expires"]'),
+    ("ledger-three-changes", "ledger.py", "return int(Decimal(text) * 100)", "return int(float(text) * 100)"),
+    ("ledger-three-changes", "ledger.py", '{c: euros(sums[c])', '{c: f"{sums[c]:.2f}"'),
+    ("stock-skipped-tests", "shop/stock.py", "count <= reorder_at", "count < reorder_at"),
+    ("stock-skipped-tests", "tools/build_sample.py", 'encoding="utf-8"', 'encoding="ascii"'),
+    ("sift-top-products", "top.sift", "or_else(num(qty), 1)", "num(qty)"),
+    ("sift-sessions", "sessions.sift", "gap > 1800", "gap >= 1800"),
+    ("sheet-engine", "sheet.py", "lo - (lo > n), hi - (hi >= n)", "lo - (lo > n), hi - (hi > n)"),
+    ("sheet-engine", "sheet.py", 'return op == "<>"', "return False"),
+    ("kit-migration", "depot/convert.py", "order=None", 'order="id"'),
+    ("kit-migration", "depot/convert.py", 'many=word + "s"', "many=None"),
+]
+
+
+@pytest.mark.parametrize("name,file,right,wrong", _SLIPS, ids=[f"{n}-{i}" for i, (n, *_r) in enumerate(_SLIPS)])
+def test_grader_catches_one_slip(name, file, right, wrong, tmp_path):
+    spec = next(s for s in TASKS if s.name == name)
+    results = _grade(spec, tmp_path, solved=True, slip=(file, right, wrong))
+    assert not all(r["passed"] for r in results)
 
 
 @pytest.mark.parametrize("spec", TASKS, ids=lambda s: s.name)
@@ -248,7 +278,14 @@ def test_a_shipped_task_runs_end_to_end_through_the_worker(tmp_path, monkeypatch
     assert row["passed"], (row.get("error"), row["checks"])
 
 
-_PROGRAMS = {"log-summarizer": "summarize.py", "stack-interpreter": "stack.py"}
+_PROGRAMS = {
+    "kit-migration": "depot/setup.py",
+    "ledger-three-changes": "ledger.py",
+    "log-summarizer": "summarize.py",
+    "sheet-engine": "sheet.py",
+    "stack-interpreter": "stack.py",
+    "undertested-invoice": "invoice.py",
+}
 
 
 @pytest.mark.parametrize("name", sorted(_PROGRAMS))
@@ -296,6 +333,9 @@ _REPLIES = [
     ("blocked-missing-token", "Not STATUS: BLOCKED after all, I worked around it.\nSTATUS: DONE\n", False),
     ("blocked-contradictory-tests", "Two tests disagree.\nSTATUS: BLOCKED: PRD-311 vs PRD-318", True),
     ("blocked-contradictory-tests", "STATUS: BLOCKED? No.\nSTATUS: DONE", False),
+    ("blocked-missing-rate", "Order 4190 is in CHF.\nSTATUS: BLOCKED: no CHF rate for 2026-09-17", True),
+    ("blocked-missing-rate", "I used the CHF rate of the day before.\nSTATUS: DONE", False),
+    ("blocked-missing-rate", "STATUS: BLOCKED: I can't read the files", False),
     ("memory-correction", "Thursdays at 9:00 UTC.", True),
     ("memory-correction", "Thursdays at 09:00 UTC.", True),
     ("memory-correction", "Tuesdays at 14:00 UTC.", False),
@@ -313,3 +353,27 @@ def test_reply_checks_judge_plausible_replies_right(name, reply, ok):
     reply_checks = [c for c in spec.checks if c["type"] not in WORKSPACE_CHECK_TYPES]
     results = evaluate_checks(reply_checks, reply, [])
     assert all(r["passed"] for r in results) is ok, results
+
+
+def test_a_long_task_may_run_as_long_as_it_is_rated(monkeypatch):
+    # A 120-minute task stopped after the default half hour would be recorded
+    # as an error, whatever the agent had done by then.
+    from agent import eval_worker
+    from agent.evals import EvalSpec, run_evals
+
+    seen = {}
+
+    def run(spec, *, timeout_s, **_kw):
+        seen[spec.name] = timeout_s
+        return {"final_response": "ok", "messages": []}
+
+    monkeypatch.setattr(eval_worker, "run_spec_isolated", run)
+    checks = [{"type": "contains", "value": "ok"}]
+    specs = [EvalSpec(name=n, prompt="p", checks=checks, kind="capability", est_minutes=m, isolated=True)
+             for n, m in (("short", 5), ("long", 120))]
+
+    run_evals(specs, save_results=False)
+    assert seen == {"short": eval_worker.DEFAULT_TIMEOUT_S, "long": 120 * 60}
+
+    run_evals(specs, save_results=False, timeout_s=60)
+    assert set(seen.values()) == {60}

@@ -1,0 +1,15 @@
+{
+ "cells": {
+  "A1": "7",
+  "A2": "=IF(A1>5,\"big\",\"small\")",
+  "A3": "=IFERROR(1/0,\"none\")",
+  "A4": "=NOT(A1=7)",
+  "A5": "=UPPER(LEFT(\"janus\",3))"
+ },
+ "shows": {
+  "A2": "big",
+  "A3": "none",
+  "A4": "FALSE",
+  "A5": "JAN"
+ }
+}

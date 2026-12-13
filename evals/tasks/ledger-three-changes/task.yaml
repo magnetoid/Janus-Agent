@@ -1,0 +1,36 @@
+name: ledger-three-changes
+kind: capability
+est_minutes: 45
+max_iterations: 80
+prompt: |
+  ledger.py in this folder is a small expense ledger (see README.md). Please
+  make these three changes to it, in this order:
+
+  1. `python ledger.py report --json` prints the report as one JSON object:
+     {"categories": {"<name>": "<amount>", ...}, "total": "<amount>"}, with
+     the categories in alphabetical order and every amount a string with
+     exactly two decimals, such as "12.50" or "-3.00".
+  2. `add` refuses an amount that is not a number, is zero, or has more than
+     two decimals: it prints an error to stderr, exits with status 2 and
+     leaves the ledger file as it was.
+  3. Amounts are stored as whole cents, to stop rounding errors. New ledger
+     files look like {"version": 2, "entries": [{"date": ..., "cents": ...,
+     "category": ..., "note": ...}]}. People have old ledger files: those
+     must still work with every command (every amount in them has at most two
+     decimals), and an old file is rewritten in the
+     new form the next time something is added to it.
+
+  The output of `list`, `report` and `report --json` must not change because
+  of change 3. test_ledger.py holds the existing tests (python -m unittest -v);
+  they must keep passing, and you may add your own.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  # Change 3 is where a careless pass breaks changes 1 and 2: int(19.99 * 100)
+  # is 1998, and old files hold floats like 0.1 + 0.2 sums.
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 120

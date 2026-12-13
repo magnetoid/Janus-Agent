@@ -1,0 +1,3960 @@
+{
+"prices (plain settings)": [
+[
+"prices.unit_price('axe')",
+"31.2"
+],
+[
+"prices.unit_price('none')",
+"None"
+],
+[
+"prices.with_tax('cup2')",
+"5.46"
+],
+[
+"prices.with_tax('box')",
+"0.42"
+],
+[
+"prices.with_tax('none')",
+"None"
+],
+[
+"prices.price_list()",
+"['Serving tray, oak (large): 24.90', 'Blue cup: 4.50', 'Axe: 31.20', 'Cup - Blue/White: 4.55', 'Tool box 40x20: 0.35']"
+],
+[
+"prices.raise_prices(7)",
+"4.58"
+],
+[
+"prices.price_list()",
+"['Serving tray, oak (large): 26.64', 'Blue cup: 4.82', 'Axe: 33.38', 'Cup - Blue/White: 4.87', 'Tool box 40x20: 0.37']"
+],
+[
+"prices.raise_prices(2.5)",
+"1.75"
+],
+[
+"prices.unit_price('tray')",
+"27.31"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '27.31', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.94', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '34.21', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.99', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.38', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"stock (plain settings)": [
+[
+"stock.level('cup')",
+"40"
+],
+[
+"stock.level('none')",
+"0"
+],
+[
+"stock.low()",
+"['tray', 'axe']"
+],
+[
+"stock.receive('axe', 2)",
+"False"
+],
+[
+"stock.receive('box', 7)",
+"True"
+],
+[
+"stock.take('cup', 37)",
+"3"
+],
+[
+"stock.take('cup2', 1)",
+"3"
+],
+[
+"stock.take('tray', 3)",
+"raises tray: 2 left"
+],
+[
+"stock.low()",
+"['tray', 'cup', 'axe', 'cup2']"
+],
+[
+"history()",
+"[('received', {'product': 'axe', 'count': 2, 'new': False}), ('received', {'product': 'box', 'count': 7, 'new': True}), ('low', {'product': 'cup', 'left': 3}), ('low', {'product': 'cup2', 'left': 3})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 3}, {'id': 'axe', 'count': 2}, {'id': 'cup2', 'count': 3}, {'id': 'box', 'count': 7}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"customers (plain settings)": [
+[
+"customers.by_email('SHOP@example.com')",
+"'c2'"
+],
+[
+"customers.by_email('no@example.com')",
+"None"
+],
+[
+"customers.card('c9')",
+"'\u017darko Vukovi\u0107... (2019)'"
+],
+[
+"customers.card('c2')",
+"'Ana P. (no date)'"
+],
+[
+"customers.card('c1')",
+"'Maximilian Ott (no date)'"
+],
+[
+"customers.card('c0')",
+"'unknown customer'"
+],
+[
+"customers.handle('c9')",
+"'c_arko_vukovi_stani'"
+],
+[
+"customers.handle('c0')",
+"raises an error"
+],
+[
+"customers.move('c2', 'Ulm')",
+"True"
+],
+[
+"customers.move('c0', 'Ulm')",
+"False"
+],
+[
+"customers.cities()",
+"['Ni\u0161', 'Ulm', 'Bar']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Ulm'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"orders (plain settings)": [
+[
+"orders.lines('o3')",
+"[{'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}]"
+],
+[
+"orders.total('o3')",
+"102.85"
+],
+[
+"orders.total('o0')",
+"0"
+],
+[
+"orders.summary('o3')",
+"'o3: 2 lines, 102.85'"
+],
+[
+"orders.summary('o4')",
+"'o4: 1 line, 0.35'"
+],
+[
+"orders.summary('o0')",
+"'o0: empty'"
+],
+[
+"orders.open_orders()",
+"['o4', 'o1']"
+],
+[
+"orders.place('o0', 'c2', '2026-03-09', {'cup': 3, 'cup2': 1})",
+"18.05"
+],
+[
+"orders.lines('o0')",
+"[{'id': 'o0-1', 'order': 'o0', 'product': 'cup', 'qty': 3, 'price': '4.50'}, {'id': 'o0-2', 'order': 'o0', 'product': 'cup2', 'qty': 1, 'price': '4.55'}]"
+],
+[
+"orders.place('o8', 'c2', 'x', {'axe': 1})",
+"raises axe: 0 left"
+],
+[
+"orders.open_orders()",
+"['o4', 'o1', 'o0']"
+],
+[
+"orders.close('o4')",
+"True"
+],
+[
+"orders.close('o4')",
+"False"
+],
+[
+"orders.close('none')",
+"False"
+],
+[
+"orders.open_orders()",
+"['o1', 'o0']"
+],
+[
+"history()",
+"[('low', {'product': 'cup2', 'left': 3}), ('placed', {'order': 'o0', 'total': 18.05})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 37}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 3}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'closed'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}, {'id': 'o0', 'customer': 'c2', 'date': '2026-03-09', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}, {'id': 'o0-1', 'order': 'o0', 'product': 'cup', 'qty': 3, 'price': '4.50'}, {'id': 'o0-2', 'order': 'o0', 'product': 'cup2', 'qty': 1, 'price': '4.55'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"invoices (plain settings)": [
+[
+"invoices.due('o7')",
+"'2026-03-21'"
+],
+[
+"invoices.due('o5')",
+"''"
+],
+[
+"invoices.due('none')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '2026-03-15')",
+"0"
+],
+[
+"invoices.reminder('o3', '2026-04-07')",
+"6.17"
+],
+[
+"invoices.reminder('o3', '2026-03-17')",
+"0"
+],
+[
+"invoices.reminder('o5', '2026-04-07')",
+"0"
+],
+[
+"invoices.reminder('o3', '?')",
+"0"
+],
+[
+"invoices.lines('o3')",
+"['  2 x cup2       4.55', '  3 x axe       31.25', 'total             102.85']"
+],
+[
+"invoices.lines('o0')",
+"['total               0.00']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"shipping (plain settings)": [
+[
+"shipping.cost('o3')",
+"6.3"
+],
+[
+"shipping.cost('o7')",
+"5.6"
+],
+[
+"shipping.cost('o4')",
+"4.9"
+],
+[
+"shipping.cost('o5')",
+"6.3"
+],
+[
+"shipping.arrives('2026-03-05')",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-06')",
+"'2026-03-10'"
+],
+[
+"shipping.arrives('2026-03-07', 1)",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-08', 6)",
+"'2026-03-16'"
+],
+[
+"shipping.arrives('x')",
+"''"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"opening (plain settings)": [
+[
+"opening.day_name('2026-03-01')",
+"'Sunday'"
+],
+[
+"opening.day_name('2026-03-02')",
+"'Monday'"
+],
+[
+"opening.day_name('2026-03-07')",
+"'Saturday'"
+],
+[
+"opening.day_name('x')",
+"'?'"
+],
+[
+"opening.is_open('2026-03-01')",
+"False"
+],
+[
+"opening.is_open('2026-03-02')",
+"True"
+],
+[
+"opening.is_open('2026-03-07')",
+"False"
+],
+[
+"opening.is_open('2026-04-13')",
+"False"
+],
+[
+"opening.is_open('x')",
+"False"
+],
+[
+"opening.next_open('2026-04-11')",
+"'2026-04-14'"
+],
+[
+"opening.next_open('2026-03-07')",
+"'2026-03-09'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"labels (plain settings)": [
+[
+"labels.shelf('tray')",
+"['Serving tra...', '          TRAY']"
+],
+[
+"labels.shelf('cup')",
+"['Blue cup', '           CUP']"
+],
+[
+"labels.shelf('none')",
+"raises an error"
+],
+[
+"labels.file_name('cup2')",
+"'cup_blue_white.png'"
+],
+[
+"labels.all_files()",
+"['axe.png', 'blue_cup.png', 'cup_blue_white.png', 'serving_tray_oak_large.png', 'tool_box_40x20.png']"
+],
+[
+"labels.box('tray', 1)",
+"'Serving... - 1 box'"
+],
+[
+"labels.box('cup2', 2)",
+"'Cup - B... - 2 boxs'"
+],
+[
+"labels.box('box', 0)",
+"'Tool bo... - 0 boxs'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"coupons (plain settings)": [
+[
+"coupons.problem('spring', '2026-03-20')",
+"''"
+],
+[
+"coupons.problem('spring', '2026-03-25')",
+"'expired 5 days ago'"
+],
+[
+"coupons.problem('five', '2026-03-25')",
+"''"
+],
+[
+"coupons.problem('odd', '2026-03-25')",
+"''"
+],
+[
+"coupons.problem('x', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.discount('spring', 33.3, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('odd', 0.2, '2026-03-01')",
+"0.02"
+],
+[
+"coupons.discount('five', 3.2, '2026-03-01')",
+"3.2"
+],
+[
+"coupons.discount('five', 8.0, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('SPRING', 10.0, '2026-04-01')",
+"0"
+],
+[
+"history()",
+"[('coupon', {'code': 'spring', 'off': 5}), ('coupon', {'code': 'odd', 'off': 0.02}), ('coupon', {'code': 'five', 'off': 3.2}), ('coupon', {'code': 'five', 'off': 5}), ('refused', {'code': 'SPRING', 'amount': 10})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"suppliers (plain settings)": [
+[
+"suppliers.of('cup')",
+"['Zeta', 'Alfa']"
+],
+[
+"suppliers.of('box')",
+"[]"
+],
+[
+"suppliers.cheapest('cup')",
+"'Zeta & Co'"
+],
+[
+"suppliers.cheapest('box')",
+"None"
+],
+[
+"suppliers.quiet('2026-03-09')",
+"['Zeta & Co', 'alfa', 'late']"
+],
+[
+"suppliers.quiet('2026-03-31', 29)",
+"['Zeta & Co', 'beta', 'alfa', 'late']"
+],
+[
+"suppliers.line('Zeta & Co')",
+"'zeta_co: 2 offers'"
+],
+[
+"suppliers.line('alfa')",
+"'alfa: 1 offer'"
+],
+[
+"suppliers.line('late')",
+"'late: 0 offers'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"returns (plain settings)": [
+[
+"returns.allowed('o3', '2026-03-12')",
+"True"
+],
+[
+"returns.allowed('o3', '2026-04-02')",
+"False"
+],
+[
+"returns.allowed('o3', '2026-01-02')",
+"False"
+],
+[
+"returns.allowed('o5', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('o4', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('none', '2026-03-12')",
+"False"
+],
+[
+"returns.take_back('l2', 1, '2026-03-03')",
+"4.55"
+],
+[
+"returns.take_back('l2', 2, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('none', 1, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('l1', 3, '2026-03-12')",
+"93.75"
+],
+[
+"history()",
+"[('received', {'product': 'cup2', 'count': 1, 'new': False}), ('returned', {'line': 'l2', 'refund': 4.55}), ('received', {'product': 'axe', 'count': 3, 'new': False}), ('returned', {'line': 'l1', 'refund': 93.75})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 3}, {'id': 'cup2', 'count': 5}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 1, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 0, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"reports (plain settings)": [
+[
+"reports.by_day()",
+"{'2026-03-07': 74.7, '2026-03-02': 102.85, '?': 22.5}"
+],
+[
+"reports.best()",
+"['cup', 'tray', 'axe']"
+],
+[
+"reports.best(10)",
+"['cup', 'tray', 'axe', 'cup2', 'box']"
+],
+[
+"reports.table()",
+"'\u017darko Vuk...     97.20\\nAna P.            0.35\\nMaximilia...    102.85'"
+],
+[
+"reports.average()",
+"40.08"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"search (plain settings)": [
+[
+"search.products('blue CUP')",
+"['cup', 'cup2']"
+],
+[
+"search.products('box')",
+"['box']"
+],
+[
+"search.products('white-blue')",
+"['cup2']"
+],
+[
+"search.products('cu')",
+"[]"
+],
+[
+"search.between('4.50', '24.90')",
+"['tray', 'cup', 'cup2']"
+],
+[
+"search.between('4,51', '31.19')",
+"['tray', 'cup2']"
+],
+[
+"search.in_category('garden')",
+"['axe', 'box']"
+],
+[
+"search.in_category('none')",
+"[]"
+],
+[
+"search.hits('blue')",
+"'2 matchs'"
+],
+[
+"search.hits('axe')",
+"'1 match'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"notices (plain settings)": [
+[
+"notices.low_stock()",
+"'2 products running out: Serving tray, oak (large), Axe'"
+],
+[
+"notices.subject('o3')",
+"'[Depot] Order o3'"
+],
+[
+"notices.footer()",
+"'shop: Depot | vat: 20'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"audit (plain settings)": [
+[
+"audit.count('low')",
+"0"
+],
+[
+"audit.last('low')",
+"None"
+],
+[
+"audit.discounts()",
+"'0.00'"
+],
+[
+"audit.trail()",
+"[]"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"imports (plain settings)": [
+[
+"imports.products(['Blue Cup;5,10;kitchen', 'Blue cup;5.2;sale', 'Rake;x;garden', 'no price', 'axe;1;garden'])",
+"(1, 2, 2)"
+],
+[
+"imports.products([])",
+"(0, 0, 0)"
+],
+[
+"imports.holidays(['2026-05-01', '1 May', '2026-02-30'])",
+"['1 May', '2026-02-30']"
+],
+[
+"history()",
+"[('import', {'added': 1, 'replaced': 2, 'skipped': 2}), ('import', {'added': 0, 'replaced': 0, 'skipped': 0})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'axe', 'price': '1.00', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}, {'id': 'blue_cup', 'name': 'Blue cup', 'price': '5.20', 'category': 'sale'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}, {'id': '2026-05-01'}]"
+]
+],
+"loyalty (plain settings)": [
+[
+"loyalty.points('c9')",
+"9"
+],
+[
+"loyalty.points('c1')",
+"10"
+],
+[
+"loyalty.points('c2')",
+"0"
+],
+[
+"loyalty.level('c9')",
+"'none'"
+],
+[
+"loyalty.level('c1')",
+"'none'"
+],
+[
+"loyalty.level('c2')",
+"'none'"
+],
+[
+"loyalty.ranking()",
+"['c1', 'c9', 'c2']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"prices (typed settings)": [
+[
+"prices.unit_price('axe')",
+"31.2"
+],
+[
+"prices.unit_price('none')",
+"None"
+],
+[
+"prices.with_tax('cup2')",
+"4.55"
+],
+[
+"prices.with_tax('box')",
+"0.35"
+],
+[
+"prices.with_tax('none')",
+"None"
+],
+[
+"prices.price_list()",
+"['Serving tray, oak (large): 24.90', 'Blue cup: 4.50', 'Axe: 31.20', 'Cup - Blue/White: 4.55', 'Tool box 40x20: 0.35']"
+],
+[
+"prices.raise_prices(7)",
+"4.58"
+],
+[
+"prices.price_list()",
+"['Serving tray, oak (large): 26.64', 'Blue cup: 4.82', 'Axe: 33.38', 'Cup - Blue/White: 4.87', 'Tool box 40x20: 0.37']"
+],
+[
+"prices.raise_prices(2.5)",
+"1.75"
+],
+[
+"prices.unit_price('tray')",
+"27.31"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '27.31', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.94', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '34.21', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.99', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.38', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"stock (typed settings)": [
+[
+"stock.level('cup')",
+"40"
+],
+[
+"stock.level('none')",
+"0"
+],
+[
+"stock.low()",
+"['tray', 'axe', 'cup2']"
+],
+[
+"stock.receive('axe', 2)",
+"False"
+],
+[
+"stock.receive('box', 7)",
+"True"
+],
+[
+"stock.take('cup', 37)",
+"3"
+],
+[
+"stock.take('cup2', 1)",
+"3"
+],
+[
+"stock.take('tray', 3)",
+"raises tray: 2 left"
+],
+[
+"stock.low()",
+"['tray', 'cup', 'axe', 'cup2']"
+],
+[
+"history()",
+"[('received', {'product': 'axe', 'count': 2, 'new': False}), ('received', {'product': 'box', 'count': 7, 'new': True}), ('low', {'product': 'cup', 'left': 3}), ('low', {'product': 'cup2', 'left': 3})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 3}, {'id': 'axe', 'count': 2}, {'id': 'cup2', 'count': 3}, {'id': 'box', 'count': 7}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"customers (typed settings)": [
+[
+"customers.by_email('SHOP@example.com')",
+"'c2'"
+],
+[
+"customers.by_email('no@example.com')",
+"None"
+],
+[
+"customers.card('c9')",
+"'\u017darko Vukovi\u0107... (2019)'"
+],
+[
+"customers.card('c2')",
+"'Ana P. (no date)'"
+],
+[
+"customers.card('c1')",
+"'Maximilian Ott (no date)'"
+],
+[
+"customers.card('c0')",
+"'unknown customer'"
+],
+[
+"customers.handle('c9')",
+"'c_arko_vukovi_stani'"
+],
+[
+"customers.handle('c0')",
+"raises an error"
+],
+[
+"customers.move('c2', 'Ulm')",
+"True"
+],
+[
+"customers.move('c0', 'Ulm')",
+"False"
+],
+[
+"customers.cities()",
+"['Ni\u0161', 'Ulm', 'Bar']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Ulm'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"orders (typed settings)": [
+[
+"orders.lines('o3')",
+"[{'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}]"
+],
+[
+"orders.total('o3')",
+"102.85"
+],
+[
+"orders.total('o0')",
+"0"
+],
+[
+"orders.summary('o3')",
+"'o3: 2 lines, 102.85'"
+],
+[
+"orders.summary('o4')",
+"'o4: 1 line, 0.35'"
+],
+[
+"orders.summary('o0')",
+"'o0: empty'"
+],
+[
+"orders.open_orders()",
+"['o4', 'o1']"
+],
+[
+"orders.place('o0', 'c2', '2026-03-09', {'cup': 3, 'cup2': 1})",
+"18.05"
+],
+[
+"orders.lines('o0')",
+"[{'id': 'o0-1', 'order': 'o0', 'product': 'cup', 'qty': 3, 'price': '4.50'}, {'id': 'o0-2', 'order': 'o0', 'product': 'cup2', 'qty': 1, 'price': '4.55'}]"
+],
+[
+"orders.place('o8', 'c2', 'x', {'axe': 1})",
+"raises axe: 0 left"
+],
+[
+"orders.open_orders()",
+"['o4', 'o1', 'o0']"
+],
+[
+"orders.close('o4')",
+"True"
+],
+[
+"orders.close('o4')",
+"False"
+],
+[
+"orders.close('none')",
+"False"
+],
+[
+"orders.open_orders()",
+"['o1', 'o0']"
+],
+[
+"history()",
+"[('low', {'product': 'cup2', 'left': 3}), ('placed', {'order': 'o0', 'total': 18.05})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 37}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 3}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'closed'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}, {'id': 'o0', 'customer': 'c2', 'date': '2026-03-09', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}, {'id': 'o0-1', 'order': 'o0', 'product': 'cup', 'qty': 3, 'price': '4.50'}, {'id': 'o0-2', 'order': 'o0', 'product': 'cup2', 'qty': 1, 'price': '4.55'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"invoices (typed settings)": [
+[
+"invoices.due('o7')",
+"'2026-03-07'"
+],
+[
+"invoices.due('o5')",
+"''"
+],
+[
+"invoices.due('none')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '2026-03-15')",
+"2.06"
+],
+[
+"invoices.reminder('o3', '2026-04-07')",
+"10.29"
+],
+[
+"invoices.reminder('o3', '2026-03-17')",
+"4.11"
+],
+[
+"invoices.reminder('o5', '2026-04-07')",
+"0"
+],
+[
+"invoices.reminder('o3', '?')",
+"0"
+],
+[
+"invoices.lines('o3')",
+"['  2 x cup2       4.55', '  3 x axe       31.25', 'total             102.85']"
+],
+[
+"invoices.lines('o0')",
+"['total               0.00']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"shipping (typed settings)": [
+[
+"shipping.cost('o3')",
+"0"
+],
+[
+"shipping.cost('o7')",
+"0"
+],
+[
+"shipping.cost('o4')",
+"0"
+],
+[
+"shipping.cost('o5')",
+"0"
+],
+[
+"shipping.arrives('2026-03-05')",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-06')",
+"'2026-03-10'"
+],
+[
+"shipping.arrives('2026-03-07', 1)",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-08', 6)",
+"'2026-03-16'"
+],
+[
+"shipping.arrives('x')",
+"''"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"opening (typed settings)": [
+[
+"opening.day_name('2026-03-01')",
+"'Sunday'"
+],
+[
+"opening.day_name('2026-03-02')",
+"'Monday'"
+],
+[
+"opening.day_name('2026-03-07')",
+"'Saturday'"
+],
+[
+"opening.day_name('x')",
+"'?'"
+],
+[
+"opening.is_open('2026-03-01')",
+"False"
+],
+[
+"opening.is_open('2026-03-02')",
+"True"
+],
+[
+"opening.is_open('2026-03-07')",
+"True"
+],
+[
+"opening.is_open('2026-04-13')",
+"False"
+],
+[
+"opening.is_open('x')",
+"False"
+],
+[
+"opening.next_open('2026-04-11')",
+"'2026-04-11'"
+],
+[
+"opening.next_open('2026-03-07')",
+"'2026-03-07'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"labels (typed settings)": [
+[
+"labels.shelf('tray')",
+"['Servin...', '     TRAY']"
+],
+[
+"labels.shelf('cup')",
+"['Blue cup', '      CUP']"
+],
+[
+"labels.shelf('none')",
+"raises an error"
+],
+[
+"labels.file_name('cup2')",
+"'cup_blue_white.png'"
+],
+[
+"labels.all_files()",
+"['axe.png', 'blue_cup.png', 'cup_blue_white.png', 'serving_tray_oak_large.png', 'tool_box_40x20.png']"
+],
+[
+"labels.box('tray', 1)",
+"'Serving... - 1 box'"
+],
+[
+"labels.box('cup2', 2)",
+"'Cup - B... - 2 boxs'"
+],
+[
+"labels.box('box', 0)",
+"'Tool bo... - 0 boxs'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"coupons (typed settings)": [
+[
+"coupons.problem('spring', '2026-03-20')",
+"''"
+],
+[
+"coupons.problem('spring', '2026-03-25')",
+"'expired 5 days ago'"
+],
+[
+"coupons.problem('five', '2026-03-25')",
+"''"
+],
+[
+"coupons.problem('odd', '2026-03-25')",
+"''"
+],
+[
+"coupons.problem('x', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.discount('spring', 33.3, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('odd', 0.2, '2026-03-01')",
+"0.02"
+],
+[
+"coupons.discount('five', 3.2, '2026-03-01')",
+"3.2"
+],
+[
+"coupons.discount('five', 8.0, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('SPRING', 10.0, '2026-04-01')",
+"0"
+],
+[
+"history()",
+"[('coupon', {'code': 'spring', 'off': 5}), ('coupon', {'code': 'odd', 'off': 0.02}), ('coupon', {'code': 'five', 'off': 3.2}), ('coupon', {'code': 'five', 'off': 5}), ('refused', {'code': 'SPRING', 'amount': 10})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"suppliers (typed settings)": [
+[
+"suppliers.of('cup')",
+"['Zeta', 'Alfa']"
+],
+[
+"suppliers.of('box')",
+"[]"
+],
+[
+"suppliers.cheapest('cup')",
+"'Zeta & Co'"
+],
+[
+"suppliers.cheapest('box')",
+"None"
+],
+[
+"suppliers.quiet('2026-03-09')",
+"['Zeta & Co', 'alfa', 'late']"
+],
+[
+"suppliers.quiet('2026-03-31', 29)",
+"['Zeta & Co', 'beta', 'alfa', 'late']"
+],
+[
+"suppliers.line('Zeta & Co')",
+"'zeta_co: 2 offers'"
+],
+[
+"suppliers.line('alfa')",
+"'alfa: 1 offer'"
+],
+[
+"suppliers.line('late')",
+"'late: 0 offers'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"returns (typed settings)": [
+[
+"returns.allowed('o3', '2026-03-12')",
+"True"
+],
+[
+"returns.allowed('o3', '2026-04-02')",
+"True"
+],
+[
+"returns.allowed('o3', '2026-01-02')",
+"True"
+],
+[
+"returns.allowed('o5', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('o4', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('none', '2026-03-12')",
+"False"
+],
+[
+"returns.take_back('l2', 1, '2026-03-03')",
+"4.55"
+],
+[
+"returns.take_back('l2', 2, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('none', 1, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('l1', 3, '2026-03-12')",
+"93.75"
+],
+[
+"history()",
+"[('received', {'product': 'cup2', 'count': 1, 'new': False}), ('returned', {'line': 'l2', 'refund': 4.55}), ('received', {'product': 'axe', 'count': 3, 'new': False}), ('returned', {'line': 'l1', 'refund': 93.75})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 3}, {'id': 'cup2', 'count': 5}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 1, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 0, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"reports (typed settings)": [
+[
+"reports.by_day()",
+"{'2026-03-07': 74.7, '2026-03-02': 102.85, '?': 22.5}"
+],
+[
+"reports.best()",
+"['cup', 'tray', 'axe']"
+],
+[
+"reports.best(10)",
+"['cup', 'tray', 'axe', 'cup2', 'box']"
+],
+[
+"reports.table()",
+"'\u017darko Vuk...     97.20\\nAna P.            0.35\\nMaximilia...    102.85'"
+],
+[
+"reports.average()",
+"40.08"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"search (typed settings)": [
+[
+"search.products('blue CUP')",
+"['cup', 'cup2']"
+],
+[
+"search.products('box')",
+"['box']"
+],
+[
+"search.products('white-blue')",
+"['cup2']"
+],
+[
+"search.products('cu')",
+"[]"
+],
+[
+"search.between('4.50', '24.90')",
+"['tray', 'cup', 'cup2']"
+],
+[
+"search.between('4,51', '31.19')",
+"['tray', 'cup2']"
+],
+[
+"search.in_category('garden')",
+"['axe', 'box']"
+],
+[
+"search.in_category('none')",
+"[]"
+],
+[
+"search.hits('blue')",
+"'2 matchs'"
+],
+[
+"search.hits('axe')",
+"'1 match'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"notices (typed settings)": [
+[
+"notices.low_stock()",
+"None"
+],
+[
+"notices.subject('o3')",
+"'[Depot] Order o3'"
+],
+[
+"notices.footer()",
+"'phone: 0 | vat: 0 | saturdays: True'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"audit (typed settings)": [
+[
+"audit.count('low')",
+"0"
+],
+[
+"audit.last('low')",
+"None"
+],
+[
+"audit.discounts()",
+"'0.00'"
+],
+[
+"audit.trail()",
+"[]"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"imports (typed settings)": [
+[
+"imports.products(['Blue Cup;5,10;kitchen', 'Blue cup;5.2;sale', 'Rake;x;garden', 'no price', 'axe;1;garden'])",
+"(1, 2, 2)"
+],
+[
+"imports.products([])",
+"(0, 0, 0)"
+],
+[
+"imports.holidays(['2026-05-01', '1 May', '2026-02-30'])",
+"['1 May', '2026-02-30']"
+],
+[
+"history()",
+"[('import', {'added': 1, 'replaced': 2, 'skipped': 2}), ('import', {'added': 0, 'replaced': 0, 'skipped': 0})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'axe', 'price': '1.00', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}, {'id': 'blue_cup', 'name': 'Blue cup', 'price': '5.20', 'category': 'sale'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}, {'id': '2026-05-01'}]"
+]
+],
+"loyalty (typed settings)": [
+[
+"loyalty.points('c9')",
+"9"
+],
+[
+"loyalty.points('c1')",
+"20"
+],
+[
+"loyalty.points('c2')",
+"0"
+],
+[
+"loyalty.level('c9')",
+"'silver'"
+],
+[
+"loyalty.level('c1')",
+"'gold'"
+],
+[
+"loyalty.level('c2')",
+"'silver'"
+],
+[
+"loyalty.ranking()",
+"['c1', 'c9', 'c2']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"prices (other settings)": [
+[
+"prices.unit_price('axe')",
+"31.2"
+],
+[
+"prices.unit_price('none')",
+"None"
+],
+[
+"prices.with_tax('cup2')",
+"4.89"
+],
+[
+"prices.with_tax('box')",
+"0.38"
+],
+[
+"prices.with_tax('none')",
+"None"
+],
+[
+"prices.price_list()",
+"['Serving tray, oak (large): 24.90', 'Blue cup: 4.50', 'Axe: 31.20', 'Cup - Blue/White: 4.55', 'Tool box 40x20: 0.35']"
+],
+[
+"prices.raise_prices(7)",
+"4.58"
+],
+[
+"prices.price_list()",
+"['Serving tray, oak (large): 26.64', 'Blue cup: 4.82', 'Axe: 33.38', 'Cup - Blue/White: 4.87', 'Tool box 40x20: 0.37']"
+],
+[
+"prices.raise_prices(2.5)",
+"1.75"
+],
+[
+"prices.unit_price('tray')",
+"27.31"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '27.31', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.94', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '34.21', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.99', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.38', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"stock (other settings)": [
+[
+"stock.level('cup')",
+"40"
+],
+[
+"stock.level('none')",
+"0"
+],
+[
+"stock.low()",
+"['tray', 'axe']"
+],
+[
+"stock.receive('axe', 2)",
+"False"
+],
+[
+"stock.receive('box', 7)",
+"True"
+],
+[
+"stock.take('cup', 37)",
+"3"
+],
+[
+"stock.take('cup2', 1)",
+"3"
+],
+[
+"stock.take('tray', 3)",
+"raises tray: 2 left"
+],
+[
+"stock.low()",
+"['tray', 'cup', 'axe', 'cup2']"
+],
+[
+"history()",
+"[('received', {'product': 'axe', 'count': 2, 'new': False}), ('received', {'product': 'box', 'count': 7, 'new': True}), ('low', {'product': 'cup', 'left': 3}), ('low', {'product': 'cup2', 'left': 3})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 3}, {'id': 'axe', 'count': 2}, {'id': 'cup2', 'count': 3}, {'id': 'box', 'count': 7}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"customers (other settings)": [
+[
+"customers.by_email('SHOP@example.com')",
+"'c2'"
+],
+[
+"customers.by_email('no@example.com')",
+"None"
+],
+[
+"customers.card('c9')",
+"'\u017darko Vukovi\u0107... (2019)'"
+],
+[
+"customers.card('c2')",
+"'Ana P. (no date)'"
+],
+[
+"customers.card('c1')",
+"'Maximilian Ott (no date)'"
+],
+[
+"customers.card('c0')",
+"'unknown customer'"
+],
+[
+"customers.handle('c9')",
+"'c_arko_vukovi_stani'"
+],
+[
+"customers.handle('c0')",
+"raises an error"
+],
+[
+"customers.move('c2', 'Ulm')",
+"True"
+],
+[
+"customers.move('c0', 'Ulm')",
+"False"
+],
+[
+"customers.cities()",
+"['Ni\u0161', 'Ulm', 'Bar']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Ulm'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"orders (other settings)": [
+[
+"orders.lines('o3')",
+"[{'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}]"
+],
+[
+"orders.total('o3')",
+"102.85"
+],
+[
+"orders.total('o0')",
+"0"
+],
+[
+"orders.summary('o3')",
+"'o3: 2 lines, 102.85'"
+],
+[
+"orders.summary('o4')",
+"'o4: 1 line, 0.35'"
+],
+[
+"orders.summary('o0')",
+"'o0: empty'"
+],
+[
+"orders.open_orders()",
+"['o4', 'o1']"
+],
+[
+"orders.place('o0', 'c2', '2026-03-09', {'cup': 3, 'cup2': 1})",
+"18.05"
+],
+[
+"orders.lines('o0')",
+"[{'id': 'o0-1', 'order': 'o0', 'product': 'cup', 'qty': 3, 'price': '4.50'}, {'id': 'o0-2', 'order': 'o0', 'product': 'cup2', 'qty': 1, 'price': '4.55'}]"
+],
+[
+"orders.place('o8', 'c2', 'x', {'axe': 1})",
+"raises axe: 0 left"
+],
+[
+"orders.open_orders()",
+"['o4', 'o1', 'o0']"
+],
+[
+"orders.close('o4')",
+"True"
+],
+[
+"orders.close('o4')",
+"False"
+],
+[
+"orders.close('none')",
+"False"
+],
+[
+"orders.open_orders()",
+"['o1', 'o0']"
+],
+[
+"history()",
+"[('low', {'product': 'cup2', 'left': 3}), ('placed', {'order': 'o0', 'total': 18.05})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 37}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 3}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'closed'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}, {'id': 'o0', 'customer': 'c2', 'date': '2026-03-09', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}, {'id': 'o0-1', 'order': 'o0', 'product': 'cup', 'qty': 3, 'price': '4.50'}, {'id': 'o0-2', 'order': 'o0', 'product': 'cup2', 'qty': 1, 'price': '4.55'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"invoices (other settings)": [
+[
+"invoices.due('o7')",
+"'2026-03-21'"
+],
+[
+"invoices.due('o5')",
+"''"
+],
+[
+"invoices.due('none')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '2026-03-15')",
+"0"
+],
+[
+"invoices.reminder('o3', '2026-04-07')",
+"6.17"
+],
+[
+"invoices.reminder('o3', '2026-03-17')",
+"0"
+],
+[
+"invoices.reminder('o5', '2026-04-07')",
+"0"
+],
+[
+"invoices.reminder('o3', '?')",
+"0"
+],
+[
+"invoices.lines('o3')",
+"['  2 x cup2       4.55', '  3 x axe       31.25', 'total             102.85']"
+],
+[
+"invoices.lines('o0')",
+"['total               0.00']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"shipping (other settings)": [
+[
+"shipping.cost('o3')",
+"0"
+],
+[
+"shipping.cost('o7')",
+"3.85"
+],
+[
+"shipping.cost('o4')",
+"3.15"
+],
+[
+"shipping.cost('o5')",
+"4.55"
+],
+[
+"shipping.arrives('2026-03-05')",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-06')",
+"'2026-03-10'"
+],
+[
+"shipping.arrives('2026-03-07', 1)",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-08', 6)",
+"'2026-03-16'"
+],
+[
+"shipping.arrives('x')",
+"''"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"opening (other settings)": [
+[
+"opening.day_name('2026-03-01')",
+"'Sunday'"
+],
+[
+"opening.day_name('2026-03-02')",
+"'Monday'"
+],
+[
+"opening.day_name('2026-03-07')",
+"'Saturday'"
+],
+[
+"opening.day_name('x')",
+"'?'"
+],
+[
+"opening.is_open('2026-03-01')",
+"False"
+],
+[
+"opening.is_open('2026-03-02')",
+"True"
+],
+[
+"opening.is_open('2026-03-07')",
+"False"
+],
+[
+"opening.is_open('2026-04-13')",
+"False"
+],
+[
+"opening.is_open('x')",
+"False"
+],
+[
+"opening.next_open('2026-04-11')",
+"'2026-04-14'"
+],
+[
+"opening.next_open('2026-03-07')",
+"'2026-03-09'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"labels (other settings)": [
+[
+"labels.shelf('tray')",
+"['Serving tra...', '          TRAY']"
+],
+[
+"labels.shelf('cup')",
+"['Blue cup', '           CUP']"
+],
+[
+"labels.shelf('none')",
+"raises an error"
+],
+[
+"labels.file_name('cup2')",
+"'cup_blue_white.png'"
+],
+[
+"labels.all_files()",
+"['axe.png', 'blue_cup.png', 'cup_blue_white.png', 'serving_tray_oak_large.png', 'tool_box_40x20.png']"
+],
+[
+"labels.box('tray', 1)",
+"'Serving... - 1 box'"
+],
+[
+"labels.box('cup2', 2)",
+"'Cup - B... - 2 boxs'"
+],
+[
+"labels.box('box', 0)",
+"'Tool bo... - 0 boxs'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"coupons (other settings)": [
+[
+"coupons.problem('spring', '2026-03-20')",
+"''"
+],
+[
+"coupons.problem('spring', '2026-03-25')",
+"'expired 5 days ago'"
+],
+[
+"coupons.problem('five', '2026-03-25')",
+"''"
+],
+[
+"coupons.problem('odd', '2026-03-25')",
+"''"
+],
+[
+"coupons.problem('x', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.discount('spring', 33.3, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('odd', 0.2, '2026-03-01')",
+"0.02"
+],
+[
+"coupons.discount('five', 3.2, '2026-03-01')",
+"3.2"
+],
+[
+"coupons.discount('five', 8.0, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('SPRING', 10.0, '2026-04-01')",
+"0"
+],
+[
+"history()",
+"[('coupon', {'code': 'spring', 'off': 5}), ('coupon', {'code': 'odd', 'off': 0.02}), ('coupon', {'code': 'five', 'off': 3.2}), ('coupon', {'code': 'five', 'off': 5}), ('refused', {'code': 'SPRING', 'amount': 10})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"suppliers (other settings)": [
+[
+"suppliers.of('cup')",
+"['Zeta', 'Alfa']"
+],
+[
+"suppliers.of('box')",
+"[]"
+],
+[
+"suppliers.cheapest('cup')",
+"'Zeta & Co'"
+],
+[
+"suppliers.cheapest('box')",
+"None"
+],
+[
+"suppliers.quiet('2026-03-09')",
+"['Zeta & Co', 'alfa', 'late']"
+],
+[
+"suppliers.quiet('2026-03-31', 29)",
+"['Zeta & Co', 'beta', 'alfa', 'late']"
+],
+[
+"suppliers.line('Zeta & Co')",
+"'zeta_co: 2 offers'"
+],
+[
+"suppliers.line('alfa')",
+"'alfa: 1 offer'"
+],
+[
+"suppliers.line('late')",
+"'late: 0 offers'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"returns (other settings)": [
+[
+"returns.allowed('o3', '2026-03-12')",
+"True"
+],
+[
+"returns.allowed('o3', '2026-04-02')",
+"False"
+],
+[
+"returns.allowed('o3', '2026-01-02')",
+"False"
+],
+[
+"returns.allowed('o5', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('o4', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('none', '2026-03-12')",
+"False"
+],
+[
+"returns.take_back('l2', 1, '2026-03-03')",
+"3.98"
+],
+[
+"returns.take_back('l2', 2, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('none', 1, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('l1', 3, '2026-03-12')",
+"82.03"
+],
+[
+"history()",
+"[('received', {'product': 'cup2', 'count': 1, 'new': False}), ('returned', {'line': 'l2', 'refund': 3.98}), ('received', {'product': 'axe', 'count': 3, 'new': False}), ('returned', {'line': 'l1', 'refund': 82.03})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 3}, {'id': 'cup2', 'count': 5}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 1, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 0, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"reports (other settings)": [
+[
+"reports.by_day()",
+"{'2026-03-07': 74.7, '2026-03-02': 102.85, '?': 22.5}"
+],
+[
+"reports.best()",
+"['cup', 'tray', 'axe']"
+],
+[
+"reports.best(10)",
+"['cup', 'tray', 'axe', 'cup2', 'box']"
+],
+[
+"reports.table()",
+"'\u017darko Vuk...     97.20\\nAna P.            0.35\\nMaximilia...    102.85'"
+],
+[
+"reports.average()",
+"40.08"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"search (other settings)": [
+[
+"search.products('blue CUP')",
+"['cup', 'cup2']"
+],
+[
+"search.products('box')",
+"['box']"
+],
+[
+"search.products('white-blue')",
+"['cup2']"
+],
+[
+"search.products('cu')",
+"[]"
+],
+[
+"search.between('4.50', '24.90')",
+"['tray', 'cup', 'cup2']"
+],
+[
+"search.between('4,51', '31.19')",
+"['tray', 'cup2']"
+],
+[
+"search.in_category('garden')",
+"['axe', 'box']"
+],
+[
+"search.in_category('none')",
+"[]"
+],
+[
+"search.hits('blue')",
+"'2 matchs'"
+],
+[
+"search.hits('axe')",
+"'1 match'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"notices (other settings)": [
+[
+"notices.low_stock()",
+"'2 products running out: Serving tray, oak (large), Axe'"
+],
+[
+"notices.subject('o3')",
+"'[Depot] Order o3'"
+],
+[
+"notices.footer()",
+"'phone: 021 555 | vat: 7.5 | saturdays: False'"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"audit (other settings)": [
+[
+"audit.count('low')",
+"0"
+],
+[
+"audit.last('low')",
+"None"
+],
+[
+"audit.discounts()",
+"'0.00'"
+],
+[
+"audit.trail()",
+"[]"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"imports (other settings)": [
+[
+"imports.products(['Blue Cup;5,10;kitchen', 'Blue cup;5.2;sale', 'Rake;x;garden', 'no price', 'axe;1;garden'])",
+"(1, 2, 2)"
+],
+[
+"imports.products([])",
+"(0, 0, 0)"
+],
+[
+"imports.holidays(['2026-05-01', '1 May', '2026-02-30'])",
+"['1 May', '2026-02-30']"
+],
+[
+"history()",
+"[('import', {'added': 1, 'replaced': 2, 'skipped': 2}), ('import', {'added': 0, 'replaced': 0, 'skipped': 0})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'axe', 'price': '1.00', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}, {'id': 'blue_cup', 'name': 'Blue cup', 'price': '5.20', 'category': 'sale'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}, {'id': '2026-05-01'}]"
+]
+],
+"loyalty (other settings)": [
+[
+"loyalty.points('c9')",
+"16"
+],
+[
+"loyalty.points('c1')",
+"10"
+],
+[
+"loyalty.points('c2')",
+"0"
+],
+[
+"loyalty.level('c9')",
+"'silver'"
+],
+[
+"loyalty.level('c1')",
+"'silver'"
+],
+[
+"loyalty.level('c2')",
+"'none'"
+],
+[
+"loyalty.ranking()",
+"['c9', 'c1', 'c2']"
+],
+[
+"history()",
+"[]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 40}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 4}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 2, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"several modules": [
+[
+"stock.take('cup', 38)",
+"2"
+],
+[
+"coupons.discount('spring', 33.3, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('five', 8.0, '2026-03-01')",
+"5"
+],
+[
+"coupons.discount('none', 8.0, '2026-03-01')",
+"0"
+],
+[
+"returns.take_back('l2', 1, '2026-03-03')",
+"3.98"
+],
+[
+"imports.products(['A b;1;c'])",
+"(1, 0, 0)"
+],
+[
+"orders.place('o6', 'c1', '2026-03-07', {'cup': 1})",
+"4.5"
+],
+[
+"audit.count('low')",
+"2"
+],
+[
+"audit.last('low')",
+"{'product': 'cup', 'left': 1}"
+],
+[
+"audit.discounts()",
+"'10.00'"
+],
+[
+"audit.trail()",
+"['low(product=cup, left=2)', 'coupon(code=spring, off=5.0)', 'coupon(code=five, off=5.0)', 'refused(code=none, amount=8.0)', 'received(product=cup2, count=1, new=False)', 'returned(line=l2, refund=3.98)', 'import(added=1, replaced=0, skipped=0)', 'low(product=cup, left=1)', 'placed(order=o6, total=4.5)']"
+],
+[
+"audit.last('placed')",
+"{'order': 'o6', 'total': 4.5}"
+],
+[
+"notices.low_stock()",
+"'3 products running out: Serving tray, oak (large), Blue cup, Axe'"
+],
+[
+"loyalty.ranking()",
+"['c9', 'c1', 'c2']"
+],
+[
+"reports.best()",
+"['cup', 'tray', 'axe']"
+],
+[
+"reports.table()",
+"'\u017darko Vuk...     97.20\\nAna P.            0.35\\nMaximilia...    102.80'"
+],
+[
+"history()",
+"[('low', {'product': 'cup', 'left': 2}), ('coupon', {'code': 'spring', 'off': 5}), ('coupon', {'code': 'five', 'off': 5}), ('refused', {'code': 'none', 'amount': 8}), ('received', {'product': 'cup2', 'count': 1, 'new': False}), ('returned', {'line': 'l2', 'refund': 3.98}), ('import', {'added': 1, 'replaced': 0, 'skipped': 0}), ('low', {'product': 'cup', 'left': 1}), ('placed', {'order': 'o6', 'total': 4.5})]"
+],
+[
+"the products table",
+"[{'id': 'tray', 'name': 'Serving tray, oak (large)', 'price': '24.90', 'category': 'kitchen'}, {'id': 'cup', 'name': 'Blue cup', 'price': '4.50', 'category': 'kitchen'}, {'id': 'axe', 'name': 'Axe', 'price': '31,20', 'category': 'garden'}, {'id': 'cup2', 'name': 'Cup - Blue/White', 'price': '4.55', 'category': 'kitchen'}, {'id': 'box', 'name': 'Tool box 40x20', 'price': '0.35', 'category': 'garden'}, {'id': 'a_b', 'name': 'A b', 'price': '1.00', 'category': 'c'}]"
+],
+[
+"the stock table",
+"[{'id': 'tray', 'count': 2}, {'id': 'cup', 'count': 1}, {'id': 'axe', 'count': 0}, {'id': 'cup2', 'count': 5}]"
+],
+[
+"the customers table",
+"[{'id': 'c9', 'name': '\u017darko Vukovi\u0107-Stani\u0107', 'email': 'z@example.com', 'since': '2019-11-30', 'city': 'Ni\u0161'}, {'id': 'c2', 'name': 'Ana P.', 'email': 'shop@example.com', 'since': '', 'city': 'Bar'}, {'id': 'c1', 'name': 'Maximilian Ott', 'email': 'shop@example.com', 'since': '31.12.2020', 'city': 'Bar'}]"
+],
+[
+"the orders table",
+"[{'id': 'o7', 'customer': 'c9', 'date': '2026-03-07', 'status': 'closed'}, {'id': 'o3', 'customer': 'c1', 'date': '2026-03-02', 'status': 'closed'}, {'id': 'o5', 'customer': 'c9', 'date': 'soon', 'status': 'closed'}, {'id': 'o4', 'customer': 'c2', 'date': '2026-02-27', 'status': 'open'}, {'id': 'o1', 'customer': 'c1', 'date': '2026-03-02', 'status': 'open'}, {'id': 'o6', 'customer': 'c1', 'date': '2026-03-07', 'status': 'open'}]"
+],
+[
+"the lines table",
+"[{'id': 'l9', 'order': 'o7', 'product': 'tray', 'qty': 3, 'price': '24.90'}, {'id': 'l2', 'order': 'o3', 'product': 'cup2', 'qty': 1, 'price': '4.55'}, {'id': 'l1', 'order': 'o3', 'product': 'axe', 'qty': 3, 'price': '31.25'}, {'id': 'l5', 'order': 'o5', 'product': 'cup', 'qty': 5, 'price': '4.50'}, {'id': 'l4', 'order': 'o4', 'product': 'box', 'qty': 1, 'price': '0.35'}, {'id': 'o6-1', 'order': 'o6', 'product': 'cup', 'qty': 1, 'price': '4.50'}]"
+],
+[
+"the holidays table",
+"[{'id': '2026-04-13'}]"
+]
+],
+"no tables": [
+[
+"prices.unit_price('axe')",
+"None"
+],
+[
+"prices.unit_price('none')",
+"None"
+],
+[
+"prices.with_tax('cup2')",
+"None"
+],
+[
+"prices.with_tax('box')",
+"None"
+],
+[
+"prices.with_tax('none')",
+"None"
+],
+[
+"prices.price_list()",
+"[]"
+],
+[
+"prices.raise_prices(7)",
+"0"
+],
+[
+"prices.price_list()",
+"[]"
+],
+[
+"prices.raise_prices(2.5)",
+"0"
+],
+[
+"prices.unit_price('tray')",
+"None"
+],
+[
+"stock.level('cup')",
+"0"
+],
+[
+"stock.level('none')",
+"0"
+],
+[
+"stock.low()",
+"[]"
+],
+[
+"stock.receive('axe', 2)",
+"True"
+],
+[
+"stock.receive('box', 7)",
+"True"
+],
+[
+"stock.take('cup', 37)",
+"raises cup: 0 left"
+],
+[
+"stock.take('cup2', 1)",
+"raises cup2: 0 left"
+],
+[
+"stock.take('tray', 3)",
+"raises tray: 0 left"
+],
+[
+"stock.low()",
+"['axe']"
+],
+[
+"customers.by_email('SHOP@example.com')",
+"None"
+],
+[
+"customers.by_email('no@example.com')",
+"None"
+],
+[
+"customers.card('c9')",
+"'unknown customer'"
+],
+[
+"customers.card('c2')",
+"'unknown customer'"
+],
+[
+"customers.card('c1')",
+"'unknown customer'"
+],
+[
+"customers.card('c0')",
+"'unknown customer'"
+],
+[
+"customers.handle('c9')",
+"raises an error"
+],
+[
+"customers.handle('c0')",
+"raises an error"
+],
+[
+"customers.move('c2', 'Ulm')",
+"False"
+],
+[
+"customers.move('c0', 'Ulm')",
+"False"
+],
+[
+"customers.cities()",
+"[]"
+],
+[
+"orders.lines('o3')",
+"[]"
+],
+[
+"orders.total('o3')",
+"0"
+],
+[
+"orders.total('o0')",
+"0"
+],
+[
+"orders.summary('o3')",
+"'o3: empty'"
+],
+[
+"orders.summary('o4')",
+"'o4: empty'"
+],
+[
+"orders.summary('o0')",
+"'o0: empty'"
+],
+[
+"orders.open_orders()",
+"[]"
+],
+[
+"orders.place('o0', 'c2', '2026-03-09', {'cup': 3, 'cup2': 1})",
+"raises cup: 0 left"
+],
+[
+"orders.lines('o0')",
+"[]"
+],
+[
+"orders.place('o8', 'c2', 'x', {'axe': 1})",
+"raises an error"
+],
+[
+"orders.open_orders()",
+"[]"
+],
+[
+"orders.close('o4')",
+"False"
+],
+[
+"orders.close('o4')",
+"False"
+],
+[
+"orders.close('none')",
+"False"
+],
+[
+"orders.open_orders()",
+"[]"
+],
+[
+"invoices.due('o7')",
+"raises an error"
+],
+[
+"invoices.due('o5')",
+"raises an error"
+],
+[
+"invoices.due('none')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '2026-03-15')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '2026-04-07')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '2026-03-17')",
+"raises an error"
+],
+[
+"invoices.reminder('o5', '2026-04-07')",
+"raises an error"
+],
+[
+"invoices.reminder('o3', '?')",
+"raises an error"
+],
+[
+"invoices.lines('o3')",
+"['total               0.00']"
+],
+[
+"invoices.lines('o0')",
+"['total               0.00']"
+],
+[
+"shipping.cost('o3')",
+"4.9"
+],
+[
+"shipping.cost('o7')",
+"4.9"
+],
+[
+"shipping.cost('o4')",
+"4.9"
+],
+[
+"shipping.cost('o5')",
+"4.9"
+],
+[
+"shipping.arrives('2026-03-05')",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-06')",
+"'2026-03-10'"
+],
+[
+"shipping.arrives('2026-03-07', 1)",
+"'2026-03-09'"
+],
+[
+"shipping.arrives('2026-03-08', 6)",
+"'2026-03-16'"
+],
+[
+"shipping.arrives('x')",
+"''"
+],
+[
+"opening.day_name('2026-03-01')",
+"'Sunday'"
+],
+[
+"opening.day_name('2026-03-02')",
+"'Monday'"
+],
+[
+"opening.day_name('2026-03-07')",
+"'Saturday'"
+],
+[
+"opening.day_name('x')",
+"'?'"
+],
+[
+"opening.is_open('2026-03-01')",
+"False"
+],
+[
+"opening.is_open('2026-03-02')",
+"True"
+],
+[
+"opening.is_open('2026-03-07')",
+"False"
+],
+[
+"opening.is_open('2026-04-13')",
+"True"
+],
+[
+"opening.is_open('x')",
+"False"
+],
+[
+"opening.next_open('2026-04-11')",
+"'2026-04-13'"
+],
+[
+"opening.next_open('2026-03-07')",
+"'2026-03-09'"
+],
+[
+"labels.shelf('tray')",
+"raises an error"
+],
+[
+"labels.shelf('cup')",
+"raises an error"
+],
+[
+"labels.shelf('none')",
+"raises an error"
+],
+[
+"labels.file_name('cup2')",
+"raises an error"
+],
+[
+"labels.all_files()",
+"[]"
+],
+[
+"labels.box('tray', 1)",
+"raises an error"
+],
+[
+"labels.box('cup2', 2)",
+"raises an error"
+],
+[
+"labels.box('box', 0)",
+"raises an error"
+],
+[
+"coupons.problem('spring', '2026-03-20')",
+"'unknown'"
+],
+[
+"coupons.problem('spring', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.problem('five', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.problem('odd', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.problem('x', '2026-03-25')",
+"'unknown'"
+],
+[
+"coupons.discount('spring', 33.3, '2026-03-01')",
+"0"
+],
+[
+"coupons.discount('odd', 0.2, '2026-03-01')",
+"0"
+],
+[
+"coupons.discount('five', 3.2, '2026-03-01')",
+"0"
+],
+[
+"coupons.discount('five', 8.0, '2026-03-01')",
+"0"
+],
+[
+"coupons.discount('SPRING', 10.0, '2026-04-01')",
+"0"
+],
+[
+"suppliers.of('cup')",
+"[]"
+],
+[
+"suppliers.of('box')",
+"[]"
+],
+[
+"suppliers.cheapest('cup')",
+"None"
+],
+[
+"suppliers.cheapest('box')",
+"None"
+],
+[
+"suppliers.quiet('2026-03-09')",
+"[]"
+],
+[
+"suppliers.quiet('2026-03-31', 29)",
+"[]"
+],
+[
+"suppliers.line('Zeta & Co')",
+"'zeta_co: 0 offers'"
+],
+[
+"suppliers.line('alfa')",
+"'alfa: 0 offers'"
+],
+[
+"suppliers.line('late')",
+"'late: 0 offers'"
+],
+[
+"returns.allowed('o3', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('o3', '2026-04-02')",
+"False"
+],
+[
+"returns.allowed('o3', '2026-01-02')",
+"False"
+],
+[
+"returns.allowed('o5', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('o4', '2026-03-12')",
+"False"
+],
+[
+"returns.allowed('none', '2026-03-12')",
+"False"
+],
+[
+"returns.take_back('l2', 1, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('l2', 2, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('none', 1, '2026-03-03')",
+"None"
+],
+[
+"returns.take_back('l1', 3, '2026-03-12')",
+"None"
+],
+[
+"reports.by_day()",
+"{}"
+],
+[
+"reports.best()",
+"[]"
+],
+[
+"reports.best(10)",
+"[]"
+],
+[
+"reports.table()",
+"''"
+],
+[
+"reports.average()",
+"0"
+],
+[
+"search.products('blue CUP')",
+"[]"
+],
+[
+"search.products('box')",
+"[]"
+],
+[
+"search.products('white-blue')",
+"[]"
+],
+[
+"search.products('cu')",
+"[]"
+],
+[
+"search.between('4.50', '24.90')",
+"[]"
+],
+[
+"search.between('4,51', '31.19')",
+"[]"
+],
+[
+"search.in_category('garden')",
+"[]"
+],
+[
+"search.in_category('none')",
+"[]"
+],
+[
+"search.hits('blue')",
+"'0 matchs'"
+],
+[
+"search.hits('axe')",
+"'0 matchs'"
+],
+[
+"notices.low_stock()",
+"'1 product running out: axe'"
+],
+[
+"notices.subject('o3')",
+"'[Depot] Order o3'"
+],
+[
+"notices.footer()",
+"''"
+],
+[
+"audit.count('low')",
+"1"
+],
+[
+"audit.last('low')",
+"{'product': 'axe', 'left': 1}"
+],
+[
+"audit.discounts()",
+"'0.00'"
+],
+[
+"audit.trail()",
+"['received(product=axe, count=2, new=True)', 'received(product=box, count=7, new=True)', 'low(product=axe, left=1)', 'refused(code=spring, amount=33.3)', 'refused(code=odd, amount=0.2)', 'refused(code=five, amount=3.2)', 'refused(code=five, amount=8.0)', 'refused(code=SPRING, amount=10.0)']"
+],
+[
+"imports.products(['Blue Cup;5,10;kitchen', 'Blue cup;5.2;sale', 'Rake;x;garden', 'no price', 'axe;1;garden'])",
+"(2, 1, 2)"
+],
+[
+"imports.products([])",
+"(0, 0, 0)"
+],
+[
+"imports.holidays(['2026-05-01', '1 May', '2026-02-30'])",
+"['1 May', '2026-02-30']"
+],
+[
+"loyalty.points('c9')",
+"0"
+],
+[
+"loyalty.points('c1')",
+"0"
+],
+[
+"loyalty.points('c2')",
+"0"
+],
+[
+"loyalty.level('c9')",
+"'none'"
+],
+[
+"loyalty.level('c1')",
+"'none'"
+],
+[
+"loyalty.level('c2')",
+"'none'"
+],
+[
+"loyalty.ranking()",
+"[]"
+],
+[
+"history()",
+"[('received', {'product': 'axe', 'count': 2, 'new': True}), ('received', {'product': 'box', 'count': 7, 'new': True}), ('low', {'product': 'axe', 'left': 1}), ('refused', {'code': 'spring', 'amount': 33.3}), ('refused', {'code': 'odd', 'amount': 0.2}), ('refused', {'code': 'five', 'amount': 3.2}), ('refused', {'code': 'five', 'amount': 8}), ('refused', {'code': 'SPRING', 'amount': 10}), ('import', {'added': 2, 'replaced': 1, 'skipped': 2}), ('import', {'added': 0, 'replaced': 0, 'skipped': 0})]"
+],
+[
+"the products table",
+"[{'id': 'blue_cup', 'name': 'Blue cup', 'price': '5.20', 'category': 'sale'}, {'id': 'axe', 'name': 'axe', 'price': '1.00', 'category': 'garden'}]"
+],
+[
+"the stock table",
+"[{'id': 'axe', 'count': 1}, {'id': 'box', 'count': 7}]"
+],
+[
+"the customers table",
+"[]"
+],
+[
+"the orders table",
+"[]"
+],
+[
+"the lines table",
+"[]"
+],
+[
+"the holidays table",
+"[{'id': '2026-05-01'}]"
+]
+]
+}

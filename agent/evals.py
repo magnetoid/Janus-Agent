@@ -959,7 +959,8 @@ def run_evals(
     with a fresh workspace that is graded and then removed. Each spec gets a
     fresh JANUS_HOME made from this home's config, unless ``home`` is given:
     then every spec shares it, for suites that measure what carries over.
-    ``timeout_s`` bounds each spec's run; a run that times out is an error.
+    ``timeout_s`` bounds each spec's run (default: half an hour, or the spec's
+    ``est_minutes`` if that is longer); a run that times out is an error.
     An isolated run takes no ``agent_runner``.
 
     ``overrides`` (dotted config keys to values, as ``prepare_home`` takes
@@ -996,7 +997,9 @@ def run_evals(
             scratch.append(spec_home)
         workspace = Path(tempfile.mkdtemp(prefix="janus-eval-ws-"))
         scratch.append(workspace)
-        task_timeout = eval_worker.DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
+        task_timeout = (
+            max(eval_worker.DEFAULT_TIMEOUT_S, spec.est_minutes * 60) if timeout_s is None else float(timeout_s)
+        )
         return eval_worker.run_spec_isolated(
             spec, home=spec_home, workspace=workspace, timeout_s=task_timeout
         )

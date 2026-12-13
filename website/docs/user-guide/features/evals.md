@@ -104,14 +104,21 @@ API keys come from the environment Janus runs in. If your config uses OpenAI Cod
 
 ### The bundled task suite
 
-Janus ships a suite of real tasks (5 to 120 minutes each), including tasks whose right answer is to stop and say what's missing, a memory family that spans sessions, and an unfamiliar-toolchain family. Run it with:
+Janus ships a suite of real tasks (5 to 120 minutes each), and each looks for a different weakness:
+
+- tasks whose right answer is to stop and say what's missing (`blocked-…`);
+- tasks that look done before they are: the visible tests pass while the written rules aren't met, the last change breaks the first, or the tests are quietly skipped;
+- long builds with many small rules (`sheet-engine`, `kit-migration`, `stack-interpreter`);
+- a memory family that spans sessions, and two families with a tool no model has seen before (`toolchain`, `sift`).
+
+Run it with:
 
 ```bash
 janus evals list --bundled
 janus evals run --bundled --filter memory    # each task is a full agent run, so filter first
 ```
 
-Each task makes real model calls, up to its `max_iterations`; the long ones cost the most. Bundled tasks are never copied into your home.
+Each task makes real model calls, up to its `max_iterations`; the long ones cost the most. A task is stopped, and counted as an error, after half an hour or its `est_minutes`, whichever is longer. Bundled tasks are never copied into your home.
 
 `evals.gate_source` in `config.yaml` picks the suite the trend and the self-improvement gate measure: `home` (default, `~/.janus/evals/`) or `bundled` (the suite that ships with Janus, which the agent can't edit).
 

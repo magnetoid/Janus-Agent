@@ -1,0 +1,7 @@
+sku,name,count,reorder_at
+SKU-001,Šampon za kosu 250 ml,12,5
+SKU-002,"Soap, lavender",3,3
+SKU-003,Crème brûlée torch,7,2
+SKU-004,Toothbrush,0,10
+SKU-005,Comb,4,5
+SKU-006,Razor blades,40,15

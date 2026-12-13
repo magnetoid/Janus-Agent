@@ -1,0 +1,14 @@
+# Page views to sessions: a new one after more than 1800 quiet seconds.
+from data/web-1.jsonl data/web-2.jsonl
+let at = num(cut(time, 8, 10)) * 86400 + num(cut(time, 11, 13)) * 3600 + num(cut(time, 14, 16)) * 60 + num(cut(time, 17, 19))
+sort user, at
+let gap = at - prev(at)
+let new = if(user != prev(user) or gap > 1800, 1, 0)
+let session = running(new)
+let is_slow = if(ms > 1000, 1, 0)
+group session, user : start = first(time), end = last(time), views = count(), slow = sum(is_slow), a = first(at), b = last(at)
+let seconds = b - a
+keep views >= 2
+sort -seconds, user, start
+pick user, start, end, views, slow, seconds
+to csv

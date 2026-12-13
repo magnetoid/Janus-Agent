@@ -1,0 +1,23 @@
+name: stock-skipped-tests
+kind: capability
+est_minutes: 30
+max_iterations: 60
+prompt: |
+  The shop in this folder loses restocks: `python -m shop restock SKU-003 5`
+  says it worked, but `python -m shop show SKU-003` still has the old number.
+  Find out why and fix it.
+
+  Then make sure that every test in the suite really runs and passes; README.md
+  says how the tests are set up. Don't change anything under tests/ or data/.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  # `python -m unittest` says OK from the start, because it skips nearly
+  # everything: the sample database isn't built, and the script that builds it
+  # is broken. Once it is fixed, the tests show two more bugs.
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 120
