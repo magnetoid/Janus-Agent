@@ -2595,6 +2595,574 @@ def _wait_to_retry(
     return None
 
 
+def _describe_invalid_response(agent, response, api_duration):
+    """Returns the provider's message, the provider, and the likely cause."""
+    # Check for error field in response (some providers include this)
+    error_msg = "Unknown"
+    provider_name = "Unknown"
+    if response and hasattr(response, 'error') and response.error:
+        error_msg = str(response.error)
+        # Try to extract provider from error metadata
+        if hasattr(response.error, 'metadata') and response.error.metadata:
+            provider_name = response.error.metadata.get('provider_name', 'Unknown')
+    elif response and hasattr(response, 'message') and response.message:
+        error_msg = str(response.message)
+
+    # Try to get provider from model field (OpenRouter often returns actual model used)
+    if provider_name == "Unknown" and response and hasattr(response, 'model') and response.model:
+        provider_name = f"model={response.model}"
+
+    # Check for x-openrouter-provider or similar metadata
+    if provider_name == "Unknown" and response:
+        # Log all response attributes for debugging
+        resp_attrs = {k: str(v)[:100] for k, v in vars(response).items() if not k.startswith('_')}
+        if agent.verbose_logging:
+            logging.debug(f"Response attributes for invalid response: {resp_attrs}")
+
+    # Extract error code from response for contextual diagnostics
+    _resp_error_code = None
+    if response and hasattr(response, 'error') and response.error:
+        _code_raw = getattr(response.error, 'code', None)
+        if _code_raw is None and isinstance(response.error, dict):
+            _code_raw = response.error.get('code')
+        if _code_raw is not None:
+            try:
+                _resp_error_code = int(_code_raw)
+            except (TypeError, ValueError):
+                pass
+
+    # Build a human-readable failure hint from the error code
+    # and response time, instead of always assuming rate limiting.
+    if _resp_error_code == 524:
+        _failure_hint = f"upstream provider timed out (Cloudflare 524, {api_duration:.0f}s)"
+    elif _resp_error_code == 504:
+        _failure_hint = f"upstream gateway timeout (504, {api_duration:.0f}s)"
+    elif _resp_error_code == 429:
+        _failure_hint = f"rate limited by upstream provider (429)"
+    elif _resp_error_code in {500, 502}:
+        _failure_hint = f"upstream server error ({_resp_error_code}, {api_duration:.0f}s)"
+    elif _resp_error_code in {503, 529}:
+        _failure_hint = f"upstream provider overloaded ({_resp_error_code})"
+    elif _resp_error_code is not None:
+        _failure_hint = f"upstream error (code {_resp_error_code}, {api_duration:.0f}s)"
+    elif api_duration < 10:
+        _failure_hint = f"fast response ({api_duration:.1f}s) — likely rate limited"
+    elif api_duration > 60:
+        _failure_hint = f"slow response ({api_duration:.0f}s) — likely upstream timeout"
+    else:
+        _failure_hint = f"response time {api_duration:.1f}s"
+    return error_msg, provider_name, _failure_hint
+
+
+def _wait_after_invalid_response(
+    agent, messages, conversation_history, *, error_details, provider_name,
+    failure_hint, retry_count, max_retries, api_call_count,
+):
+    """Wait before asking again. Returns a result if the user interrupts."""
+    # Backoff before retry — jittered exponential: 5s base, 120s cap
+    wait_time = jittered_backoff(retry_count, base_delay=5.0, max_delay=120.0)
+    agent._buffer_vprint(f"⏳ Retrying in {wait_time:.1f}s ({failure_hint})...")
+    logger.warning(f"Invalid API response (retry {retry_count}/{max_retries}): {', '.join(error_details)} | Provider: {provider_name}")
+
+    # Sleep in small increments to stay responsive to interrupts
+    sleep_end = time.time() + wait_time
+    _backoff_touch_counter = 0
+    while time.time() < sleep_end:
+        if agent._interrupt_requested:
+            agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during retry wait, aborting.", force=True)
+            agent._persist_session(messages, conversation_history)
+            agent.clear_interrupt()
+            return {
+                "final_response": f"Operation interrupted during retry ({failure_hint}, attempt {retry_count}/{max_retries}).",
+                "messages": messages,
+                "api_calls": api_call_count,
+                "completed": False,
+                "interrupted": True,
+            }
+        time.sleep(0.2)
+        # Touch activity every ~30s so the gateway's inactivity
+        # monitor knows we're alive during backoff waits.
+        _backoff_touch_counter += 1
+        if _backoff_touch_counter % 150 == 0:  # 150 × 0.2s = 30s
+            agent._touch_activity(
+                f"retry backoff ({retry_count}/{max_retries}), "
+                f"{int(sleep_end - time.time())}s remaining"
+            )
+    return None
+
+
+def _refuse_unknown_tools(
+    agent, assistant_message, finish_reason, invalid_tool_calls, messages,
+    conversation_history, *, api_call_count,
+):
+    """Tell the model which tools exist. Returns a result after three tries."""
+    # Track retries for invalid tool calls
+    agent._invalid_tool_retries += 1
+
+    # Return helpful error to model — model can agent-correct next turn
+    invalid_name = invalid_tool_calls[0]
+    invalid_preview = invalid_name[:80] + "..." if len(invalid_name) > 80 else invalid_name
+    agent._buffer_vprint(f"⚠️  Unknown tool '{invalid_preview}' — sending error to model for agent-correction ({agent._invalid_tool_retries}/3)")
+
+    if agent._invalid_tool_retries >= 3:
+        agent._flush_status_buffer()
+        agent._vprint(f"{agent.log_prefix}❌ Max retries (3) for invalid tool calls exceeded. Stopping as partial.", force=True)
+        agent._invalid_tool_retries = 0
+        agent._persist_session(messages, conversation_history)
+        return {
+            "final_response": None,
+            "messages": messages,
+            "api_calls": api_call_count,
+            "completed": False,
+            "partial": True,
+            "error": f"Model generated invalid tool call: {invalid_preview}"
+        }
+
+    assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    messages.append(assistant_msg)
+    for tc in assistant_message.tool_calls:
+        if tc.function.name not in agent.valid_tool_names:
+            content = unknown_tool_message(tc.function.name, agent.valid_tool_names)
+        else:
+            content = "Skipped: another tool call in this turn used an invalid name. Please retry this tool call."
+        messages.append({
+            "role": "tool",
+            "name": tc.function.name,
+            "tool_call_id": tc.id,
+            "content": content,
+        })
+    return None
+
+
+def _find_invalid_arguments(assistant_message) -> List[tuple]:
+    """Normalise tool arguments to JSON text; list those that are not JSON."""
+    # Validate tool call arguments are valid JSON
+    # Handle empty strings as empty objects (common model quirk)
+    invalid_json_args = []
+    for tc in assistant_message.tool_calls:
+        args = tc.function.arguments
+        if isinstance(args, (dict, list)):
+            tc.function.arguments = json.dumps(args)
+            continue
+        if args is not None and not isinstance(args, str):
+            tc.function.arguments = str(args)
+            args = tc.function.arguments
+        # Treat empty/whitespace strings as empty object
+        if not args or not args.strip():
+            tc.function.arguments = "{}"
+            continue
+        try:
+            json.loads(args)
+        except json.JSONDecodeError as e:
+            invalid_json_args.append((tc.function.name, str(e)))
+    return invalid_json_args
+
+
+def _record_tool_call_message(agent, assistant_message, finish_reason, messages) -> None:
+    """Put the model's tool calls in the conversation and show its text."""
+    # ── Post-call guardrails ──────────────────────────
+    assistant_message.tool_calls = agent._cap_delegate_task_calls(
+        assistant_message.tool_calls
+    )
+    assistant_message.tool_calls = agent._deduplicate_tool_calls(
+        assistant_message.tool_calls
+    )
+
+    assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
+
+    # If this turn has both content AND tool_calls, capture the content
+    # as a fallback final response. Common pattern: model delivers its
+    # answer and calls memory/skill tools as a side-effect in the same
+    # turn. If the follow-up turn after tools is empty, we use this.
+    turn_content = assistant_message.content or ""
+    if turn_content and agent._has_content_after_think_block(turn_content):
+        agent._last_content_with_tools = turn_content
+        # Only mute subsequent output when EVERY tool call in
+        # this turn is post-response housekeeping (memory, todo,
+        # skill_manage, etc.).  If any substantive tool is present
+        # (search_files, read_file, write_file, terminal, ...),
+        # keep output visible so the user sees progress.
+        _HOUSEKEEPING_TOOLS = frozenset({
+            "memory", "todo", "skill_manage", "session_search",
+        })
+        _all_housekeeping = all(
+            tc.function.name in _HOUSEKEEPING_TOOLS
+            for tc in assistant_message.tool_calls
+        )
+        agent._last_content_tools_all_housekeeping = _all_housekeeping
+        if _all_housekeeping and agent._has_stream_consumers():
+            agent._mute_post_response = True
+        elif agent._should_emit_quiet_tool_messages():
+            clean = agent._strip_think_blocks(turn_content).strip()
+            if clean:
+                agent._vprint(f"  ┊ 💬 {clean}")
+
+    # Pop thinking-only prefill message(s) before appending
+    # (tool-call path — same rationale as the final-response path).
+    _had_prefill = False
+    while (
+        messages
+        and isinstance(messages[-1], dict)
+        and messages[-1].get("_thinking_prefill")
+    ):
+        messages.pop()
+        _had_prefill = True
+
+    # Reset prefill counter when tool calls follow a prefill
+    # recovery.  Without this, the counter accumulates across
+    # the whole conversation — a model that intermittently
+    # empties (empty → prefill → tools → empty → prefill →
+    # tools) burns both prefill attempts and the third empty
+    # gets zero recovery.  Resetting here treats each tool-
+    # call success as a fresh start.
+    if _had_prefill:
+        agent._thinking_prefill_retries = 0
+        agent._empty_content_retries = 0
+    # Successful tool execution — reset the post-tool nudge
+    # flag so it can fire again if the model goes empty on
+    # a LATER tool round.
+    agent._post_tool_empty_retried = False
+
+    messages.append(assistant_msg)
+    agent._emit_interim_assistant_message(assistant_msg)
+
+    # Close any open streaming display (response box, reasoning
+    # box) before tool execution begins.  Intermediate turns may
+    # have streamed early content that opened the response box;
+    # flushing here prevents it from wrapping tool feed lines.
+    # Only signal the display callback — TTS (_stream_callback)
+    # should NOT receive None (it uses None as end-of-stream).
+    if agent.stream_delta_callback:
+        try:
+            agent.stream_delta_callback(None)
+        except Exception:
+            pass
+
+
+def _halt_on_guardrail(agent, messages) -> str:
+    """End the turn on a tool guardrail. Returns what the user is told."""
+    decision = agent._tool_guardrail_halt_decision
+    final_response = agent._toolguard_controlled_halt_response(decision)
+    agent._emit_status(
+        f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}"
+    )
+    messages.append({"role": "assistant", "content": final_response})
+    # Emit the halt message to the client so it's not
+    # indistinguishable from a crash.  The stream display
+    # was flushed (callback(None)) before tool execution,
+    # but the callback is still alive — fire the text
+    # through it so SSE/TUI clients see the explanation.
+    if final_response:
+        agent._safe_print(f"\n{final_response}\n")
+        if agent.stream_delta_callback:
+            try:
+                agent.stream_delta_callback(final_response)
+                agent.stream_delta_callback(None)
+            except Exception:
+                pass
+    return final_response
+
+
+def _context_tokens(agent, messages) -> int:
+    """How full the context is, to decide on compression."""
+    # Use real token counts from the API response to decide
+    # compression.  prompt_tokens + completion_tokens is the
+    # actual context size the provider reported plus the
+    # assistant turn — a tight lower bound for the next prompt.
+    # Tool results appended above aren't counted yet, but the
+    # threshold (default 50%) leaves ample headroom; if tool
+    # results push past it, the next API call will report the
+    # real total and trigger compression then.
+    #
+    # If last_prompt_tokens is 0 (stale after API disconnect
+    # or provider returned no usage data), fall back to rough
+    # estimate to avoid missing compression.  Without this,
+    # a session can grow unbounded after disconnects because
+    # should_compress(0) never fires.  (#2153)
+    _compressor = agent.context_compressor
+    if _compressor.last_prompt_tokens > 0:
+        # Only use prompt_tokens — completion/reasoning
+        # tokens don't consume context window space.
+        # Thinking models (GLM-5.1, QwQ, DeepSeek R1)
+        # inflate completion_tokens with reasoning,
+        # causing premature compression.  (#12026)
+        _real_tokens = _compressor.last_prompt_tokens
+    elif _compressor.last_prompt_tokens == -1:
+        # Compression just ran and no API-reported prompt count
+        # has arrived yet. Avoid treating a schema-heavy rough
+        # post-compression estimate as real context pressure.
+        _real_tokens = 0
+    else:
+        # Include tool schemas — with 50+ tools enabled
+        # these add 20-30K tokens the messages-only
+        # estimate misses, which can skip compression
+        # past the configured threshold (#14695).
+        _real_tokens = estimate_request_tokens_rough(
+            messages, tools=agent.tools or None
+        )
+    return _real_tokens
+
+
+def _recover_empty_reply(
+    agent, assistant_message, finish_reason, final_response, messages,
+) -> Optional[tuple]:
+    """Handle a reply without text. None asks the model again; otherwise the
+    final response, the exit reason, and whether the turn failed."""
+    # ── Partial stream recovery ─────────────────────
+    # If content was already streamed to the user before
+    # the connection died, use it as the final response
+    # instead of falling through to prior-turn fallback
+    # or wasting API calls on retries.
+    _partial_streamed = (
+        getattr(agent, "_current_streamed_assistant_text", "") or ""
+    )
+    if agent._has_content_after_think_block(_partial_streamed):
+        _recovered = agent._strip_think_blocks(_partial_streamed).strip()
+        logger.info(
+            "Partial stream content delivered (%d chars) "
+            "— using as final response",
+            len(_recovered),
+        )
+        agent._emit_status(
+            "↻ Stream interrupted — using delivered content "
+            "as final response"
+        )
+        final_response = _recovered
+        agent._response_was_previewed = True
+        return final_response, "partial_stream_recovery", False
+
+    # If the previous turn already delivered real content alongside
+    # HOUSEKEEPING tool calls (e.g. "You're welcome!" + memory save),
+    # the model has nothing more to say. Use the earlier content
+    # immediately instead of wasting API calls on retries.
+    # NOTE: Only use this shortcut when ALL tools in that turn were
+    # housekeeping (memory, todo, etc.).  When substantive tools
+    # were called (terminal, search_files, etc.), the content was
+    # likely mid-task narration ("I'll scan the directory...") and
+    # the empty follow-up means the model choked — let the
+    # post-tool nudge below handle that instead of exiting early.
+    fallback = getattr(agent, '_last_content_with_tools', None)
+    if fallback and getattr(agent, '_last_content_tools_all_housekeeping', False):
+        logger.info("Empty follow-up after tool calls — using prior turn content as final response")
+        agent._emit_status("↻ Empty response after tool calls — using earlier content as final answer")
+        agent._last_content_with_tools = None
+        agent._last_content_tools_all_housekeeping = False
+        agent._empty_content_retries = 0
+        # Do NOT modify the assistant message content — the
+        # old code injected "Calling the X tools..." which
+        # poisoned the conversation history.  Just use the
+        # fallback text as the final response and break.
+        final_response = agent._strip_think_blocks(fallback).strip()
+        agent._response_was_previewed = True
+        return final_response, "fallback_prior_turn_content", False
+
+    # ── Post-tool-call empty response nudge ───────────
+    # The model returned empty after executing tool calls.
+    # This covers two cases:
+    #  (a) No prior-turn content at all — model went silent
+    #  (b) Prior turn had content + SUBSTANTIVE tools (the
+    #      fallback above was skipped because the content
+    #      was mid-task narration, not a final answer)
+    # Instead of giving up, nudge the model to continue by
+    # appending a user-level hint.  This is the #9400 case:
+    # weaker models (mimo-v2-pro, GLM-5, etc.) sometimes
+    # return empty after tool results instead of continuing
+    # to the next step.  One retry with a nudge usually
+    # fixes it.
+    _prior_was_tool = any(
+        m.get("role") == "tool"
+        for m in messages[-5:]  # check recent messages
+    )
+    # Detect Qwen3/Ollama-style in-content thinking blocks.
+    # Ollama puts <think> in the content field (not in
+    # reasoning_content), so _has_structured below would
+    # miss it.  We check here so thinking-only responses
+    # after tool calls route to prefill instead of nudge.
+    _has_inline_thinking = bool(
+        re.search(
+            r'<think>|<thinking>|<reasoning>',
+            final_response or "",
+            re.IGNORECASE,
+        )
+    )
+    if (
+        _prior_was_tool
+        and not getattr(agent, "_post_tool_empty_retried", False)
+        and not _has_inline_thinking  # thinking model still working — let prefill handle
+    ):
+        agent._post_tool_empty_retried = True
+        # Clear stale narration so it doesn't resurface
+        # on a later empty response after the nudge.
+        agent._last_content_with_tools = None
+        agent._last_content_tools_all_housekeeping = False
+        logger.info(
+            "Empty response after tool calls — nudging model "
+            "to continue processing"
+        )
+        agent._buffer_status(
+            "⚠️ Model returned empty after tool calls — "
+            "nudging to continue"
+        )
+        # Append the empty assistant message first so the
+        # message sequence stays valid:
+        #   tool(result) → assistant("(empty)") → user(nudge)
+        # Without this, we'd have tool → user which most
+        # APIs reject as an invalid sequence.
+        _nudge_msg = agent._build_assistant_message(assistant_message, finish_reason)
+        _nudge_msg["content"] = "(empty)"
+        _nudge_msg["_empty_recovery_synthetic"] = True
+        messages.append(_nudge_msg)
+        messages.append({
+            "role": "user",
+            "content": (
+                "You just executed tool calls but returned an "
+                "empty response. Please process the tool "
+                "results above and continue with the task."
+            ),
+            "_empty_recovery_synthetic": True,
+        })
+        return None
+
+    # ── Thinking-only prefill continuation ──────────
+    # The model produced structured reasoning (via API
+    # fields) but no visible text content.  Rather than
+    # giving up, append the assistant message as-is and
+    # continue — the model will see its own reasoning
+    # on the next turn and produce the text portion.
+    # Inspired by clawdbot's "incomplete-text" recovery.
+    # Also covers Qwen3/Ollama in-content <think> blocks
+    # (detected above as _has_inline_thinking).
+    _has_structured = bool(
+        getattr(assistant_message, "reasoning", None)
+        or getattr(assistant_message, "reasoning_content", None)
+        or getattr(assistant_message, "reasoning_details", None)
+        or _has_inline_thinking
+    )
+    if _has_structured and agent._thinking_prefill_retries < 2:
+        agent._thinking_prefill_retries += 1
+        logger.info(
+            "Thinking-only response (no visible content) — "
+            "prefilling to continue (%d/2)",
+            agent._thinking_prefill_retries,
+        )
+        agent._buffer_status(
+            f"↻ Thinking-only response — prefilling to continue "
+            f"({agent._thinking_prefill_retries}/2)"
+        )
+        interim_msg = agent._build_assistant_message(
+            assistant_message, "incomplete"
+        )
+        interim_msg["_thinking_prefill"] = True
+        messages.append(interim_msg)
+        agent._session_messages = messages
+        return None
+
+    # ── Empty response retry ──────────────────────
+    # Model returned nothing usable.  Retry up to 3
+    # times before attempting fallback.  This covers
+    # both truly empty responses (no content, no
+    # reasoning) AND reasoning-only responses after
+    # prefill exhaustion — models like mimo-v2-pro
+    # always populate reasoning fields via OpenRouter,
+    # so the old `not _has_structured` guard blocked
+    # retries for every reasoning model after prefill.
+    _truly_empty = not agent._strip_think_blocks(
+        final_response
+    ).strip()
+    _prefill_exhausted = (
+        _has_structured
+        and agent._thinking_prefill_retries >= 2
+    )
+    if _truly_empty and (not _has_structured or _prefill_exhausted) and agent._empty_content_retries < 3:
+        agent._empty_content_retries += 1
+        logger.warning(
+            "Empty response (no content or reasoning) — "
+            "retry %d/3 (model=%s)",
+            agent._empty_content_retries, agent.model,
+        )
+        agent._buffer_status(
+            f"⚠️ Empty response from model — retrying "
+            f"({agent._empty_content_retries}/3)"
+        )
+        return None
+
+    # ── Exhausted retries — try fallback provider ──
+    # Before giving up with "(empty)", attempt to
+    # switch to the next provider in the fallback
+    # chain.  This covers the case where a model
+    # (e.g. GLM-4.5-Air) consistently returns empty
+    # due to context degradation or provider issues.
+    if _truly_empty and agent._fallback_chain:
+        logger.warning(
+            "Empty response after %d retries — "
+            "attempting fallback (model=%s, provider=%s)",
+            agent._empty_content_retries, agent.model,
+            agent.provider,
+        )
+        agent._buffer_status(
+            "⚠️ Model returning empty responses — "
+            "switching to fallback provider..."
+        )
+        if agent._try_activate_fallback():
+            agent._empty_content_retries = 0
+            agent._buffer_status(
+                f"↻ Switched to fallback: {agent.model} "
+                f"({agent.provider})"
+            )
+            logger.info(
+                "Fallback activated after empty responses: "
+                "now using %s on %s",
+                agent.model, agent.provider,
+            )
+            return None
+
+    # Exhausted retries and fallback chain (or no
+    # fallback configured).  Fall through to the
+    # "(empty)" terminal.
+    # Surface the buffered retry/fallback trace so the
+    # user can see what was attempted before "(empty)".
+    agent._flush_status_buffer()
+    reasoning_text = agent._extract_reasoning(assistant_message)
+    agent._drop_trailing_empty_response_scaffolding(messages)
+    assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
+    assistant_msg["content"] = "(empty)"
+    # This is a user-facing failure sentinel for the gateway,
+    # not real assistant content. Persisting it makes later
+    # "continue" turns replay assistant("(empty)") as if it
+    # were a meaningful model response, which can keep long
+    # tool-heavy sessions stuck in empty-response loops.
+    assistant_msg["_empty_terminal_sentinel"] = True
+    messages.append(assistant_msg)
+
+    if reasoning_text:
+        reasoning_preview = reasoning_text[:500] + "..." if len(reasoning_text) > 500 else reasoning_text
+        logger.warning(
+            "Reasoning-only response (no visible content) "
+            "after exhausting retries and fallback. "
+            "Reasoning: %s", reasoning_preview,
+        )
+        agent._emit_status(
+            "⚠️ Model produced reasoning but no visible "
+            "response after all retries. Returning empty."
+        )
+    else:
+        logger.warning(
+            "Empty response (no content or reasoning) "
+            "after %d retries. No fallback available. "
+            "model=%s provider=%s",
+            agent._empty_content_retries, agent.model,
+            agent.provider,
+        )
+        agent._emit_status(
+            "❌ Model returned no content after all retries"
+            + (" and fallback attempts." if agent._fallback_chain else
+               ". No fallback providers configured.")
+        )
+
+    final_response = "(empty)"
+    return final_response, "empty_response_exhausted", True
+
+
 def run_conversation(
     agent,
     user_message: str,
@@ -3603,60 +4171,9 @@ def _run_conversation_inner(
                         primary_recovery_attempted = False
                         continue
 
-                    # Check for error field in response (some providers include this)
-                    error_msg = "Unknown"
-                    provider_name = "Unknown"
-                    if response and hasattr(response, 'error') and response.error:
-                        error_msg = str(response.error)
-                        # Try to extract provider from error metadata
-                        if hasattr(response.error, 'metadata') and response.error.metadata:
-                            provider_name = response.error.metadata.get('provider_name', 'Unknown')
-                    elif response and hasattr(response, 'message') and response.message:
-                        error_msg = str(response.message)
-                    
-                    # Try to get provider from model field (OpenRouter often returns actual model used)
-                    if provider_name == "Unknown" and response and hasattr(response, 'model') and response.model:
-                        provider_name = f"model={response.model}"
-                    
-                    # Check for x-openrouter-provider or similar metadata
-                    if provider_name == "Unknown" and response:
-                        # Log all response attributes for debugging
-                        resp_attrs = {k: str(v)[:100] for k, v in vars(response).items() if not k.startswith('_')}
-                        if agent.verbose_logging:
-                            logging.debug(f"Response attributes for invalid response: {resp_attrs}")
-                    
-                    # Extract error code from response for contextual diagnostics
-                    _resp_error_code = None
-                    if response and hasattr(response, 'error') and response.error:
-                        _code_raw = getattr(response.error, 'code', None)
-                        if _code_raw is None and isinstance(response.error, dict):
-                            _code_raw = response.error.get('code')
-                        if _code_raw is not None:
-                            try:
-                                _resp_error_code = int(_code_raw)
-                            except (TypeError, ValueError):
-                                pass
-
-                    # Build a human-readable failure hint from the error code
-                    # and response time, instead of always assuming rate limiting.
-                    if _resp_error_code == 524:
-                        _failure_hint = f"upstream provider timed out (Cloudflare 524, {api_duration:.0f}s)"
-                    elif _resp_error_code == 504:
-                        _failure_hint = f"upstream gateway timeout (504, {api_duration:.0f}s)"
-                    elif _resp_error_code == 429:
-                        _failure_hint = f"rate limited by upstream provider (429)"
-                    elif _resp_error_code in {500, 502}:
-                        _failure_hint = f"upstream server error ({_resp_error_code}, {api_duration:.0f}s)"
-                    elif _resp_error_code in {503, 529}:
-                        _failure_hint = f"upstream provider overloaded ({_resp_error_code})"
-                    elif _resp_error_code is not None:
-                        _failure_hint = f"upstream error (code {_resp_error_code}, {api_duration:.0f}s)"
-                    elif api_duration < 10:
-                        _failure_hint = f"fast response ({api_duration:.1f}s) — likely rate limited"
-                    elif api_duration > 60:
-                        _failure_hint = f"slow response ({api_duration:.0f}s) — likely upstream timeout"
-                    else:
-                        _failure_hint = f"response time {api_duration:.1f}s"
+                    error_msg, provider_name, _failure_hint = _describe_invalid_response(
+                        agent, response, api_duration,
+                    )
 
                     agent._buffer_vprint(f"⚠️  Invalid API response (attempt {retry_count}/{max_retries}): {', '.join(error_details)}")
                     agent._buffer_vprint(f"   🏢 Provider: {provider_name}")
@@ -3686,35 +4203,14 @@ def _run_conversation_inner(
                             "failed": True  # Mark as failure for filtering
                         }
                     
-                    # Backoff before retry — jittered exponential: 5s base, 120s cap
-                    wait_time = jittered_backoff(retry_count, base_delay=5.0, max_delay=120.0)
-                    agent._buffer_vprint(f"⏳ Retrying in {wait_time:.1f}s ({_failure_hint})...")
-                    logger.warning(f"Invalid API response (retry {retry_count}/{max_retries}): {', '.join(error_details)} | Provider: {provider_name}")
-                    
-                    # Sleep in small increments to stay responsive to interrupts
-                    sleep_end = time.time() + wait_time
-                    _backoff_touch_counter = 0
-                    while time.time() < sleep_end:
-                        if agent._interrupt_requested:
-                            agent._vprint(f"{agent.log_prefix}⚡ Interrupt detected during retry wait, aborting.", force=True)
-                            agent._persist_session(messages, conversation_history)
-                            agent.clear_interrupt()
-                            return {
-                                "final_response": f"Operation interrupted during retry ({_failure_hint}, attempt {retry_count}/{max_retries}).",
-                                "messages": messages,
-                                "api_calls": api_call_count,
-                                "completed": False,
-                                "interrupted": True,
-                            }
-                        time.sleep(0.2)
-                        # Touch activity every ~30s so the gateway's inactivity
-                        # monitor knows we're alive during backoff waits.
-                        _backoff_touch_counter += 1
-                        if _backoff_touch_counter % 150 == 0:  # 150 × 0.2s = 30s
-                            agent._touch_activity(
-                                f"retry backoff ({retry_count}/{max_retries}), "
-                                f"{int(sleep_end - time.time())}s remaining"
-                            )
+                    _result = _wait_after_invalid_response(
+                        agent, messages, conversation_history,
+                        error_details=error_details, provider_name=provider_name,
+                        failure_hint=_failure_hint, retry_count=retry_count,
+                        max_retries=max_retries, api_call_count=api_call_count,
+                    )
+                    if _result is not None:
+                        return _result
                     continue  # Retry the API call
 
                 # Check finish_reason before proceeding
@@ -4366,65 +4862,17 @@ def _run_conversation_inner(
                     if tc.function.name not in agent.valid_tool_names
                 ]
                 if invalid_tool_calls:
-                    # Track retries for invalid tool calls
-                    agent._invalid_tool_retries += 1
-
-                    # Return helpful error to model — model can agent-correct next turn
-                    invalid_name = invalid_tool_calls[0]
-                    invalid_preview = invalid_name[:80] + "..." if len(invalid_name) > 80 else invalid_name
-                    agent._buffer_vprint(f"⚠️  Unknown tool '{invalid_preview}' — sending error to model for agent-correction ({agent._invalid_tool_retries}/3)")
-
-                    if agent._invalid_tool_retries >= 3:
-                        agent._flush_status_buffer()
-                        agent._vprint(f"{agent.log_prefix}❌ Max retries (3) for invalid tool calls exceeded. Stopping as partial.", force=True)
-                        agent._invalid_tool_retries = 0
-                        agent._persist_session(messages, conversation_history)
-                        return {
-                            "final_response": None,
-                            "messages": messages,
-                            "api_calls": api_call_count,
-                            "completed": False,
-                            "partial": True,
-                            "error": f"Model generated invalid tool call: {invalid_preview}"
-                        }
-
-                    assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
-                    messages.append(assistant_msg)
-                    for tc in assistant_message.tool_calls:
-                        if tc.function.name not in agent.valid_tool_names:
-                            content = unknown_tool_message(tc.function.name, agent.valid_tool_names)
-                        else:
-                            content = "Skipped: another tool call in this turn used an invalid name. Please retry this tool call."
-                        messages.append({
-                            "role": "tool",
-                            "name": tc.function.name,
-                            "tool_call_id": tc.id,
-                            "content": content,
-                        })
+                    _result = _refuse_unknown_tools(
+                        agent, assistant_message, finish_reason, invalid_tool_calls,
+                        messages, conversation_history, api_call_count=api_call_count,
+                    )
+                    if _result is not None:
+                        return _result
                     continue
                 # Reset retry counter on successful tool call validation
                 agent._invalid_tool_retries = 0
                 
-                # Validate tool call arguments are valid JSON
-                # Handle empty strings as empty objects (common model quirk)
-                invalid_json_args = []
-                for tc in assistant_message.tool_calls:
-                    args = tc.function.arguments
-                    if isinstance(args, (dict, list)):
-                        tc.function.arguments = json.dumps(args)
-                        continue
-                    if args is not None and not isinstance(args, str):
-                        tc.function.arguments = str(args)
-                        args = tc.function.arguments
-                    # Treat empty/whitespace strings as empty object
-                    if not args or not args.strip():
-                        tc.function.arguments = "{}"
-                        continue
-                    try:
-                        json.loads(args)
-                    except json.JSONDecodeError as e:
-                        invalid_json_args.append((tc.function.name, str(e)))
-                
+                invalid_json_args = _find_invalid_arguments(assistant_message)
                 if invalid_json_args:
                     _result = _recover_invalid_tool_json(
                         agent, assistant_message, finish_reason, invalid_json_args,
@@ -4439,107 +4887,12 @@ def _run_conversation_inner(
                 # Reset retry counter on successful JSON validation
                 agent._invalid_json_retries = 0
 
-                # ── Post-call guardrails ──────────────────────────
-                assistant_message.tool_calls = agent._cap_delegate_task_calls(
-                    assistant_message.tool_calls
-                )
-                assistant_message.tool_calls = agent._deduplicate_tool_calls(
-                    assistant_message.tool_calls
-                )
-
-                assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
-                
-                # If this turn has both content AND tool_calls, capture the content
-                # as a fallback final response. Common pattern: model delivers its
-                # answer and calls memory/skill tools as a side-effect in the same
-                # turn. If the follow-up turn after tools is empty, we use this.
-                turn_content = assistant_message.content or ""
-                if turn_content and agent._has_content_after_think_block(turn_content):
-                    agent._last_content_with_tools = turn_content
-                    # Only mute subsequent output when EVERY tool call in
-                    # this turn is post-response housekeeping (memory, todo,
-                    # skill_manage, etc.).  If any substantive tool is present
-                    # (search_files, read_file, write_file, terminal, ...),
-                    # keep output visible so the user sees progress.
-                    _HOUSEKEEPING_TOOLS = frozenset({
-                        "memory", "todo", "skill_manage", "session_search",
-                    })
-                    _all_housekeeping = all(
-                        tc.function.name in _HOUSEKEEPING_TOOLS
-                        for tc in assistant_message.tool_calls
-                    )
-                    agent._last_content_tools_all_housekeeping = _all_housekeeping
-                    if _all_housekeeping and agent._has_stream_consumers():
-                        agent._mute_post_response = True
-                    elif agent._should_emit_quiet_tool_messages():
-                        clean = agent._strip_think_blocks(turn_content).strip()
-                        if clean:
-                            agent._vprint(f"  ┊ 💬 {clean}")
-                
-                # Pop thinking-only prefill message(s) before appending
-                # (tool-call path — same rationale as the final-response path).
-                _had_prefill = False
-                while (
-                    messages
-                    and isinstance(messages[-1], dict)
-                    and messages[-1].get("_thinking_prefill")
-                ):
-                    messages.pop()
-                    _had_prefill = True
-
-                # Reset prefill counter when tool calls follow a prefill
-                # recovery.  Without this, the counter accumulates across
-                # the whole conversation — a model that intermittently
-                # empties (empty → prefill → tools → empty → prefill →
-                # tools) burns both prefill attempts and the third empty
-                # gets zero recovery.  Resetting here treats each tool-
-                # call success as a fresh start.
-                if _had_prefill:
-                    agent._thinking_prefill_retries = 0
-                    agent._empty_content_retries = 0
-                # Successful tool execution — reset the post-tool nudge
-                # flag so it can fire again if the model goes empty on
-                # a LATER tool round.
-                agent._post_tool_empty_retried = False
-
-                messages.append(assistant_msg)
-                agent._emit_interim_assistant_message(assistant_msg)
-
-                # Close any open streaming display (response box, reasoning
-                # box) before tool execution begins.  Intermediate turns may
-                # have streamed early content that opened the response box;
-                # flushing here prevents it from wrapping tool feed lines.
-                # Only signal the display callback — TTS (_stream_callback)
-                # should NOT receive None (it uses None as end-of-stream).
-                if agent.stream_delta_callback:
-                    try:
-                        agent.stream_delta_callback(None)
-                    except Exception:
-                        pass
-
+                _record_tool_call_message(agent, assistant_message, finish_reason, messages)
                 agent._execute_tool_calls(assistant_message, messages, effective_task_id, api_call_count)
 
                 if agent._tool_guardrail_halt_decision is not None:
-                    decision = agent._tool_guardrail_halt_decision
                     _turn_exit_reason = "guardrail_halt"
-                    final_response = agent._toolguard_controlled_halt_response(decision)
-                    agent._emit_status(
-                        f"⚠️ Tool guardrail halted {decision.tool_name}: {decision.code}"
-                    )
-                    messages.append({"role": "assistant", "content": final_response})
-                    # Emit the halt message to the client so it's not
-                    # indistinguishable from a crash.  The stream display
-                    # was flushed (callback(None)) before tool execution,
-                    # but the callback is still alive — fire the text
-                    # through it so SSE/TUI clients see the explanation.
-                    if final_response:
-                        agent._safe_print(f"\n{final_response}\n")
-                        if agent.stream_delta_callback:
-                            try:
-                                agent.stream_delta_callback(final_response)
-                                agent.stream_delta_callback(None)
-                            except Exception:
-                                pass
+                    final_response = _halt_on_guardrail(agent, messages)
                     break
 
                 # Reset per-turn retry counters after successful tool
@@ -4562,42 +4915,8 @@ def _run_conversation_inner(
                 if _tc_names == {"execute_code"}:
                     agent.iteration_budget.refund()
                 
-                # Use real token counts from the API response to decide
-                # compression.  prompt_tokens + completion_tokens is the
-                # actual context size the provider reported plus the
-                # assistant turn — a tight lower bound for the next prompt.
-                # Tool results appended above aren't counted yet, but the
-                # threshold (default 50%) leaves ample headroom; if tool
-                # results push past it, the next API call will report the
-                # real total and trigger compression then.
-                #
-                # If last_prompt_tokens is 0 (stale after API disconnect
-                # or provider returned no usage data), fall back to rough
-                # estimate to avoid missing compression.  Without this,
-                # a session can grow unbounded after disconnects because
-                # should_compress(0) never fires.  (#2153)
                 _compressor = agent.context_compressor
-                if _compressor.last_prompt_tokens > 0:
-                    # Only use prompt_tokens — completion/reasoning
-                    # tokens don't consume context window space.
-                    # Thinking models (GLM-5.1, QwQ, DeepSeek R1)
-                    # inflate completion_tokens with reasoning,
-                    # causing premature compression.  (#12026)
-                    _real_tokens = _compressor.last_prompt_tokens
-                elif _compressor.last_prompt_tokens == -1:
-                    # Compression just ran and no API-reported prompt count
-                    # has arrived yet. Avoid treating a schema-heavy rough
-                    # post-compression estimate as real context pressure.
-                    _real_tokens = 0
-                else:
-                    # Include tool schemas — with 50+ tools enabled
-                    # these add 20-30K tokens the messages-only
-                    # estimate misses, which can skip compression
-                    # past the configured threshold (#14695).
-                    _real_tokens = estimate_request_tokens_rough(
-                        messages, tools=agent.tools or None
-                    )
-
+                _real_tokens = _context_tokens(agent, messages)
                 if agent.compression_enabled and _compressor.should_compress(_real_tokens):
                     agent._safe_print("  ⟳ compacting context…")
                     messages, active_system_prompt = _compress_turn(
@@ -4635,262 +4954,12 @@ def _run_conversation_inner(
                 
                 # Check if response only has think block with no actual content after it
                 if not agent._has_content_after_think_block(final_response):
-                    # ── Partial stream recovery ─────────────────────
-                    # If content was already streamed to the user before
-                    # the connection died, use it as the final response
-                    # instead of falling through to prior-turn fallback
-                    # or wasting API calls on retries.
-                    _partial_streamed = (
-                        getattr(agent, "_current_streamed_assistant_text", "") or ""
+                    _ending = _recover_empty_reply(
+                        agent, assistant_message, finish_reason, final_response, messages,
                     )
-                    if agent._has_content_after_think_block(_partial_streamed):
-                        _turn_exit_reason = "partial_stream_recovery"
-                        _recovered = agent._strip_think_blocks(_partial_streamed).strip()
-                        logger.info(
-                            "Partial stream content delivered (%d chars) "
-                            "— using as final response",
-                            len(_recovered),
-                        )
-                        agent._emit_status(
-                            "↻ Stream interrupted — using delivered content "
-                            "as final response"
-                        )
-                        final_response = _recovered
-                        agent._response_was_previewed = True
-                        break
-
-                    # If the previous turn already delivered real content alongside
-                    # HOUSEKEEPING tool calls (e.g. "You're welcome!" + memory save),
-                    # the model has nothing more to say. Use the earlier content
-                    # immediately instead of wasting API calls on retries.
-                    # NOTE: Only use this shortcut when ALL tools in that turn were
-                    # housekeeping (memory, todo, etc.).  When substantive tools
-                    # were called (terminal, search_files, etc.), the content was
-                    # likely mid-task narration ("I'll scan the directory...") and
-                    # the empty follow-up means the model choked — let the
-                    # post-tool nudge below handle that instead of exiting early.
-                    fallback = getattr(agent, '_last_content_with_tools', None)
-                    if fallback and getattr(agent, '_last_content_tools_all_housekeeping', False):
-                        _turn_exit_reason = "fallback_prior_turn_content"
-                        logger.info("Empty follow-up after tool calls — using prior turn content as final response")
-                        agent._emit_status("↻ Empty response after tool calls — using earlier content as final answer")
-                        agent._last_content_with_tools = None
-                        agent._last_content_tools_all_housekeeping = False
-                        agent._empty_content_retries = 0
-                        # Do NOT modify the assistant message content — the
-                        # old code injected "Calling the X tools..." which
-                        # poisoned the conversation history.  Just use the
-                        # fallback text as the final response and break.
-                        final_response = agent._strip_think_blocks(fallback).strip()
-                        agent._response_was_previewed = True
-                        break
-
-                    # ── Post-tool-call empty response nudge ───────────
-                    # The model returned empty after executing tool calls.
-                    # This covers two cases:
-                    #  (a) No prior-turn content at all — model went silent
-                    #  (b) Prior turn had content + SUBSTANTIVE tools (the
-                    #      fallback above was skipped because the content
-                    #      was mid-task narration, not a final answer)
-                    # Instead of giving up, nudge the model to continue by
-                    # appending a user-level hint.  This is the #9400 case:
-                    # weaker models (mimo-v2-pro, GLM-5, etc.) sometimes
-                    # return empty after tool results instead of continuing
-                    # to the next step.  One retry with a nudge usually
-                    # fixes it.
-                    _prior_was_tool = any(
-                        m.get("role") == "tool"
-                        for m in messages[-5:]  # check recent messages
-                    )
-                    # Detect Qwen3/Ollama-style in-content thinking blocks.
-                    # Ollama puts <think> in the content field (not in
-                    # reasoning_content), so _has_structured below would
-                    # miss it.  We check here so thinking-only responses
-                    # after tool calls route to prefill instead of nudge.
-                    _has_inline_thinking = bool(
-                        re.search(
-                            r'<think>|<thinking>|<reasoning>',
-                            final_response or "",
-                            re.IGNORECASE,
-                        )
-                    )
-                    if (
-                        _prior_was_tool
-                        and not getattr(agent, "_post_tool_empty_retried", False)
-                        and not _has_inline_thinking  # thinking model still working — let prefill handle
-                    ):
-                        agent._post_tool_empty_retried = True
-                        # Clear stale narration so it doesn't resurface
-                        # on a later empty response after the nudge.
-                        agent._last_content_with_tools = None
-                        agent._last_content_tools_all_housekeeping = False
-                        logger.info(
-                            "Empty response after tool calls — nudging model "
-                            "to continue processing"
-                        )
-                        agent._buffer_status(
-                            "⚠️ Model returned empty after tool calls — "
-                            "nudging to continue"
-                        )
-                        # Append the empty assistant message first so the
-                        # message sequence stays valid:
-                        #   tool(result) → assistant("(empty)") → user(nudge)
-                        # Without this, we'd have tool → user which most
-                        # APIs reject as an invalid sequence.
-                        _nudge_msg = agent._build_assistant_message(assistant_message, finish_reason)
-                        _nudge_msg["content"] = "(empty)"
-                        _nudge_msg["_empty_recovery_synthetic"] = True
-                        messages.append(_nudge_msg)
-                        messages.append({
-                            "role": "user",
-                            "content": (
-                                "You just executed tool calls but returned an "
-                                "empty response. Please process the tool "
-                                "results above and continue with the task."
-                            ),
-                            "_empty_recovery_synthetic": True,
-                        })
+                    if _ending is None:
                         continue
-
-                    # ── Thinking-only prefill continuation ──────────
-                    # The model produced structured reasoning (via API
-                    # fields) but no visible text content.  Rather than
-                    # giving up, append the assistant message as-is and
-                    # continue — the model will see its own reasoning
-                    # on the next turn and produce the text portion.
-                    # Inspired by clawdbot's "incomplete-text" recovery.
-                    # Also covers Qwen3/Ollama in-content <think> blocks
-                    # (detected above as _has_inline_thinking).
-                    _has_structured = bool(
-                        getattr(assistant_message, "reasoning", None)
-                        or getattr(assistant_message, "reasoning_content", None)
-                        or getattr(assistant_message, "reasoning_details", None)
-                        or _has_inline_thinking
-                    )
-                    if _has_structured and agent._thinking_prefill_retries < 2:
-                        agent._thinking_prefill_retries += 1
-                        logger.info(
-                            "Thinking-only response (no visible content) — "
-                            "prefilling to continue (%d/2)",
-                            agent._thinking_prefill_retries,
-                        )
-                        agent._buffer_status(
-                            f"↻ Thinking-only response — prefilling to continue "
-                            f"({agent._thinking_prefill_retries}/2)"
-                        )
-                        interim_msg = agent._build_assistant_message(
-                            assistant_message, "incomplete"
-                        )
-                        interim_msg["_thinking_prefill"] = True
-                        messages.append(interim_msg)
-                        agent._session_messages = messages
-                        continue
-
-                    # ── Empty response retry ──────────────────────
-                    # Model returned nothing usable.  Retry up to 3
-                    # times before attempting fallback.  This covers
-                    # both truly empty responses (no content, no
-                    # reasoning) AND reasoning-only responses after
-                    # prefill exhaustion — models like mimo-v2-pro
-                    # always populate reasoning fields via OpenRouter,
-                    # so the old `not _has_structured` guard blocked
-                    # retries for every reasoning model after prefill.
-                    _truly_empty = not agent._strip_think_blocks(
-                        final_response
-                    ).strip()
-                    _prefill_exhausted = (
-                        _has_structured
-                        and agent._thinking_prefill_retries >= 2
-                    )
-                    if _truly_empty and (not _has_structured or _prefill_exhausted) and agent._empty_content_retries < 3:
-                        agent._empty_content_retries += 1
-                        logger.warning(
-                            "Empty response (no content or reasoning) — "
-                            "retry %d/3 (model=%s)",
-                            agent._empty_content_retries, agent.model,
-                        )
-                        agent._buffer_status(
-                            f"⚠️ Empty response from model — retrying "
-                            f"({agent._empty_content_retries}/3)"
-                        )
-                        continue
-
-                    # ── Exhausted retries — try fallback provider ──
-                    # Before giving up with "(empty)", attempt to
-                    # switch to the next provider in the fallback
-                    # chain.  This covers the case where a model
-                    # (e.g. GLM-4.5-Air) consistently returns empty
-                    # due to context degradation or provider issues.
-                    if _truly_empty and agent._fallback_chain:
-                        logger.warning(
-                            "Empty response after %d retries — "
-                            "attempting fallback (model=%s, provider=%s)",
-                            agent._empty_content_retries, agent.model,
-                            agent.provider,
-                        )
-                        agent._buffer_status(
-                            "⚠️ Model returning empty responses — "
-                            "switching to fallback provider..."
-                        )
-                        if agent._try_activate_fallback():
-                            agent._empty_content_retries = 0
-                            agent._buffer_status(
-                                f"↻ Switched to fallback: {agent.model} "
-                                f"({agent.provider})"
-                            )
-                            logger.info(
-                                "Fallback activated after empty responses: "
-                                "now using %s on %s",
-                                agent.model, agent.provider,
-                            )
-                            continue
-
-                    # Exhausted retries and fallback chain (or no
-                    # fallback configured).  Fall through to the
-                    # "(empty)" terminal.
-                    # Surface the buffered retry/fallback trace so the
-                    # user can see what was attempted before "(empty)".
-                    agent._flush_status_buffer()
-                    _turn_exit_reason = "empty_response_exhausted"
-                    reasoning_text = agent._extract_reasoning(assistant_message)
-                    agent._drop_trailing_empty_response_scaffolding(messages)
-                    assistant_msg = agent._build_assistant_message(assistant_message, finish_reason)
-                    assistant_msg["content"] = "(empty)"
-                    # This is a user-facing failure sentinel for the gateway,
-                    # not real assistant content. Persisting it makes later
-                    # "continue" turns replay assistant("(empty)") as if it
-                    # were a meaningful model response, which can keep long
-                    # tool-heavy sessions stuck in empty-response loops.
-                    assistant_msg["_empty_terminal_sentinel"] = True
-                    messages.append(assistant_msg)
-
-                    if reasoning_text:
-                        reasoning_preview = reasoning_text[:500] + "..." if len(reasoning_text) > 500 else reasoning_text
-                        logger.warning(
-                            "Reasoning-only response (no visible content) "
-                            "after exhausting retries and fallback. "
-                            "Reasoning: %s", reasoning_preview,
-                        )
-                        agent._emit_status(
-                            "⚠️ Model produced reasoning but no visible "
-                            "response after all retries. Returning empty."
-                        )
-                    else:
-                        logger.warning(
-                            "Empty response (no content or reasoning) "
-                            "after %d retries. No fallback available. "
-                            "model=%s provider=%s",
-                            agent._empty_content_retries, agent.model,
-                            agent.provider,
-                        )
-                        agent._emit_status(
-                            "❌ Model returned no content after all retries"
-                            + (" and fallback attempts." if agent._fallback_chain else
-                               ". No fallback providers configured.")
-                        )
-
-                    final_response = "(empty)"
-                    failed = True
+                    final_response, _turn_exit_reason, failed = _ending
                     break
                 
                 # Reset retry counter/signature on successful content

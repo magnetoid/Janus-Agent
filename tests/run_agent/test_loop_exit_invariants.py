@@ -555,3 +555,46 @@ def test_gives_up_when_the_request_stays_too_large(turn, error, compress, compre
     assert len(t.sent) == requests
     assert_well_formed(t.result["messages"])
     assert_reports_why_and_where(t.result)
+
+
+# ---------------------------------------------------------------------------
+# Replies the loop cannot use
+# ---------------------------------------------------------------------------
+
+def test_interrupt_while_waiting_after_an_invalid_reply(turn):
+    agents = []
+
+    def wait(*args, **kwargs):  # the reply is rejected, the wait begins
+        agents[0].interrupt("stop")
+        return 5
+
+    invalid = SimpleNamespace(choices=None, model="m", usage=None)
+    t = turn(call(command="ls"), invalid, say("not asked for"), prepare=agents.append,
+             patches=(patch("agent.conversation_loop.jittered_backoff", side_effect=wait),))
+    assert t.result["interrupted"] is True and t.result["completed"] is False
+    assert "during retry" in t.result["final_response"]
+    assert len(t.sent) == 2  # not asked again
+    assert_rules(t)
+
+
+def test_unknown_tool_is_refused_and_ends_the_turn_the_third_time(turn):
+    ran = []
+    t = turn(*[call("no_such_thing_at_all", n=i) for i in range(3)], say("not asked for"),
+             tool=lambda agent, name, args: ran.append(name) or OK)
+    assert t.result["partial"] is True and t.result["completed"] is False
+    assert "no_such_thing_at_all" in t.result["error"]
+    assert len(t.sent) == 3 and ran == []
+    assert "no_such_thing_at_all" in t.sent[1][-1]["content"]  # the model is told
+    assert_rules(t)
+
+
+def test_text_given_with_housekeeping_is_the_answer_when_nothing_follows(turn):
+    housekeeping = call("skill_manage", action="list")
+    housekeeping.choices[0].message.content = "You're welcome!"
+    t = turn(housekeeping, say(""), say("not asked for"),
+             prepare=lambda agent: agent.valid_tool_names.add("skill_manage"))
+    assert t.result["final_response"] == "You're welcome!"
+    assert t.result["turn_exit_reason"].startswith("fallback_prior_turn_content")
+    assert t.result["failed"] is False
+    assert len(t.sent) == 2
+    assert_rules(t)
