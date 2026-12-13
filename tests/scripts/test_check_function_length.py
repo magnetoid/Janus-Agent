@@ -2,6 +2,7 @@
 long ones from before the rule can only get shorter."""
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -94,6 +95,16 @@ def test_tests_and_other_folders_are_not_checked(repo):
     repo.write(_function("long_test", 300), "tests/test_a.py")
     repo.write(_function("long_skill", 300), "skills/s/run.py")
     assert repo.check()[0] == 0
+
+
+def test_every_shipped_package_is_checked(repo):
+    settings = tomllib.loads((SCRIPT.parents[1] / "pyproject.toml").read_text(encoding="utf-8"))
+    patterns = settings["tool"]["setuptools"]["packages"]["find"]["include"]
+    packages = {pattern.split(".")[0] for pattern in patterns} - {"plugins"}
+    for package in packages:
+        repo.write(_function("long", 201), f"{package}/a.py")
+    out = repo.check()[1]
+    assert {package for package in packages if f"{package}/a.py::long" not in out} == set()
 
 
 def test_this_repository_passes():

@@ -20,7 +20,7 @@ from pathlib import Path
 from typing import Iterator
 
 LIMIT = 200
-FOLDERS = ("agent", "cron", "gateway", "janus_cli", "tools", "tui_gateway")
+FOLDERS = ("acp_adapter", "agent", "cron", "gateway", "janus_cli", "providers", "tools", "tui_gateway")
 KNOWN = "scripts/long_functions.txt"
 
 

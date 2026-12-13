@@ -1,5 +1,7 @@
 # Functions over 200 lines from before scripts/check_function_length.py.
 # Only remove lines here (--prune does it). Split a new long function instead.
+acp_adapter/server.py::JanusACPAgent.prompt
+acp_adapter/tools.py::build_tool_start
 agent/agent_init.py::init_agent
 agent/agent_runtime_helpers.py::invoke_tool
 agent/agent_runtime_helpers.py::switch_model
