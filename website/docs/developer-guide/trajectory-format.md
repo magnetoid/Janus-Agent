@@ -216,15 +216,14 @@ preventing Arrow schema mismatch errors during dataset loading.
 
 ## Controlling Trajectory Saving
 
-In the CLI, trajectory saving is controlled by:
+There is no `config.yaml` key for it. Pass `--save-trajectories` when you run the
+agent directly:
 
-```yaml
-# config.yaml
-agent:
-  save_trajectories: true  # default: false
+```bash
+python run_agent.py --save-trajectories --query="your question here"
 ```
 
-Or via the `--save-trajectories` flag. When the agent initializes with
+From Python, pass `save_trajectories=True` to `AIAgent`. When the agent initializes with
 `save_trajectories=True`, the `_save_trajectory()` method is called at the end
 of each conversation turn.
 

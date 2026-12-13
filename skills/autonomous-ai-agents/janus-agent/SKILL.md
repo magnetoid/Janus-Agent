@@ -944,7 +944,7 @@ All handlers must return JSON strings. Use `get_janus_home()` for paths, never h
 
 1. Add `CommandDef` to `COMMAND_REGISTRY` in `janus_cli/commands.py`
 2. Add handler in `cli.py` → `process_command()`
-3. (Optional) Add gateway handler in `gateway/run.py`
+3. (Optional) Add gateway handler in `gateway/runner.py`
 
 All consumers (help text, autocomplete, Telegram menu, Slack mapping) derive from the central registry automatically.
 

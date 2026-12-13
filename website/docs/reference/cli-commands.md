@@ -275,6 +275,7 @@ Subcommands:
 | `obligations` | Show replies the gateway still **owes** a platform. Every final reply and cron result is journaled to `state.db` before it is sent (the *delivery ledger*); anything not acknowledged — gateway restarted mid-reply, platform stalled — is replayed with backoff by the running gateway. `--replay` sends the undelivered rows now without a gateway, `--all` includes delivered rows, `--json` for scripts. Disable journaling with `gateway.delivery_ledger: false`. |
 | `install` | Install as a systemd (Linux) or launchd (macOS) background service. |
 | `uninstall` | Remove the installed service. |
+| `migrate-legacy` | Linux: stop and remove `janus.service` units left by old installs. `--dry-run` only lists them. |
 | `setup` | Interactive messaging-platform setup. |
 
 Options:
@@ -323,6 +324,7 @@ Subcommands:
 | `list` | Print the registry of supported servers. Pass `--installed-only` to skip missing ones. |
 | `install <id>` | Eagerly install one server's binary. |
 | `install-all` | Install every server with a known auto-install recipe. |
+| `install-all --include-manual` | Also try the servers that normally need a manual install. |
 | `restart` | Tear down running clients so the next edit re-spawns. |
 | `which <id>` | Print the resolved binary path for one server. |
 
@@ -460,6 +462,10 @@ Diagnose and (optionally) rewrite the active `config.yaml` to replace references
 | Subcommand | Description |
 |------------|-------------|
 | `xai` | Scan `config.yaml` for references to xAI models scheduled for retirement on May 15, 2026 and (with `--apply`) rewrite them in-place to the official replacements per the xAI migration guide. Defaults to dry-run. |
+| `hermes` | Import an older `~/.hermes` install. |
+| `claude-code` | Import Claude Code's `CLAUDE.md`, auto-memory, skills, commands and MCP servers. |
+| `codex` | Import Codex's `AGENTS.md`, skills and MCP servers. |
+| `cursor` | Import Cursor's MCP servers. Its project rules are read while Janus runs. |
 
 Common flags for migration subcommands:
 
@@ -507,6 +513,10 @@ On-demand vulnerability scan against [OSV.dev](https://osv.dev). Covers the Janu
 | `--skip-venv` | off | Skip scanning the Janus Python venv. |
 | `--skip-plugins` | off | Skip scanning plugin requirements files. |
 | `--skip-mcp` | off | Skip scanning pinned MCP servers in `config.yaml`. |
+| `--posture-only` | off | Only check your Janus settings; skip the vulnerability scan. |
+| `--no-posture` | off | Skip the settings check. |
+| `--fix` | off | Correct the risky settings the check finds. `--dry-run` shows them first. |
+| `--set-budget-caps` | off | With `--fix`, also set spend caps. |
 
 
 ## `janus logout`
@@ -585,6 +595,7 @@ Multi-profile, multi-project collaboration board. Each install can host many boa
 | `boards switch <slug>` / `boards use` | Persist `<slug>` as the active board (writes `~/.janus/kanban/current`). |
 | `boards show` / `boards current` | Print the currently-active board's name, DB path, and task counts. |
 | `boards rename <slug> "<name>"` | Change a board's display name. Slug is immutable. |
+| `boards set-default-workdir <slug> [path]` | Set the default workspace folder for a board's tasks. Leave out the path to clear it. |
 | `boards rm <slug>` | Archive (default) or hard-delete a board. `--delete` skips the archive step. Archived boards move to `boards/_archived/<slug>-<ts>/`. Refused for `default`. |
 | `create "<title>"` | Create a new task on the active board. Flags: `--body`, `--assignee`, `--parent` (repeatable), `--workspace scratch\|worktree\|dir:<path>`, `--tenant`, `--priority`, `--triage`, `--idempotency-key`, `--max-runtime`, `--max-retries`, `--skill` (repeatable). |
 | `list` / `ls` | List tasks on the active board. Filter with `--mine`, `--assignee`, `--status`, `--tenant`, `--archived`, `--json`. |
@@ -1064,6 +1075,9 @@ Subcommands:
 | `snapshot` | Export/import skill configurations. |
 | `tap` | Manage custom skill sources. |
 | `config` | Interactive enable/disable configuration for skills by platform. |
+| `list --enabled-only` | List only the skills that are on. |
+| `repair-official <name>` | Repair the records of an official optional skill (`all` for every one). `--restore` also replaces missing or changed copies, after backing them up. |
+| `graph` | Show how skills depend on each other and which drafts are ready to be promoted. |
 
 Common examples:
 
@@ -1213,6 +1227,9 @@ Subcommands:
 | `off` | Disable external provider (built-in only). |
 | `log` | Browse the daily memory journal (`--date YYYY-MM-DD`, `--days N`). With `--digest`, show the sleep-cycle digest from `memories/DREAMS.md` instead (`--cycles N`, default 5; 0 = all). |
 | `lint` | Read-only report of contradicted, duplicate, stale or doubtful-origin built-in memory entries. Flags: `--target memory\|user\|all`, `--offline` (no model call), `--stale-days N`, `--json`, `--strict` (exit 1 on findings). Origin and staleness checks need `memory.provenance: true`. |
+| `recall <query>` | Show the memory entries and journal history that fit a query (`-n N`, default 5). |
+| `mine` | Draw lasting facts from a past session into memory (`--session ID`, default: the latest CLI session). |
+| `reset` | Erase built-in memory. `--target memory` or `user` erases only one file. Asks first unless you pass `--yes`. |
 
 :::info Provider-specific subcommands
 When an external memory provider is active, it may register its own top-level `janus <provider>` command for provider-specific management (e.g. `janus honcho` when Honcho is active). Inactive providers do not expose their subcommands. Run `janus --help` to see what's currently wired in.
@@ -1284,6 +1301,8 @@ Unified plugin management — general plugins, memory providers, and context eng
 | `enable <name>` | Enable a disabled plugin. |
 | `disable <name>` | Disable a plugin without removing it. |
 | `list` (alias: `ls`) | List installed plugins with enabled/disabled status. |
+| `list --enabled` / `--user` / `--no-bundled` | Narrow the list. `--json` and `--plain` print it for scripts. |
+| `trust <name>` | Accept a plugin's changed code after you have reviewed it. Needed when [`security.plugin_integrity`](./settings.md#security) is `block`. |
 
 Provider plugin selections are saved to `config.yaml`:
 - `memory.provider` — active memory provider (empty = built-in only)
@@ -1302,6 +1321,7 @@ janus tools [--summary]
 | Option | Description |
 |--------|-------------|
 | `--summary` | Print the current enabled-tools summary and exit. |
+| `post-setup <key>` | Run the install step of one tool backend, such as `agent_browser`, `piper` or `cua_driver`, without the menus. |
 
 Without `--summary`, this launches the interactive per-platform tool configuration UI.
 
@@ -1348,17 +1368,22 @@ Subcommands:
 | `prune` | Delete old sessions. |
 | `stats` | Show session-store statistics. |
 | `rename <session-id> <title>` | Set or change a session title. |
+| `optimize` | Free disk space by compacting the session database. No data is removed. |
 
 ## `janus insights`
 
 ```bash
-janus insights [--days N] [--source platform]
+janus insights [--days N] [--source platform] [--usage | --learning | --thinking] [--json]
 ```
 
 | Option | Description |
 |--------|-------------|
 | `--days <n>` | Analyze the last `n` days (default: 30). |
 | `--source <platform>` | Filter by source such as `cli`, `telegram`, or `discord`. |
+| `--usage` | Only tokens, costs and activity. |
+| `--learning` | Only what the learning loop did. |
+| `--thinking` | Failed and repeated tool calls, refused commands, and cron jobs that repeat an earlier run's failure. |
+| `--json` | Print the report as JSON. |
 
 ## `janus usage`
 
@@ -1478,6 +1503,9 @@ Manage profiles — multiple isolated Janus instances, each with its own config,
 | `install <source> [--name N] [--alias] [--force] [-y]` | Install a profile distribution from a git URL or local directory. |
 | `update <name> [--force-config] [-y]` | Re-pull a distribution; preserves user data (memories, sessions, auth). |
 | `info <name>` | Show a profile's distribution manifest (version, requirements, source). |
+| `bind <name>` | Use this profile whenever you start Janus in the current directory. |
+| `here` | Show which profile is bound to the current directory. |
+| `unbind` | Remove the current directory's binding. |
 
 Examples:
 
@@ -1585,10 +1613,10 @@ These commands drive the learning loop described in the README: lessons, sleep-t
 ### `janus sleep`
 
 ```bash
-janus sleep [--now] [--dry-run] {status,pause,unpause}
+janus sleep [--now] [--dry-run] {status,pause,unpause,undo}
 ```
 
-Sleep-time consolidation of memory and lessons. `--now` runs a cycle immediately and `--dry-run` shows what a cycle would do without changing anything. `status` shows the last run and the schedule, and `pause` / `unpause` stop or resume the automatic schedule.
+Sleep-time consolidation of memory and lessons. `--now` runs a cycle immediately and `--dry-run` shows what a cycle would do without changing anything. `status` shows the last run and the schedule, and `pause` / `unpause` stop or resume the automatic schedule. `undo` lists past cycles, and `undo <cycle>` takes back what one of them changed.
 
 ### `janus evals`
 
@@ -1601,8 +1629,9 @@ Eval specs are YAML files (a prompt plus deterministic checks against the respon
 | `init` | Scaffold an example spec. |
 | `results` | Show the most recent saved results. |
 | `trend` | Run the suite and record a learning-curve point. |
-| `gate` | Exit non-zero if the suite regressed (for CI or cron). |
+| `gate` | Exit non-zero if the suite regressed (for CI or cron). `--fail-closed` also fails when there is no history to compare with. |
 | `horizon` | METR-style time-horizon KPI over the trend points. |
+| `learning` | Measure what a sleep cycle's learning gains on tasks it has not seen. Runs the agent many times, so it costs accordingly. |
 | `ab` | A/B the suite. `ab <flag>` compares a feature flag on vs. off. `ab --set key=value` (repeatable) compares your config with the overrides, each run in a fresh home; `--trials`, `--filter`, `--path` and `--bundled` pick the runs. |
 
 ### `janus self-improve`

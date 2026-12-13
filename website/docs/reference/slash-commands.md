@@ -9,7 +9,7 @@ description: "Complete reference for interactive CLI and messaging slash command
 Janus has two slash-command surfaces, both driven by a central `COMMAND_REGISTRY` in `janus_cli/commands.py`:
 
 - **Interactive CLI slash commands** — dispatched by `cli.py`, with autocomplete from the registry
-- **Messaging slash commands** — dispatched by `gateway/run.py`, with help text and platform menus generated from the registry
+- **Messaging slash commands** — dispatched by `gateway/runner.py`, with help text and platform menus generated from the registry
 
 Installed skills are also exposed as dynamic slash commands on both surfaces. That includes bundled skills like `/plan`, which opens plan mode and saves markdown plans under `.janus/plans/` relative to the active workspace/backend working directory.
 

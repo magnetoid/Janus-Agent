@@ -177,7 +177,6 @@ const sidebars: SidebarsConfig = {
                     'user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-claude-code',
                     'user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-codex',
                     'user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-janus-agent',
-                    'user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-kanban-codex-lane',
                     'user-guide/skills/bundled/autonomous-ai-agents/autonomous-ai-agents-opencode',
                   ],
                 },
@@ -804,6 +803,7 @@ const sidebars: SidebarsConfig = {
           label: 'Configuration Reference',
           items: [
             'reference/environment-variables',
+            'reference/settings',
             'reference/mcp-config-reference',
             'reference/model-catalog',
           ],

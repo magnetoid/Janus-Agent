@@ -9,7 +9,7 @@ sidebar_position: 3
 
 Janus runs natively on Windows 10 and Windows 11 — no WSL, no Cygwin, no Docker. This page is the deep dive: what works natively, what's WSL-only, what the installer actually does, and the Windows-specific knobs you might need to touch.
 
-If you just want to install, the one-liner on the [landing page](/) or [Installation page](../getting-started/installation#windows-native-powershell) is all you need. Come back here when something surprises you.
+If you just want to install, the one-liner on the [landing page](/) or [Installation page](../getting-started/installation#windows-native) is all you need. Come back here when something surprises you.
 
 :::tip Want WSL instead?
 If you prefer a real POSIX environment (for the dashboard's embedded terminal, `fork` semantics, Linux-style file watchers, etc.), see the **[Windows (WSL2) Guide](./windows-wsl-quickstart.md)**. Both coexist cleanly: native data lives under `%LOCALAPPDATA%\janus`, WSL data lives under `~/.janus`.
@@ -17,13 +17,13 @@ If you prefer a real POSIX environment (for the dashboard's embedded terminal, `
 
 ## Quick install
 
-[Download the Janus Desktop installer](https://github.com/magnetoid/Janus-Agent) from our website and run it.
-
-Or, for a command-line only install, open **PowerShell** (or Windows Terminal) and run:
+Open **PowerShell** (or Windows Terminal) and run:
 
 ```powershell
 iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
+
+To use the [desktop app](./desktop.md) as well, run `janus desktop` after the install. The first start builds the app on your machine.
 
 No admin rights required. The installer goes to `%LOCALAPPDATA%\janus\` and adds `janus` to your **User PATH** — open a new terminal after it finishes.
 
@@ -113,7 +113,7 @@ The installer sets `JANUS_GIT_BASH_PATH` explicitly so fresh PowerShell sessions
 
 Python's default stdio on Windows uses the console's active code page (usually cp1252 or cp437). Janus's banner, slash-command list, tool feed, Rich panels, and skill descriptions all contain Unicode. Without intervention, any of that crashes with `UnicodeEncodeError: 'charmap' codec can't encode character…`.
 
-The fix is in `janus_cli/stdio.py::configure_windows_stdio()`, called early in every entry point (`cli.py::main`, `janus_cli/main.py::main`, `gateway/run.py::main`). It:
+The fix is in `janus_cli/stdio.py::configure_windows_stdio()`, called early in every entry point (`cli.py::main`, `janus_cli/main.py::main`, `gateway/runner.py::main`). It:
 
 1. Flips the console code page to CP_UTF8 (65001) via `kernel32.SetConsoleCP` / `SetConsoleOutputCP`.
 2. Reconfigures `sys.stdout` / `sys.stderr` / `sys.stdin` to UTF-8 with `errors='replace'`.
@@ -288,7 +288,7 @@ You hit a shebang-script invocation that bypassed the `.cmd` shim. Janus resolve
 Your download of `install.ps1` picked up a UTF-8 BOM. The `irm | iex` form strips BOMs automatically; `[scriptblock]::Create((irm ...))` does not. Re-run with the simple `irm | iex` form, or download the script manually and save it without a BOM via `[IO.File]::WriteAllText($path, $text, (New-Object Text.UTF8Encoding $false))`.
 
 **Gateway won't stay running after restart.**
-Check `janus gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN JanusGateway /V /FO LIST` to see the task's failure reason, or fall back to the Startup-folder path by uninstalling and reinstalling with `JANUS_GATEWAY_FORCE_STARTUP=1`.
+Check `janus gateway status` — it merges the schtasks entry, the Startup-folder shortcut (if used), and the live PID. If schtasks is registered but not running, group policy may be blocking `ONLOGON` triggers. Run `schtasks /Query /TN JanusGateway /V /FO LIST` to see the task's failure reason. If `schtasks` is refused during `janus gateway install`, Janus uses the Startup folder by itself.
 
 **`/edit` still does nothing after setting `$env:EDITOR`.**
 You set it in the current process only; close and reopen the shell, or set it at User scope in System Properties → Environment Variables. Verify with `echo $env:EDITOR` in a new PowerShell window.

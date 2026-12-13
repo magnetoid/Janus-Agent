@@ -8,7 +8,7 @@ description: "Authoritative reference for Janus built-in tools, grouped by tools
 
 This page documents Janus' built-in tools, grouped by toolset. Availability varies by platform, credentials, and enabled toolsets.
 
-**Quick counts (current registry):** ~71 tools — 10 browser tools (core) + 2 CDP-gated browser tools, 4 file tools, 4 Home Assistant tools, 2 terminal tools, 2 web tools, 5 Feishu tools, 7 Spotify tools (registered by the bundled `spotify` plugin), 5 Yuanbao tools, 9 kanban tools (registered when the kanban dispatcher spawns the agent), 2 Discord tools, and a handful of standalone tools (`memory`, `clarify`, `delegate_task`, `execute_code`, `cronjob`, `session_search`, `skill_view`/`skill_manage`/`skills_list`, `text_to_speech`, `image_generate`, `video_generate`, `vision_analyze`, `video_analyze`, `mixture_of_agents`, `send_message`, `todo`, `computer_use`, `process`).
+Janus ships about 85 built-in tools. Which ones the agent sees depends on the platform, your credentials and the enabled toolsets. Run `janus tools --summary` to see yours.
 
 :::tip MCP Tools
 In addition to built-in tools, Janus can load tools dynamically from MCP servers. MCP tools appear with the prefix `mcp_<server>_` (e.g., `mcp_github_create_issue` for the `github` MCP server). See [MCP Integration](/user-guide/features/mcp) for configuration.
@@ -28,6 +28,8 @@ In addition to built-in tools, Janus can load tools dynamically from MCP servers
 | `browser_snapshot` | Get a text-based snapshot of the current page's accessibility tree. Returns interactive elements with ref IDs (like @e1, @e2) for browser_click and browser_type. full=false (default): compact view with interactive elements. full=true: comp… | — |
 | `browser_type` | Type text into an input field identified by its ref ID. Clears the field first, then types the new text. Requires browser_navigate and browser_snapshot to be called first. | — |
 | `browser_vision` | Take a screenshot of the current page and analyze it with vision AI. Use this when you need to visually understand what's on the page - especially useful for CAPTCHAs, visual verification challenges, complex layouts, or when the text snaps… | — |
+| `browser_fill_credential` | Sign in on the open page with a login saved in your password manager. The agent never sees the password, and you approve each site. | — |
+| `pagemem_remember` | Save the steps that worked on a website, so Janus can reuse them on the next visit. Passwords are removed. | — |
 
 ## `browser` toolset (CDP-gated tools)
 
@@ -50,6 +52,12 @@ These two tools live in the `browser` toolset but only register when a Chrome De
 |------|-------------|----------------------|
 | `execute_code` | Run a Python script that can call Janus tools programmatically. Use this when you need 3+ tool calls with processing logic between them, need to filter/reduce large tool outputs before they enter your context, need conditional branching (… | — |
 
+## `consensus` toolset
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `consensus` | Answer a prompt with the right-cost model: cheap for simple work, strong for hard work, several together for the hardest. See [Consensus](../user-guide/features/consensus.md). | — |
+
 ## `cronjob` toolset
 
 | Tool | Description | Requires environment |
@@ -61,6 +69,9 @@ These two tools live in the `browser` toolset but only register when a Chrome De
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
 | `delegate_task` | Spawn one or more subagents to work on tasks in isolated contexts. Each subagent gets its own conversation, terminal session, and toolset. Only the final summary is returned -- intermediate tool results never enter your context window. TWO… | — |
+| `list_children` | List the subagents that are running now. | — |
+| `steer_child` | Send a running subagent a new instruction. | — |
+| `stop_child` | Stop a running subagent. | — |
 
 ## `feishu_doc` toolset
 
@@ -137,6 +148,11 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`JANUS
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
 | `memory` | Save important information to persistent memory that survives across sessions. Your memory appears in your system prompt at session start -- it's how you remember things about the user and your environment between conversations. WHEN TO SA… | — |
+| `recall_memory` | Find the memory entries and journal history that fit a query. | — |
+| `recall_lessons` | Recall lessons from past failures on similar tasks. | — |
+| `pin_agreement` | Pin a decision made in this conversation, so a long session does not drift from it. | — |
+| `recall_agreements` | Read back the agreements pinned in this conversation. | — |
+| `propose_plan` | Show a step-by-step plan and wait for your approval before acting. Offered only when Plan mode is on. | — |
 
 ## `messaging` toolset
 
@@ -149,6 +165,14 @@ Registered when the agent is either (a) spawned by the kanban dispatcher (`JANUS
 | Tool | Description | Requires environment |
 |------|-------------|----------------------|
 | `mixture_of_agents` | Route a hard problem through multiple frontier LLMs collaboratively. Makes 5 API calls (4 reference models + 1 aggregator) with maximum reasoning effort — use sparingly for genuinely difficult problems. Best for: complex math, advanced alg… | OPENROUTER_API_KEY |
+| `deep_reason` | Solve a hard problem in rounds: plan, try, criticise, try again. Makes several model calls. | — |
+| `deliberate` | Argue both sides of a contested question, then rule on it. Says so when the answer depends on the point of view. | — |
+
+## `rag` toolset
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `search_corpus` | Search a folder you registered with `janus corpus add` and return passages with file and line. Offered only when a corpus is registered. | — |
 
 ## `session_search` toolset
 

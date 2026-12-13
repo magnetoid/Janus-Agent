@@ -28,7 +28,8 @@ Full lifecycle, event bridge, and approval flow: [ACP Internals](./acp-internals
 
 ```bash
 janus acp                  # serve ACP on stdio
-janus acp --bootstrap      # print install snippet for an ACP-capable IDE
+janus acp --check          # verify the ACP dependencies, then exit
+janus acp --setup          # choose a provider and model for ACP sign-in
 ```
 
 ---

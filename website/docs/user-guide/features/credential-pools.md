@@ -196,7 +196,7 @@ This means subagents benefit from the same rate-limit resilience as the parent, 
 
 ## Thread Safety
 
-The credential pool uses a threading lock for all state mutations (`select()`, `mark_exhausted_and_rotate()`, `try_refresh_current()`, `mark_used()`). This ensures safe concurrent access when the gateway handles multiple chat sessions simultaneously.
+The credential pool uses a threading lock for all state mutations (`select()`, `mark_exhausted_and_rotate()`, `try_refresh_current()`). This ensures safe concurrent access when the gateway handles multiple chat sessions simultaneously.
 
 ## Architecture
 

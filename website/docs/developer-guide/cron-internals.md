@@ -15,7 +15,7 @@ The cron subsystem provides scheduled task execution — from simple one-shot de
 | `cron/jobs.py` | Job model, storage, atomic read/write to `jobs.json` |
 | `cron/scheduler.py` | Scheduler loop — due-job detection, execution, repeat tracking |
 | `tools/cronjob_tools.py` | Model-facing `cronjob` tool registration and handler |
-| `gateway/run.py` | Gateway integration — cron ticking in the long-running loop |
+| `gateway/runner.py` | Gateway integration — cron ticking in the long-running loop |
 | `janus_cli/cron.py` | CLI `janus cron` subcommands |
 
 ## Scheduling Model
@@ -102,7 +102,7 @@ tick()
 
 ### Gateway Integration
 
-In gateway mode, the scheduler runs in a dedicated background thread (`_start_cron_ticker` in `gateway/run.py`) that calls `scheduler.tick()` every 60 seconds alongside message handling.
+In gateway mode, the scheduler runs in a dedicated background thread (`_start_cron_ticker` in `gateway/runner.py`) that calls `scheduler.tick()` every 60 seconds alongside message handling.
 
 In CLI mode, cron jobs only fire when `janus cron` commands are run or during active CLI sessions.
 

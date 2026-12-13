@@ -14,7 +14,7 @@ description: "Janus Agent 内部结构——主要子系统、执行路径、数
 ┌─────────────────────────────────────────────────────────────────────┐
 │                        Entry Points                                  │
 │                                                                      │
-│  CLI (cli.py)    Gateway (gateway/run.py)    ACP (acp_adapter/)     │
+│  CLI (cli.py)    Gateway (gateway/runner.py) ACP (acp_adapter/)     │
 │  Batch Runner    API Server                  Python Library          │
 └──────────┬──────────────┬───────────────────────┬───────────────────┘
            │              │                       │
@@ -33,7 +33,7 @@ description: "Janus Agent 内部结构——主要子系统、执行路径、数
 │  │ Compression  │  │ 3 API Modes  │  │ Tool Registry│               │
 │  │ & Caching    │  │ chat_compl.  │  │ (registry.py)│               │
 │  │              │  │ codex_resp.  │  │ 70+ tools    │               │
-│  │              │  │ anthropic    │  │ 28 toolsets  │               │
+│  │              │  │ anthropic    │  │ many toolsets  │               │
 │  └──────────────┘  └──────────────┘  └──────────────┘               │
 └─────────┴─────────────────┴─────────────────┴───────────────────────┘
            │                                    │
@@ -52,7 +52,7 @@ description: "Janus Agent 内部结构——主要子系统、执行路径、数
 
 ```text
 janus-agent/
-├── run_agent.py              # AIAgent — 核心对话循环（大文件）
+├── run_agent.py              # AIAgent — 初始化、公共方法与转发（大文件）
 ├── cli.py                    # JanusCLI — 交互式终端 UI（大文件）
 ├── model_tools.py            # 工具发现、schema 收集、分发
 ├── toolsets.py               # 工具分组与平台预设
@@ -61,6 +61,8 @@ janus-agent/
 ├── batch_runner.py           # 批量轨迹生成
 │
 ├── agent/                    # Agent 内部模块
+│   ├── conversation_loop.py  # 对话循环本身（大文件）
+│   ├── tool_executor.py      # 执行一轮中的工具调用
 │   ├── prompt_builder.py     # 系统 prompt 组装
 │   ├── context_engine.py     # ContextEngine ABC（可插拔）
 │   ├── context_compressor.py # 默认引擎——有损摘要压缩
@@ -109,7 +111,8 @@ janus-agent/
 │   └── environments/         # 终端后端（local、docker、ssh、modal、daytona、singularity）
 │
 ├── gateway/                  # 消息平台 gateway
-│   ├── run.py                # GatewayRunner——消息分发（大文件）
+│   ├── runner.py             # GatewayRunner——消息分发（大文件）
+│   ├── run.py                # runner.py 的简短启动器
 │   ├── session.py            # SessionStore——对话持久化
 │   ├── delivery.py           # 出站消息投递
 │   ├── pairing.py            # DM 配对授权

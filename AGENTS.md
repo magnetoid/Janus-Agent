@@ -23,19 +23,21 @@ entry points you'll actually edit.
 
 ```
 janus-agent/
-├── run_agent.py          # AIAgent class — core conversation loop (~12k LOC)
+├── run_agent.py          # AIAgent class — setup, public methods, forwarders (~5k LOC)
 ├── model_tools.py        # Tool orchestration, discover_builtin_tools(), handle_function_call()
 ├── toolsets.py           # Toolset definitions, _JANUS_CORE_TOOLS list
-├── cli.py                # JanusCLI class — interactive CLI orchestrator (~11k LOC)
+├── cli.py                # JanusCLI class — interactive CLI orchestrator (~17k LOC)
 ├── janus_state.py       # SessionDB — SQLite session store (FTS5 search)
 ├── janus_constants.py   # get_janus_home(), display_janus_home() — profile-aware paths
 ├── janus_logging.py     # setup_logging() — agent.log / errors.log / gateway.log (profile-aware)
 ├── batch_runner.py       # Parallel batch processing
 ├── agent/                # Agent internals (provider adapters, memory, caching, compression, etc.)
+│   ├── conversation_loop.py  # The conversation loop itself (~6k LOC)
+│   └── tool_executor.py      # Runs the tool calls of one turn
 ├── janus_cli/           # CLI subcommands, setup wizard, plugins loader, skin engine
 ├── tools/                # Tool implementations — auto-discovered via tools/registry.py
 │   └── environments/     # Terminal backends (local, docker, ssh, modal, daytona, singularity)
-├── gateway/              # Messaging gateway — run.py + session.py + platforms/
+├── gateway/              # Messaging gateway — runner.py (run.py only launches it) + session.py + platforms/
 │   ├── platforms/        # Adapter per platform (telegram, discord, slack, whatsapp,
 │   │                     #   homeassistant, signal, matrix, mattermost, email, sms,
 │   │                     #   dingtalk, wecom, weixin, feishu, qqbot, bluebubbles,
@@ -60,7 +62,7 @@ janus-agent/
 ├── cron/                 # Scheduler — jobs.py, scheduler.py
 ├── scripts/              # run_tests.sh, release.py, auxiliary scripts
 ├── website/              # Docusaurus docs site
-└── tests/                # Pytest suite (~17k tests across ~900 files as of May 2026)
+└── tests/                # Pytest suite (about 1,500 files as of December 2026)
 ```
 
 **User config:** `~/.janus/config.yaml` (settings), `~/.janus/.env` (API keys only).

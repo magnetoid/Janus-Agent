@@ -98,7 +98,7 @@ janus chat [flags]
   -q, --query TEXT          Single query, non-interactive
   -m, --model MODEL         Model (e.g. anthropic/claude-sonnet-4)
   -t, --toolsets LIST       Comma-separated toolsets
-  --provider PROVIDER       Force provider (openrouter, anthropic, xai, etc.)
+  --provider PROVIDER       Force provider (openrouter, anthropic, etc.)
   -v, --verbose             Verbose output
   -Q, --quiet               Suppress banner, spinner, tool previews
   --checkpoints             Enable filesystem checkpoints (/rollback)
@@ -119,7 +119,7 @@ janus config env-path      Print .env path
 janus config check         Check for missing/outdated config
 janus config migrate       Update config with new options
 janus auth                 Interactive credential manager
-janus auth add PROVIDER    Add OAuth or API-key credential (e.g. anthropic, openai-codex, qwen-oauth)
+janus auth add PROVIDER    Add OAuth or API-key credential (e.g. openai-codex, qwen-oauth)
 janus auth list            List stored credentials
 janus auth remove PROVIDER Remove a stored credential
 janus doctor [--fix]       Check dependencies and config
@@ -963,7 +963,7 @@ All handlers must return JSON strings. Use `get_janus_home()` for paths, never h
 
 1. Add `CommandDef` to `COMMAND_REGISTRY` in `janus_cli/commands.py`
 2. Add handler in `cli.py` → `process_command()`
-3. (Optional) Add gateway handler in `gateway/run.py`
+3. (Optional) Add gateway handler in `gateway/runner.py`
 
 All consumers (help text, autocomplete, Telegram menu, Slack mapping) derive from the central registry automatically.
 

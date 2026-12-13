@@ -535,7 +535,7 @@ await self.handle_message(event)
 2. **`load_gateway_config()`** — 添加 token 环境变量映射条目：`Platform.NEWPLAT: "NEWPLAT_TOKEN"`
 3. **`_apply_env_overrides()`** — 将所有 `NEWPLAT_*` 环境变量映射到配置
 
-### 4. Gateway Runner（`gateway/run.py`）
+### 4. Gateway Runner（`gateway/runner.py`）
 
 五个接触点：
 

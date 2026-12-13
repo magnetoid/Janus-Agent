@@ -45,44 +45,30 @@ The self-improving AI agent built by [Cloud Industry](https://cloud-industry.com
       textDecoration: "none",
     }}
   >
-    Download Desktop
-  </a>
-  <a
-    href="https://github.com/magnetoid/Janus-Agent"
-    style={{
-      display: "inline-block",
-      padding: "0.6rem 1.2rem",
-      border: "1px solid rgba(255,215,0,0.2)",
-      borderRadius: "8px",
-      textDecoration: "none",
-    }}
-  >
     View on GitHub
   </a>
 </div>
 
 ## Install
 
-### Windows or macOS
-
-To easily install the command-line and desktop applications, [download the Janus Desktop installer](https://github.com/magnetoid/Janus-Agent) from our website and run it.
-
-### Without Janus Desktop:
-
-For a command-line only install without Janus Desktop, run:
-
-#### Linux / macOS / WSL2 / Android (Termux)
+### Linux / macOS / WSL2 / Android (Termux)
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 ```
 
-#### Windows (native)
+### Windows (native)
 
 Run in powershell:
 
 ```powershell
 iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
+```
+
+If you also want the [desktop app](/user-guide/desktop), run this after the install. The first start builds the app on your machine, so it takes a few minutes:
+
+```bash
+janus desktop
 ```
 
 See the full **[Installation Guide](/getting-started/installation)** for what the installer does, the per-user vs root layout, and Windows-specific notes.
@@ -125,7 +111,7 @@ It's not a coding copilot tethered to an IDE or a chatbot wrapper around a singl
 - **Open standard skills** — Compatible with [agentskills.io](https://agentskills.io). Skills are portable, shareable, and community-contributed via the Skills Hub
 - **Full web control** — Search, extract, browse, vision, image generation, TTS
 - **MCP support** — Connect to any MCP server for extended tool capabilities
-- **Research-ready** — Batch processing, trajectory export, RL training with Atropos. Built by [Cloud Industry](https://cloud-industry.com)
+- **Research-ready** — Batch processing and trajectory export. Built by [Cloud Industry](https://cloud-industry.com)
 
 ## For LLMs and coding agents
 

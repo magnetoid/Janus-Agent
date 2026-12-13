@@ -6,7 +6,7 @@ description: "Detailed walkthrough of AIAgent execution, API modes, tools, callb
 
 # Agent Loop Internals
 
-The core orchestration engine is `run_agent.py`'s `AIAgent` class — a large file that handles everything from prompt assembly to tool dispatch to provider failover.
+The core orchestration engine is the `AIAgent` class in `run_agent.py`. The loop itself is in `agent/conversation_loop.py`, and the tool calls of a turn run in `agent/tool_executor.py`. `AIAgent.run_conversation()` forwards to the loop.
 
 ## Core Responsibilities
 
@@ -70,7 +70,7 @@ run_conversation()
      - chat_completions: OpenAI format as-is
      - codex_responses: convert to Responses API input items
      - anthropic_messages: convert via anthropic_adapter.py
-  6. Inject ephemeral prompt layers (budget warnings, context pressure)
+  6. Inject ephemeral prompt layers (recalled memory, plugin context)
   7. Apply prompt caching markers if on Anthropic
   8. Make interruptible API call (_interruptible_api_call)
   9. Parse response:

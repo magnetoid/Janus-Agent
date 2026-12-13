@@ -16,7 +16,7 @@ Janus 拥有一个共享的 provider 运行时解析器，用于以下场景：
 
 主要实现：
 
-- `janus_cli/runtime_provider.py` — 凭据解析，`_resolve_custom_runtime()`
+- `janus_cli/runtime_provider.py` — 凭据解析，`resolve_runtime_provider()`
 - `janus_cli/auth.py` — provider 注册表，`resolve_provider()`
 - `janus_cli/model_switch.py` — 共享 `/model` 切换流水线（CLI + gateway）
 - `agent/auxiliary_client.py` — 辅助模型路由
@@ -180,7 +180,7 @@ Janus 支持配置回退 provider 链——一个按顺序尝试的 `(provider, 
 
 4. **配置流程**：
    - CLI：`cli.py` 读取 `CLI_CONFIG["fallback_model"]` → 传递给 `AIAgent(fallback_model=...)`
-   - Gateway：`gateway/run.py._load_fallback_model()` 读取 `config.yaml` → 传递给 `AIAgent`
+   - Gateway：`gateway/runner.py._load_fallback_model()` 读取 `config.yaml` → 传递给 `AIAgent`
    - 验证：`provider` 和 `model` 键均须非空，否则回退被禁用
 
 ### 不支持回退的场景

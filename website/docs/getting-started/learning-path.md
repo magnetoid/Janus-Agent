@@ -24,7 +24,7 @@ If you haven't installed Janus Agent yet, begin with the [Installation guide](/g
 |---|---|---|---|
 | **Beginner** | Get up and running, have basic conversations, use built-in tools | [Installation](/getting-started/installation) → [Quickstart](/getting-started/quickstart) → [CLI Usage](/user-guide/cli) → [Configuration](/user-guide/configuration) | ~1 hour |
 | **Intermediate** | Set up messaging bots, use advanced features like memory, cron jobs, and skills | [Sessions](/user-guide/sessions) → [Messaging](/user-guide/messaging) → [Tools](/user-guide/features/tools) → [Skills](/user-guide/features/skills) → [Memory](/user-guide/features/memory) → [Cron](/user-guide/features/cron) | ~2–3 hours |
-| **Advanced** | Build custom tools, create skills, train models with RL, contribute to the project | [Architecture](/developer-guide/architecture) → [Adding Tools](/developer-guide/adding-tools) → [Creating Skills](/developer-guide/creating-skills) → [Contributing](/developer-guide/contributing) | ~4–6 hours |
+| **Advanced** | Build custom tools, create skills, generate training data, contribute to the project | [Architecture](/developer-guide/architecture) → [Adding Tools](/developer-guide/adding-tools) → [Creating Skills](/developer-guide/creating-skills) → [Contributing](/developer-guide/contributing) | ~4–6 hours |
 
 ## By Use Case
 
@@ -94,19 +94,15 @@ For most custom tool creation, start with plugins. The [Adding Tools](/developer
 page is for built-in Janus core development, not the usual user/custom-tool path.
 :::
 
-### "I want to train models"
+### "I want to make training data"
 
-Use reinforcement learning to fine-tune model behavior with Janus Agent's RL training pipeline (powered by [Atropos](https://github.com/ImbaLabs/atropos)).
+Run many prompts at once and save the full conversations, tool calls included. Janus does not train models itself: you take the files to a training tool of your choice.
 
 1. [Quickstart](/getting-started/quickstart)
 2. [Configuration](/user-guide/configuration)
-3. [Atropos RL Environments](https://github.com/ImbaLabs/atropos) (external)
-4. [Provider Routing](/user-guide/features/provider-routing)
-5. [Architecture](/developer-guide/architecture)
-
-:::tip
-RL training works best when you already understand the basics of how Janus Agent handles conversations and tool calls. Run through the Beginner path first if you're new.
-:::
+3. [Batch Processing](/user-guide/features/batch-processing)
+4. [Trajectory Format](/developer-guide/trajectory-format)
+5. [Provider Routing](/user-guide/features/provider-routing)
 
 ### "I want to use it as a Python library"
 

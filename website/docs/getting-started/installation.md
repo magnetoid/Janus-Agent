@@ -9,25 +9,22 @@ description: "Install Janus Agent on Linux, macOS, WSL2, native Windows, or Andr
 Get Janus Agent up and running in under two minutes!
 
 ## Quick Install
-### With the Janus Desktop installer on macOS or Windows (recommended)
-To easily install the command-line and desktop applications, [download the Janus Desktop installer](https://github.com/magnetoid/Janus-Agent) from our website and run it.
-
-### Without Janus Desktop:
-For a command-line only install without Janus Desktop, run:
-
-#### Linux / macOS / WSL2 / Android (Termux)
+### Linux / macOS / WSL2 / Android (Termux)
 ```bash
 curl -fsSL https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh | bash
 ```
 
-#### Windows (native)
+### Windows (native)
 
 Run in powershell:
 ```powershell
 iex (irm https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.ps1)
 ```
 
-If you want to install & run Janus Desktop after a command-line only install, simply run
+### Desktop app
+
+To use the [desktop app](/user-guide/desktop), run this after the install. The first start builds the app on your machine, so it takes a few minutes:
+
 ```bash
 janus desktop
 ```
