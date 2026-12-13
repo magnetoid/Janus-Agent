@@ -389,6 +389,19 @@ def test_dashboard_login_drops_stale_duplicate_pool_entries(monkeypatch):
     assert [e.source for e in pool.items] == ["loopback_pkce"]
 
 
+def test_repeated_anthropic_login_keeps_one_pool_entry(tmp_path, monkeypatch):
+    """With the real pool: each dashboard login replaces the one before."""
+    from agent.credential_pool import load_pool
+    from janus_cli import web_server as ws
+
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    monkeypatch.setattr("agent.anthropic_adapter._JANUS_OAUTH_FILE", tmp_path / "oauth.json")
+    for token in ("first", "second"):
+        ws._save_anthropic_oauth_creds(token, "refresh", 4102444800000)
+    entries = [e for e in load_pool("anthropic").entries() if "dashboard_pkce" in e.source]
+    assert [e.access_token for e in entries] == ["second"]
+
+
 def test_unknown_pkce_provider_rejected_cleanly():
     """A future PKCE provider without an explicit branch must NOT silently route to Anthropic.
 

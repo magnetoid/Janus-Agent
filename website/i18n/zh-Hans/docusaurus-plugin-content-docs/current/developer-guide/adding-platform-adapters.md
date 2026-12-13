@@ -669,7 +669,8 @@ async def _handle_callback(self, request):
 from gateway.status import acquire_scoped_lock, release_scoped_lock
 
 async def connect(self):
-    if not acquire_scoped_lock("newplat", self._token):
+    acquired, _owner = acquire_scoped_lock("newplat", self._token)
+    if not acquired:
         logger.error("Token already in use by another profile")
         return False
     # ... 连接

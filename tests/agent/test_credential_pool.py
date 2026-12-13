@@ -2478,3 +2478,20 @@ def test_codex_oauth_nonterminal_refresh_does_not_quarantine(tmp_path, monkeypat
     tokens = auth_payload["providers"]["openai-codex"].get("tokens", {})
     assert tokens.get("access_token") == "old-access-token"
     assert tokens.get("refresh_token") == "old-refresh-token"
+
+
+def test_remove_entry_by_id(tmp_path, monkeypatch):
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "janus"))
+    _write_auth_store(tmp_path, {"version": 1, "credential_pool": {"openrouter": [
+        {"id": name, "label": name, "auth_type": "api_key", "priority": position,
+         "source": "manual", "access_token": f"key-{name}"}
+        for position, name in enumerate(("one", "two", "three"))
+    ]}})
+    from agent.credential_pool import load_pool
+
+    removed = load_pool("openrouter").remove_entry("two")
+    assert removed is not None and removed.id == "two"
+    pool = load_pool("openrouter")
+    assert [entry.id for entry in pool.entries()] == ["one", "three"]
+    assert pool.remove_entry("no-such-id") is None
+    assert len(pool.entries()) == 2

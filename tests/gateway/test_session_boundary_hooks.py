@@ -536,3 +536,20 @@ async def test_a_finalized_session_kept_in_use_is_finalized_after_a_restart(tmp_
     restarted.session_store._loaded = False  # load sessions.json like a fresh gateway
 
     assert "sess-kept" in await _watcher_pass(restarted, _at(4, 2, days=1))
+
+
+@pytest.mark.asyncio
+@patch("janus_cli.plugins.invoke_hook")
+async def test_reset_learns_from_the_old_session(_mock_invoke_hook, monkeypatch):
+    """/new hands the old conversation to auto-mining (which checks its own switches)."""
+    runner = _make_runner()
+    runner._session_db = MagicMock()
+    runner._session_db.get_messages_as_conversation.return_value = [{"role": "user", "content": "hi"}]
+    mined = []
+    monkeypatch.setattr("agent.auto_mine.maybe_automine", lambda messages, **kwargs: mined.append((messages, kwargs)))
+
+    await runner._handle_reset_command(_make_event("/new"))
+
+    [(messages, kwargs)] = mined
+    assert messages[0]["content"] == "hi"
+    assert kwargs["session_id"] == "sess-old"
