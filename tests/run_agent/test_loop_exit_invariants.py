@@ -557,6 +557,20 @@ def test_gives_up_when_the_request_stays_too_large(turn, error, compress, compre
     assert_reports_why_and_where(t.result)
 
 
+@pytest.mark.parametrize("base_url, hinted", [
+    ("https://models.inference.ai.azure.com/v1", True),
+    ("https://proxy.test/models.inference.ai.azure.com/v1", False),
+])
+def test_github_models_hint_is_for_that_host_only(turn, base_url, hinted):
+    def refuse(agent):
+        agent.base_url, agent._vprint = base_url, MagicMock()
+        return PAYLOAD
+
+    t = turn(refuse, **_compressing(_cannot))
+    shown = " ".join(str(c.args[0]) for c in t.agent._vprint.call_args_list)
+    assert ("GitHub Models free tier" in shown) is hinted
+
+
 # ---------------------------------------------------------------------------
 # Replies the loop cannot use
 # ---------------------------------------------------------------------------
@@ -654,3 +668,43 @@ def test_notice_and_plugin_text_reach_the_user(turn):
     assert seen["post_llm_call"]["assistant_response"] == reply
     assert seen["on_session_end"]["completed"] is True
     assert seen["pre_llm_call"]["turn_id"] == seen["on_session_end"]["turn_id"]
+
+
+# ---------------------------------------------------------------------------
+# Reasoning that was cut off, and a crash between a call and its result
+# ---------------------------------------------------------------------------
+
+CUT_OFF = "<REASONING_SCRATCHPAD>half a thought"
+
+
+def test_cut_off_reasoning_is_asked_again(turn):
+    t = turn(call(command="ls"), say(CUT_OFF), say("Done."))
+    assert t.result["final_response"] == "Done."
+    assert t.sent[2] == t.sent[1]  # the broken reply is not kept
+    assert_rules(t)
+
+
+def test_cut_off_reasoning_ends_the_turn_the_third_time(turn):
+    t = turn(call(command="ls"), *[say(CUT_OFF)] * 3, say("not asked for"))
+    assert t.result["partial"] is True and t.result["completed"] is False
+    assert "REASONING_SCRATCHPAD" in t.result["error"]
+    assert len(t.sent) == 4
+    assert_well_formed(t.result["messages"])
+
+
+def test_crash_between_tool_calls_leaves_none_unanswered(turn):
+    def prepare(agent):
+        real = agent._execute_tool_calls
+
+        def crash_once(assistant_message, messages, *args):
+            agent._execute_tool_calls = real
+            first = assistant_message.tool_calls[0]
+            messages.append({"role": "tool", "tool_call_id": first.id, "content": "ok"})
+            raise RuntimeError("lost the terminal")
+
+        agent._execute_tool_calls = crash_once
+
+    t = turn(calls(("terminal", {"command": "a"}), ("web_search", {"query": "b"})), say("Done."), prepare=prepare)
+    assert t.result["final_response"] == "Done."
+    assert "lost the terminal" in t.sent[1][-1]["content"]
+    assert_rules(t)
