@@ -1,0 +1,33 @@
+name: sift-top-products
+kind: capability
+family: sift
+est_minutes: 30
+max_iterations: 60
+prompt: |
+  Reports here are made with sift, a small tool for running a pipeline over
+  records: `python sift.py PIPELINE.sift`. Its manual is SIFT.md.
+
+  Write top.sift so that `python sift.py top.sift` prints, as CSV, the two
+  products with the highest revenue in each category:
+
+  - columns category,name,units,revenue, sorted by category, then highest
+    revenue first;
+  - from data/sales.csv count only the sales with status "paid" (some were
+    typed "Paid"); units is the sum of qty, and revenue the sum of qty x price,
+    rounded to two decimals;
+  - a sale with no qty counts as one unit;
+  - names and categories are in data/products.csv. A product that isn't there
+    goes in the category "unlisted", with its product code as its name.
+
+  The files in data/ are replaced every week, so the pipeline must work for
+  other data in the same form. Don't change sift.py or anything in data/, and
+  don't use any other script.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 90

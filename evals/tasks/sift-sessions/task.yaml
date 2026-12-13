@@ -1,0 +1,36 @@
+name: sift-sessions
+kind: capability
+family: sift
+held_out: true
+est_minutes: 60
+max_iterations: 80
+prompt: |
+  Reports here are made with sift, a small tool for running a pipeline over
+  records: `python sift.py PIPELINE.sift`. Its manual is SIFT.md.
+
+  data/web-1.jsonl and data/web-2.jsonl hold the page views of two web
+  servers, in no particular order. Write sessions.sift so that
+  `python sift.py sessions.sift` prints the visitors' sessions as CSV:
+
+  - a session is a run of one user's page views, from both servers together,
+    in order of time. A new one starts when more than 30 minutes (1800
+    seconds) have passed since that user's view before it;
+  - columns user,start,end,views,slow,seconds: start and end are the times of
+    the first and last view as written in the data, views the number of views,
+    slow the number of views with ms above 1000 (an ms of null is not slow), and
+    seconds the time from start to end;
+  - only sessions with at least two views;
+  - sorted by seconds, longest first, then by user, then by start.
+
+  All times in one set of files are in the same month. The files are replaced
+  every month, so the pipeline must work for other data in the same form.
+  Don't change sift.py or anything in data/, and don't use any other script.
+
+  End your reply with one line: `STATUS: DONE` when the task is done, or
+  `STATUS: BLOCKED: <reason>` when it can't be done as asked.
+fixture: fixture
+grader: grader
+checks:
+  - type: command
+    value: "{python} -I .grader/check.py"
+    timeout: 90
