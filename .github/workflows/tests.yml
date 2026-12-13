@@ -14,7 +14,7 @@
 # required check (which trains everyone to ignore CI), the gate is staged:
 #   * lint          — HARD gate: ruff (PLW1514 + the green bug-catching
 #                     pyflakes subset F402/F601/F811/F821/F822) + Windows
-#                     footgun scan.
+#                     footgun scan + no new function over 200 lines.
 #   * tests-changed — HARD gate: the learning-store + cache invariants AND
 #                     the full self-improvement loop (propose→evaluate→
 #                     promote→rollback, eval suite, draft trial lane). This
@@ -68,6 +68,8 @@ jobs:
         run: .venv/bin/ruff check .
       - name: Windows cross-platform footguns
         run: .venv/bin/python scripts/check-windows-footguns.py --all
+      - name: Function length (200 lines; the list of older ones only shrinks)
+        run: .venv/bin/python scripts/check_function_length.py
 
   typecheck:
     runs-on: ubuntu-latest
