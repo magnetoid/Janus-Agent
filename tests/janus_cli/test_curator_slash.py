@@ -1,6 +1,11 @@
 """`/curator` from a chat: output comes back as text, and nobody can answer a
 prompt."""
 
+import contextlib
+import io
+import sys
+import threading
+
 import pytest
 
 import janus_cli.curator as curator_cli
@@ -41,8 +46,50 @@ def test_output_is_returned_not_printed(monkeypatch, capsys):
 
 
 def test_no_arguments_means_status(monkeypatch):
-    monkeypatch.setattr(curator_cli, "_cmd_status", lambda args: print("the status") or 0)
+    def status(_args):
+        curator_cli._echo("the status")
+
+    monkeypatch.setattr(curator_cli, "_cmd_status", status)
     assert curator_cli.run_slash("") == "the status"
+
+
+def test_a_running_review_cannot_leave_the_streams_replaced(monkeypatch):
+    """The review thread redirects the process streams itself and outlives the
+    command. If the command did so too, the thread would put the command's
+    buffer back as ``sys.stdout`` for good."""
+    from agent import curator
+
+    started, finish, threads = threading.Event(), threading.Event(), []
+
+    def review():
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            started.set()
+            finish.wait(10)
+
+    def start(**_kwargs):
+        threads.append(threading.Thread(target=review))
+        threads[0].start()
+        started.wait(10)
+        return {}
+
+    monkeypatch.setattr(curator, "is_enabled", lambda: True)
+    monkeypatch.setattr(curator, "run_curator_review", start)
+    before = sys.stdout, sys.stderr
+    try:
+        assert "background" in curator_cli.run_slash("run")
+    finally:
+        finish.set()
+        threads[0].join()
+        after = sys.stdout, sys.stderr
+        sys.stdout, sys.stderr = before
+    assert after == before
+
+
+def test_help_is_returned_not_printed(capsys):
+    assert "rollback" in curator_cli.run_slash("--help")
+    assert "--days" in curator_cli.run_slash("prune --help")
+    printed = capsys.readouterr()
+    assert printed.out == "" and printed.err == ""
 
 
 def test_prune_without_yes_lists_and_changes_nothing(idle_skills):
