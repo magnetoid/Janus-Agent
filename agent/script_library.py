@@ -113,9 +113,10 @@ def render() -> str:
 
 
 def _is_long_inline_python(command: Any) -> bool:
-    if not isinstance(command, str) or not _INLINE_RE.search(command):
+    found = _INLINE_RE.search(command) if isinstance(command, str) else None
+    if found is None:
         return False
-    code = command[_INLINE_RE.search(command).end():]
+    code = command[found.end():]
     return sum(1 for line in code.splitlines() if line.strip()) > _MIN_LINES
 
 
