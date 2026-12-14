@@ -134,6 +134,8 @@ janus update          # 更新到最新版本
 | **任务时长** | 能可靠完成的最长任务。 | `janus evals horizon` |
 | **回归检查** | 行为变差时立即失败，供 CI 或定时任务使用。 | `janus evals gate` |
 | **检查后才算完成** | 接受"完成"之前先看证据，例如最近一次测试结果。 | `janus config set completion.mode enforce` |
+| **由你定义"完成"** | 用每个项目自己的测试命令判断工作是否完成。默认关闭。[指南（英文）](website/docs/user-guide/features/checked-work.md) | `janus done-when confirm make test` |
+| **脚本库** | 保存并检查自己写的 Python 脚本，以后的会话直接使用，不再重写。默认关闭。[指南（英文）](website/docs/user-guide/features/script-library.md) | `janus config set scripts.library true` |
 | **精力浪费在哪里** | 显示失败和重复的工具调用，以及重复旧错误的定时任务。 | `janus insights --thinking` |
 | **A/B 测试** | 用两种设置运行相同的任务并比较结果。会产生模型费用。 | `janus evals ab` |
 | **修复自己的错误** | 在本地分支上为自身的错误编写测试和修复，从不推送。 | `janus contribute` |

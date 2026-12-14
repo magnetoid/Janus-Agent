@@ -22,7 +22,7 @@ janus config set display.resume_exchanges 20
 | `agent.environment_probe` | `true` | Tells the model about unusual Python setups on this machine, such as a missing `pip`. Costs nothing when all is normal. |
 | `agent.environment_hint` | empty | Your own description of the environment, added to the system prompt. `JANUS_ENVIRONMENT_HINT` overrides it. |
 | `agent.environment_card` | `false` | Remembers, per folder, the test and build commands that worked, and tells the next session there. Local terminal only. |
-| `scripts.library` | `false` | Lists the scripts saved in the `scripts` folder of the Janus home when a session starts, and tells the agent to save long inline Python there instead of retyping it. A script saved there is checked without running it: whether it parses, says what it does and has `--help`. A script whose last run failed is marked in the list until it works again or is changed. Local terminal only. |
+| `scripts.library` | `false` | Lists the scripts saved in the `scripts` folder of the Janus home when a session starts, and tells the agent to save long inline Python there instead of retyping it. A script saved there is checked without running it: whether it parses, says what it does and has `--help`. A script whose last run failed is marked in the list until it works again or is changed. Local terminal only. See [Script library](../user-guide/features/script-library.md). |
 | `agent.service_tier` | empty | Processing tier asked of the provider. `/fast` changes it. |
 
 ## Messaging gateway
@@ -47,6 +47,7 @@ janus config set display.resume_exchanges 20
 | Setting | Default | What it does |
 |---|---|---|
 | `terminal.headless_backend` | `auto` | Where unattended commands run (cron, kanban). `auto` = Docker if it is available, otherwise your normal backend. `inherit` = always your normal backend. |
+| `terminal.modal_mode` | `auto` | Has no effect in this version. Older setups may still have it. |
 | `tool_output.compaction.html_to_markdown` | `true` | Shortens HTML in tool results to plain Markdown. |
 | `tool_output.compaction.strip_data_uris` | `true` | Replaces embedded images and fonts with a short note. |
 | `tool_output.compaction.collapse_repeats` | `true` | Folds repeated identical lines. |
@@ -71,7 +72,7 @@ Janus tells the model when it repeats a call that failed or led nowhere. It can 
 
 ## Checking the work
 
-See [Goals](../user-guide/features/goals.md) for how these fit together.
+See [Checked work](../user-guide/features/checked-work.md) for the `completion` settings and [Goals](../user-guide/features/goals.md) for the `goals` settings.
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -194,7 +195,7 @@ Start with `janus learning enable`. These settings are for tuning.
 | `stt.elevenlabs.tag_audio_events` | `false` | Marks sounds such as laughter. |
 | `stt.elevenlabs.diarize` | `false` | Marks who is speaking. |
 
-## Cron, kanban and logs
+## Cron, kanban, sessions and logs
 
 | Setting | Default | What it does |
 |---|---|---|
@@ -203,3 +204,4 @@ Start with `janus learning enable`. These settings are for tuning.
 | `kanban.worker_log_backup_count` | `1` | Old worker logs to keep. |
 | `logging.max_size_mb` | `5` | Size at which a Janus log starts a new file. |
 | `logging.backup_count` | `3` | Old log files to keep. |
+| `sessions.write_json_snapshots` | `false` | Also writes each session to `sessions/session_<id>.json` after every turn. Only for other programs that read these files; they can take a lot of disk space. |

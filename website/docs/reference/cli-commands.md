@@ -88,7 +88,7 @@ janus [global-options] <command> [subcommand/options]
 | `janus evals` | Run, trend, gate, and A/B the YAML eval suite. See [Evals](../user-guide/features/evals.md). |
 | `janus self-improve` | Review, approve, promote, reject, or roll back the agent's eval-gated proposals for its own skills and prompts. |
 | `janus contribute` | Let Janus fix one of its own bugs on a local branch for you to review. See [below](#janus-contribute). |
-| `janus done-when` | Show, confirm (`confirm [command]`) or take back (`forget`) the test command that says work in the current folder is done. Used with `completion.done_when_from_env`. |
+| `janus done-when` | Show, confirm (`confirm [command]`) or take back (`forget`) the test command that says work in the current folder is done. Used with `completion.done_when_from_env`. See [Checked work](../user-guide/features/checked-work.md). |
 | `janus consensus` | Inspect or exercise cost-tiered model routing. See [Consensus](../user-guide/features/consensus.md). |
 | `janus models` | Ranked models per task category, and web research to refresh the ranking. |
 | `janus persona` | Per-persona success rates and a recommendation. |

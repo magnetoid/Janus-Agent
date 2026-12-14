@@ -130,6 +130,8 @@ goals:
   max_hours: 0
 ```
 
+To have a test command decide whether the work is done, see [Checked work](./checked-work.md).
+
 ### Choosing the judge model
 
 The judge uses the `goal_judge` auxiliary task. By default it resolves to your main model (see [Auxiliary Models](/user-guide/configuration#auxiliary-models)). If you want to route the judge to a cheap fast model to keep costs down, add an override:
