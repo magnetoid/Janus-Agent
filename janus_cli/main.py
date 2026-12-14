@@ -13023,7 +13023,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "acp", "auth", "backup", "bundles", "checkpoints", "claw", "completion",
         "computer-use",
         "config", "consensus", "contribute", "cron", "curator", "dashboard", "debug", "doctor",
-        "dump", "evals", "fallback", "gateway", "hooks", "import", "insights", "usage",
+        "done-when", "dump", "evals", "fallback", "gateway", "hooks", "import", "insights", "usage",
         "gui", "desktop", "kanban", "logout", "logs", "lsp", "mcp", "memory", "migrate",
         "model", "pairing", "plugins", "postinstall", "profile", "proxy",
         "prompt-size",
@@ -15417,6 +15417,22 @@ def _register_evals_command(subparsers):
         _register_evals_cli(evals_parser)
     except Exception as _exc:
         logging.getLogger(__name__).debug("evals CLI wiring failed: %s", _exc)
+
+
+def _register_done_when_command(subparsers):
+    """Add `janus done-when` to the command line."""
+    done_when_parser = subparsers.add_parser(
+        "done-when",
+        help="Show or confirm the test command that says work in this directory is done",
+        description=(
+            "With completion.done_when_from_env on, the test command that worked most often in a directory "
+            "must pass before work there counts as done. Run this in that directory to see the command, "
+            "to confirm it as yours, or to name another."
+        ),
+    )
+    from janus_cli.done_when import register_cli as _register_done_when_cli
+
+    _register_done_when_cli(done_when_parser)
 
 
 def _register_contribute_command(subparsers):
@@ -18279,6 +18295,7 @@ def main():
     _register_curator_command(subparsers)
     _register_evals_command(subparsers)
     _register_contribute_command(subparsers)
+    _register_done_when_command(subparsers)
     _register_consensus_command(subparsers)
     _register_memory_command(subparsers)
     _register_aspire_command(subparsers)

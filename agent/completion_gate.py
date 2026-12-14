@@ -35,15 +35,28 @@ def drop_unanswered(messages: List[Any]) -> None:
 
 
 def user_criteria() -> List[Any]:
-    """The commands the user wants to see pass before work counts as done (``completion.done_when``)."""
+    """The commands that must pass before work counts as done.
+
+    ``completion.done_when``; without it, and with ``completion.done_when_from_env``
+    on, the directory's own test command, which is the user's only once confirmed.
+    """
     try:
         from agent.verifier import Criterion, clean_commands
         from janus_cli.config import load_config
 
-        commands = (load_config().get("completion") or {}).get("done_when")
-        return [Criterion(command, "user", True) for command in clean_commands(commands)]
+        config = load_config().get("completion") or {}
+        commands = clean_commands(config.get("done_when"))
+        if commands or config.get("done_when_from_env") is not True:
+            return [Criterion(command, "user", True) for command in commands]
+        from agent.environment_card import criterion
+
+        found = criterion()  # the test command that worked in this directory before
+        if found is None:
+            return []
+        command, confirmed = found
+        return [Criterion(command, "user" if confirmed else "agent", True)]
     except Exception as exc:
-        logger.warning("completion gate: completion.done_when could not be read: %s", exc)
+        logger.warning("completion gate: the criteria could not be read: %s", exc)
         return []
 
 

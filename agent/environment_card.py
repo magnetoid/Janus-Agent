@@ -143,3 +143,93 @@ def render() -> str:
     if not best:
         return ""
     return "Commands that worked in this directory in earlier sessions:\n" + "\n".join(f"  `{c}`" for c in best)
+
+
+# ── The directory's test command, as what "done" means there ───────────────
+# ``completion.done_when_from_env``. The card's own pick is the agent's: work
+# checked against it is never learned from as a success. Confirmed by the
+# user (``janus done-when confirm``), it counts as theirs.
+
+
+def confirmed_path() -> Path:
+    from janus_constants import get_janus_home
+
+    return get_janus_home() / "learning" / "confirmed_checks.json"
+
+
+def _runs_tests(command: Any) -> bool:
+    """One plain command that runs the tests."""
+    from agent.check_commands import check_runs
+
+    return _is_plain(command) and any(run.kind == "tests" for run in check_runs(command, 0))
+
+
+def check_command() -> str:
+    """The test command that worked here most often; empty when the card has none."""
+    if not enabled() or (here := _here()) is None:
+        return ""
+    known = {c: n for c, n in _load().get(str(here), {}).items() if _runs_tests(c)}
+    return min(known, key=lambda c: (-known[c], c), default="")
+
+
+def _load_confirmed() -> Dict[str, str]:
+    try:
+        data = json.loads(confirmed_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {where: c for where, c in (data.items() if isinstance(data, dict) else ()) if isinstance(c, str)}
+
+
+def confirmed() -> str:
+    """The test command the user confirmed for this directory; empty when there is none."""
+    if (here := _here()) is None:
+        return ""
+    command = _load_confirmed().get(str(here), "")
+    return command if _runs_tests(command) else ""
+
+
+def confirm(command: Optional[str] = None) -> str:
+    """Make ``command``, or the card's pick, the user's own criterion here. Raises ValueError when it can't be."""
+    here = _here()
+    if here is None:
+        raise ValueError("this is not a project directory on a local terminal")
+    command = (command or "").strip() if command is not None else check_command()
+    if not command:
+        raise ValueError("no test command is known for this directory yet; name one")
+    if not _runs_tests(command):
+        raise ValueError(f"not one plain test command: {command!r}")
+    from agent.store_lock import atomic_write_text, locked_store
+
+    path = confirmed_path()
+    with locked_store(path):
+        data = _load_confirmed()
+        data.pop(str(here), None)
+        data[str(here)] = command
+        atomic_write_text(path, json.dumps(dict(list(data.items())[-_MAX_PLACES:]), indent=1))
+    return command
+
+
+def forget() -> bool:
+    """Take back the confirmation for this directory; False when there was none."""
+    here = _here()
+    if here is None:
+        return False
+    from agent.store_lock import atomic_write_text, locked_store
+
+    path = confirmed_path()
+    with locked_store(path):
+        data = _load_confirmed()
+        if data.pop(str(here), None) is None:
+            return False
+        atomic_write_text(path, json.dumps(data, indent=1))
+    return True
+
+
+def criterion() -> Optional[tuple]:
+    """``(command, confirmed)`` for this directory, or None. Needs the card to be on."""
+    if not enabled():
+        return None
+    if command := confirmed():
+        return command, True
+    command = check_command()
+    return (command, False) if command else None

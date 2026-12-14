@@ -77,6 +77,7 @@ See [Goals](../user-guide/features/goals.md) for how these fit together.
 | `completion.mode` | `off` | Checks whether work that claims to be done really is. `advise` = tell you. `enforce` = also send the agent back to fix it. |
 | `completion.max_verify_rounds` | `1` | How often `enforce` may send it back. |
 | `completion.done_when` | `[]` | Commands that must pass before work counts as done, for example `["make test"]`. |
+| `completion.done_when_from_env` | `false` | Without `done_when`: the test command that worked most often in the folder must pass. Needs `agent.environment_card`. Confirm the command with `janus done-when confirm`, or nothing is learned from it. |
 | `completion.judge` | `false` | Also ask a second model, where there are criteria to check. |
 | `goals.verified_judge` | `false` | Let the check decide before the goal judge is asked. Needs `completion.mode`. |
 | `goals.replan` | `false` | After two turns that fail the same way, ask another model what to try instead. Needs `completion.mode`. |
