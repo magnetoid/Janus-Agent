@@ -36,8 +36,8 @@ _MAX_NOTES = 2  # per session
 _MAX_CHECKED = 500_000  # bytes of a script that is checked when saved
 _JUST_SAVED = 300  # seconds
 _SUFFIXES = (".py", ".sh")
-# The arguments of each tool that can save a file, and say which.
-_SAVES = {"write_file": ("path",), "patch": ("path", "patch"), "terminal": ("command",), "execute_code": ("code",)}
+_SAVES = ("write_file", "patch", "terminal", "execute_code")
+_PATCHED_RE = re.compile(r"^\*\*\*\s*(?:Update|Add|Move)\s+File:\s*(.+)$", re.MULTILINE)
 
 _NAME_RE = re.compile(r"[A-Za-z0-9][\w.\-]*\Z", re.ASCII)
 _TEXT_RE = re.compile(r"[\w .,:;()/'+%\-]+\Z")
@@ -202,26 +202,53 @@ def _lacks(path: Path) -> List[str]:
     return found
 
 
-def _just_saved(tool_name: str, args: Dict[str, Any]) -> List[Path]:
-    """The scripts in the library this call names and that changed a moment ago."""
-    text = "\n".join(str(args.get(key) or "") for key in _SAVES.get(tool_name, ()))
-    if not any(suffix in text for suffix in _SUFFIXES):
-        return []
-    found = []
+def _named_paths(tool_name: str, args: Dict[str, Any]) -> List[str]:
+    """The files a file tool was told to write."""
+    if tool_name == "patch" and args.get("mode") == "patch":
+        return [found.split("->")[-1].strip() for found in _PATCHED_RE.findall(str(args.get("patch") or ""))]
+    return [str(args.get("path") or "")]
+
+
+def _names_library(text: str, task_id: str) -> bool:
+    """Whether a command or code works in the scripts folder: it names the folder, or runs inside it."""
+    from tools.file_tools import _resolve_base_dir, _resolve_path_for_task
+
+    folder = scripts_dir().resolve()
+    if str(scripts_dir()) in text or str(folder) in text or _resolve_base_dir(task_id) == folder:
+        return True
+    for word in re.findall(r"[^\s'\"`;&|()<>=,]+", text):
+        if folder.name in word:
+            path = _resolve_path_for_task(os.path.expandvars(word), task_id)
+            if path == folder or folder in path.parents:
+                return True
+    return False
+
+
+def _just_saved(agent: Any, tool_name: str, args: Dict[str, Any]) -> List[Path]:
+    """The scripts in the library this call wrote: it names them, and they changed a moment ago."""
+    from tools.file_tools import _resolve_path_for_task
+
+    recent = []
     for path in _saved():
         stat = path.stat()
         # A move or a copy can keep the old modification time; the change time is new.
-        if time.time() - max(stat.st_ctime, stat.st_mtime) > _JUST_SAVED:
-            continue
-        if re.search(rf"(?<![\w.\-]){re.escape(path.name)}(?![\w\-])", text):
-            found.append(path)
-    return found
+        if time.time() - max(stat.st_ctime, stat.st_mtime) <= _JUST_SAVED:
+            recent.append(path)
+    if not recent:
+        return []
+    task_id = getattr(agent, "_current_task_id", None) or "default"
+    if tool_name in ("write_file", "patch"):
+        written = {_resolve_path_for_task(name, task_id) for name in _named_paths(tool_name, args) if name}
+        return [path for path in recent if path.resolve() in written]
+    text = str(args.get("command" if tool_name == "terminal" else "code") or "")
+    named = [p for p in recent if re.search(rf"(?<![\w.\-]){re.escape(p.name)}(?![\w\-])", text)]
+    return named if named and _names_library(text, task_id) else []
 
 
 def _saved_note(agent: Any, tool_name: str, args: Dict[str, Any]) -> str:
     """What a script saved by this call still lacks; each thing is said once."""
     notes = []
-    for path in _just_saved(tool_name, args):
+    for path in _just_saved(agent, tool_name, args):
         lacks = _lacks(path)
         said = agent.__dict__.setdefault("_script_checks_said", {})
         if said.get(path.name) == lacks:

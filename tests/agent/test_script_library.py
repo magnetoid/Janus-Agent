@@ -242,3 +242,33 @@ def test_the_list_says_which_scripts_have_no_help(scripts):
     _save(scripts, "send.py", '"""Send the mail."""\nimport sys\n')
     lines = {line.split("`")[1].rsplit("/", 1)[-1]: line for line in library.render().splitlines() if ".py`" in line}
     assert "no --help" in lines["send.py"] and "no --help" not in lines["good.py"]
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("write_file", {"path": "{other}/a.py"}),
+    ("write_file", {"path": "a.py"}),
+    ("patch", {"mode": "replace", "path": "{other}/a.py"}),
+    ("patch", {"mode": "patch", "patch": "*** Begin Patch\n*** Update File: {other}/a.py\n+see {dir}/a.py\n"}),
+    ("terminal", {"command": "cp /tmp/x {other}/a.py"}),
+    ("terminal", {"command": "cp /tmp/x ./scripts/a.py"}),
+    ("execute_code", {"code": "open('a.py', 'w')"}),
+])
+def test_the_same_name_elsewhere_is_another_file(scripts, tmp_path, monkeypatch, tool, args):
+    """Else the note sends the agent to a script this call never touched."""
+    other = tmp_path / "project"
+    other.mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(other))
+    _save(scripts, "a.py", "print(1)\n")
+    args = {key: value.replace("{other}", str(other)).replace("{dir}", str(scripts)) for key, value in args.items()}
+    assert _after_save(None, tool=tool, **args) == ""
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("write_file", {"path": "a.py"}),
+    ("patch", {"mode": "patch", "patch": "*** Begin Patch\n*** Add File: a.py\n+print(1)\n"}),
+    ("terminal", {"command": "cp /tmp/x a.py"}),
+])
+def test_a_relative_path_from_inside_the_folder_counts(scripts, monkeypatch, tool, args):
+    monkeypatch.setenv("TERMINAL_CWD", str(scripts))
+    _save(scripts, "a.py", "print(1)\n")
+    assert "a.py" in _after_save(None, tool=tool, **args)
