@@ -820,7 +820,12 @@ def build_environment_hints() -> str:
 
     hints: list[str] = []
 
-    backend = (os.getenv("TERMINAL_ENV") or "local").strip().lower()
+    try:
+        from tools.terminal_tool import _resolve_terminal_env
+
+        backend = _resolve_terminal_env()  # a cron job may be sandboxed for itself
+    except Exception:
+        backend = (os.getenv("TERMINAL_ENV") or "local").strip().lower()
     is_remote_backend = backend in _REMOTE_TERMINAL_BACKENDS
 
     if not is_remote_backend:
