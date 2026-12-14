@@ -34,6 +34,10 @@ Start a new session afterwards. A running session keeps the list it started with
 
 The check only reads the script. It never runs it, so a script that passes can still do the wrong thing.
 
+**When a saved script fails**, the list marks it for later sessions, with the date, the exit code and, for Python, the kind of error: "last run failed on ... : fix it before you rely on it". The mark goes away when the script runs without an error or when its file changes.
+
+Runs by Janus in the terminal and runs by scheduled jobs both count. Some runs are ignored because they do not say clearly whether the script works: runs in the background, runs with `--help`, runs that hit a time limit or got the wrong arguments (exit code 2), and commands that send the output to a file or to another program.
+
 ## Where the scripts are
 
 In the `scripts` folder of your Janus home, `~/.janus/scripts/` by default. Each [profile](../profiles.md) has its own folder. Only `.py` and `.sh` files directly in that folder are listed, not files in subfolders.
