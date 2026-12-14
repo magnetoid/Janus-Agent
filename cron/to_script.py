@@ -11,7 +11,8 @@ the same. A job qualifies when its last runs only ran commands, read files and
 saved code or data. Web pages, pictures and written text need the model.
 
 A draft lies with the job's saved output, outside the script library, and goes
-when the job is removed.
+when the job is removed. A job pinned to another profile has its history and its
+script in that profile's home (``_at_home``); the jobs themselves are in one store.
 """
 from __future__ import annotations
 
@@ -20,9 +21,10 @@ import hashlib
 import json
 import re
 import statistics
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, List, Optional, Tuple
 
 _WINDOW = 12  # runs looked at
 _MIN_RUNS = 3
@@ -41,6 +43,7 @@ _MAX_CALL = 2_000
 _MAX_RESULT = 1_000
 _MAX_REPLY = 3_000
 _MAX_RUN = 16_000
+_MAX_TOLD = 200_000  # the instructions are sent whole or not at all
 _MAX_TOKENS = 12_000
 
 _CODE_RE = re.compile(r"^```(?:python|py)?[ \t]*\n(.*?)^```", re.DOTALL | re.MULTILINE)
@@ -57,6 +60,7 @@ Otherwise answer with one ```python code block and nothing else. The script:
 - uses only the Python standard library and the programs the runs used;
 - starts with a one-line docstring in plain words that says what it does, and handles --help through argparse, with no required arguments;
 - prints exactly what the user should be sent, in the form and language the job's instructions ask for, and prints nothing when the instructions say to stay silent or the agent replied [SILENT];
+- keeps every limit, exception and special case the instructions name, also those the shown runs did not meet;
 - does only what the instructions allow. It changes nothing unless they say so;
 - gives every command and connection a time limit, and reports a check that could not be done as not done, never as passed;
 - exits 0 when it did its job, also when it found a problem to report;
@@ -80,8 +84,34 @@ class Offer:
 # ── Which jobs ───────────────────────────────────────────────────────────
 
 
+@contextmanager
+def _at_home(job: Dict[str, Any], db: Any = None) -> Generator[Any, None, None]:
+    """Work in the Janus home the job runs in; gives the run history kept there.
+
+    That is ``db``, unless the job is pinned to another profile.
+    """
+    from cron.scheduler import _job_profile_home
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+    from janus_state import SessionDB
+
+    home = _job_profile_home(job["id"], job.get("profile"))
+    if home is None:
+        yield db
+        return
+    history = SessionDB(home / "state.db", read_only=True) if (home / "state.db").is_file() else None
+    token = set_janus_home_override(home)
+    try:
+        yield history
+    finally:
+        reset_janus_home_override(token)
+        if history is not None:
+            history.close()
+
+
 def _runs(job: Dict[str, Any], db: Any) -> List[Dict[str, Any]]:
     """The job's last runs that are over, newest first."""
+    if db is None:
+        return []
     return [run for run in db.list_cron_job_runs(job["id"], limit=_WINDOW) if run.get("ended_at")]
 
 
@@ -120,6 +150,8 @@ def _unsuited(job: Dict[str, Any], db: Any, runs: List[Dict[str, Any]]) -> str:
         return "it already runs without the model"
     if job.get("script"):
         return "it already has a script that prepares its data"
+    if job.get("context_from"):
+        return "it works on the output of another job"
     if (job.get("schedule") or {}).get("kind") not in ("cron", "interval"):
         return "it does not repeat"
     if not job.get("enabled", True) or job.get("state") == "paused":
@@ -142,7 +174,8 @@ def _unsuited(job: Dict[str, Any], db: Any, runs: List[Dict[str, Any]]) -> str:
 
 def unsuited(job: Dict[str, Any], db: Any) -> str:
     """Why this job is not suggested; empty when it is."""
-    return _unsuited(job, db, _runs(job, db))
+    with _at_home(job, db) as history:
+        return _unsuited(job, history, _runs(job, history))
 
 
 def offers(db: Any) -> List[Offer]:
@@ -151,9 +184,10 @@ def offers(db: Any) -> List[Offer]:
 
     found = []
     for job in list_jobs():
-        runs = _runs(job, db)
-        if _unsuited(job, db, runs):
-            continue
+        with _at_home(job, db) as history:
+            runs = _runs(job, history)
+            if _unsuited(job, history, runs):
+                continue
         tokens = [
             sum(int(run.get(key) or 0) for key in ("input_tokens", "cache_read_tokens", "cache_write_tokens", "output_tokens"))
             for run in runs
@@ -194,8 +228,9 @@ def _reply(messages: List[Dict[str, Any]]) -> str:
 
 
 def last_reply(job: Dict[str, Any], db: Any) -> str:
-    runs = _runs(job, db)
-    return _reply(db.get_messages(runs[0]["id"])) if runs else ""
+    with _at_home(job, db) as history:
+        runs = _runs(job, history)
+        return _reply(history.get_messages(runs[0]["id"])) if runs else ""
 
 
 def _shown_run(messages: List[Dict[str, Any]]) -> str:
@@ -207,18 +242,29 @@ def _shown_run(messages: List[Dict[str, Any]]) -> str:
     return f"{_cut(steps, _MAX_RUN)}\nReply to the user:\n{_cut(_reply(messages), _MAX_REPLY)}"
 
 
+def _told(runs: List[List[Dict[str, Any]]]) -> str:
+    """All the instructions the agent had: the newest run's first message, which
+    holds the job's skills, and the parts of skills that the runs opened."""
+    told = [next((str(m.get("content") or "") for m in runs[0] if m.get("role") == "user"), "")]
+    for messages in runs:
+        opened = {call_id for call_id, tool, _ in _calls(messages) if tool == "skill_view"}
+        told += [str(m.get("content") or "") for m in messages if m.get("role") == "tool" and m.get("tool_call_id") in opened]
+    text = "\n\n".join(dict.fromkeys(part for part in told if part.strip()))
+    if len(text) > _MAX_TOLD:
+        raise NoScript("its instructions, with its skills, are too long to turn into a script")
+    return text
+
+
 def _request(job: Dict[str, Any], db: Any) -> List[Dict[str, str]]:
     from agent.redact import redact_sensitive_text
     from agent.untrusted_content import fence_untrusted
 
-    shown = "\n\n".join(
-        f"Run {i}\n{_shown_run(db.get_messages(run['id']))}"
-        for i, run in enumerate(_runs(job, db)[:_SHOWN_RUNS], start=1)
-    )
-    skills = ", ".join(job.get("skills") or [])
-    task = str(job.get("prompt") or "") + (f"\n\n(The agent also had these skills: {skills})" if skills else "")
+    runs = [db.get_messages(run["id"]) for run in _runs(job, db)[:_SHOWN_RUNS]]
+    shown = "\n\n".join(f"Run {i}\n{_shown_run(messages)}" for i, messages in enumerate(runs, start=1))
     text = (
-        f"The job's instructions:\n{redact_sensitive_text(task, force=True)}\n\n"
+        f"The job's instructions as they are now:\n{redact_sensitive_text(str(job.get('prompt') or ''), force=True)}\n\n"
+        "All that the agent was told, with the job's skills. Where this differs from the instructions above, they win:\n"
+        f"{redact_sensitive_text(_told(runs), force=True)}\n\n"
         f"Its last runs, newest first:\n"
         f"{fence_untrusted(redact_sensitive_text(shown, force=True), 'the saved runs of this job')}"
     )
@@ -258,11 +304,13 @@ def draft(job: Dict[str, Any], db: Any, call: Optional[Callable[[List[Dict[str, 
     from agent import cost_ledger
     from agent.store_lock import atomic_write_text
 
-    if reason := unsuited(job, db):
-        raise NoScript(reason)
+    with _at_home(job, db) as history:
+        if reason := _unsuited(job, history, _runs(job, history)):
+            raise NoScript(reason)
+        request = _request(job, history)
     if reason := cost_ledger.spend_cap_exceeded():
         raise NoScript(reason)
-    response = (call or _call_model)(_request(job, db))
+    response = (call or _call_model)(request)
     cost_ledger.record_auxiliary_call(response, "cron_script")
     code = _checked(str(response.choices[0].message.content or ""))
     path = draft_path(job["id"])
@@ -294,7 +342,8 @@ def try_draft(job: Dict[str, Any]) -> Tuple[bool, str]:
     text = _draft_text(job)
     tried = _trial_path(job["id"])
     tried.unlink(missing_ok=True)
-    ok, output = _run_script_file(draft_path(job["id"]), _script_job_cwd(job) or str(_scripts_dir()))
+    with _at_home(job):
+        ok, output = _run_script_file(draft_path(job["id"]), _script_job_cwd(job) or str(_scripts_dir()))
     if ok and _draft_text(job) == text:
         atomic_write_text(tried, _hash(text))
     return ok, output
@@ -341,10 +390,11 @@ def approve(job: Dict[str, Any]) -> str:
     from cron.jobs import update_job
 
     text = approvable(job)
-    name = _save(job, text)
-    if update_job(job["id"], {"script": name, "no_agent": True, "script_from_draft": name}) is None:
-        (_scripts_dir() / name).unlink(missing_ok=True)
-        raise NoScript("the job is gone")
+    with _at_home(job):
+        name = _save(job, text)
+        if update_job(job["id"], {"script": name, "no_agent": True, "script_from_draft": name}) is None:
+            (_scripts_dir() / name).unlink(missing_ok=True)
+            raise NoScript("the job is gone")
     return name
 
 

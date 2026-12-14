@@ -34,7 +34,8 @@ def _job(cron, **kw):
     return cron.jobs.get_job(job["id"])
 
 
-def _runs(cron, job, count=3, tools=("terminal",), command="df -h", reply="Disk: OK", ended=True, start=0, path="report.md"):
+def _runs(cron, job, count=3, tools=("terminal",), command="df -h", reply="Disk: OK", ended=True, start=0, path="report.md",
+          told=None, result="disk is 40% full"):
     for i in range(start, start + count):
         sid = f"cron_{job['id']}_20261201_{i:06d}"
         cron.db.create_session(sid, "cron")
@@ -42,10 +43,10 @@ def _runs(cron, job, count=3, tools=("terminal",), command="df -h", reply="Disk:
             {"id": f"c{n}", "type": "function", "function": {"name": t, "arguments": json.dumps({"command": f"{command} #{i}", "path": path})}}
             for n, t in enumerate(tools)
         ]
-        cron.db.append_message(sid, "user", job["prompt"])
+        cron.db.append_message(sid, "user", told or job["prompt"])
         cron.db.append_message(sid, "assistant", "", tool_calls=calls)
         for n, _ in enumerate(tools):
-            cron.db.append_message(sid, "tool", "disk is 40% full", tool_call_id=f"c{n}")
+            cron.db.append_message(sid, "tool", result, tool_call_id=f"c{n}")
         cron.db.append_message(sid, "assistant", reply)
         if ended:
             cron.db.end_session(sid, "cron_complete")
@@ -144,6 +145,13 @@ def test_code_that_calls_the_web_tools_rules_a_job_out(cron):
     assert "web_search" in cron.to_script.unsuited(job, cron.db)
 
 
+def test_a_job_that_reads_another_jobs_output_is_not_suggested(cron):
+    """A script is not given that output."""
+    job = _job(cron, context_from=[_job(cron, name="Source")["id"]])
+    _runs(cron, job)
+    assert cron.to_script.offers(cron.db) == []
+
+
 @pytest.mark.parametrize("kind", ["script", "paused", "failed"])
 def test_jobs_that_are_never_suggested(cron, kind):
     (cron.home / "scripts" / "a.py").write_text(SCRIPT, encoding="utf-8")
@@ -175,6 +183,33 @@ def test_the_model_sees_the_task_the_commands_and_the_replies_without_secrets(cr
     sent = json.dumps(call.asked)
     assert "Check the disk" in sent and "df -h" in sent and "Disk: OK today" in sent
     assert key not in sent
+
+
+def test_the_model_gets_the_whole_of_what_a_run_was_told(cron):
+    """Instructions in the job's skills come with the run's first message."""
+    job = _job(cron, skills=["disk-rules"])
+    rules = "x" * 30_000 + " Say ISSUE from 85 percent."
+    _runs(cron, job, told=f"{rules}\n\n{job['prompt']}")
+    call = _says(f"```python\n{SCRIPT}```")
+    cron.to_script.draft(job, cron.db, call=call)
+    assert "Say ISSUE from 85 percent." in json.dumps(call.asked)
+
+
+def test_the_model_gets_the_whole_of_a_skill_a_run_opened(cron):
+    job = _job(cron)
+    _runs(cron, job, tools=("skill_view",), result="x" * 30_000 + " Never touch /data.")
+    call = _says(f"```python\n{SCRIPT}```")
+    cron.to_script.draft(job, cron.db, call=call)
+    assert json.dumps(call.asked).count("Never touch /data.") == 1
+
+
+def test_instructions_too_long_to_send_whole_are_not_cut(cron):
+    job = _job(cron)
+    _runs(cron, job, told="x" * 500_000)
+    call = _says(f"```python\n{SCRIPT}```")
+    with pytest.raises(cron.to_script.NoScript, match="too long"):
+        cron.to_script.draft(job, cron.db, call=call)
+    assert call.asked == []
 
 
 def test_the_model_can_say_the_job_needs_it(cron):
@@ -279,6 +314,35 @@ def test_undo_leaves_a_script_job_of_the_users_own_alone(cron):
     job = _job(cron, prompt=None, script="a.py", no_agent=True)
     assert cron.to_script.undo(job) is False
     assert cron.jobs.get_job(job["id"])["no_agent"] is True
+
+
+# ── A job pinned to another profile ──────────────────────────────────────
+
+
+def test_a_profile_job_uses_that_profiles_history_and_scripts(cron, monkeypatch, capsys):
+    from cron.scheduler import run_job
+    from janus_state import SessionDB
+
+    other = cron.home / "profiles" / "support"
+    (other / "scripts").mkdir(parents=True)
+    job = _job(cron, profile="support")
+    _job(cron, name="No history")
+    db = SessionDB(other / "state.db")
+    _runs(SimpleNamespace(db=db), job)
+    db.close()
+
+    assert _cli(cron) == 0
+    assert job["id"] in capsys.readouterr().out
+    code = 'import os\nprint(os.environ["JANUS_HOME"])\n'
+    monkeypatch.setattr(cron.to_script, "_call_model", _says(f"```python\n{code}```"))
+    assert _cli(cron, job_id=job["id"]) == 0
+    assert _cli(cron, job_id=job["id"], try_draft=True) == 0
+    assert str(other) in capsys.readouterr().out
+    name = cron.to_script.approve(job)
+    assert (other / "scripts" / name).is_file()
+    assert not (cron.home / "scripts" / name).exists()
+    ok, _, reply, _ = run_job(cron.jobs.get_job(job["id"]))
+    assert (ok, reply) == (True, str(other))
 
 
 # ── The command line ─────────────────────────────────────────────────────

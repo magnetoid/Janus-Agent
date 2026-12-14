@@ -215,9 +215,9 @@ Some jobs run the same checks every time and answer in a fixed form. The model i
 janus cron suggest
 ```
 
-A job is listed when it repeats, its last run succeeded, it has at least 3 finished runs, and its last runs did only work a script can do: run commands, read files, and save code or data. A job that searched the web, looked at pictures or wrote text is not listed.
+A job is listed when it repeats, its last run succeeded, it has at least 3 finished runs, and its last runs did only work a script can do: run commands, read files, and save code or data. A job that searched the web, looked at pictures, wrote text or works on another job's output is not listed.
 
-**2. Have the script written.** This is one call to the model. It sees the job's instructions and its last 3 runs, with keys and passwords it recognizes removed:
+**2. Have the script written.** This is one call to the model. It sees the job's instructions with its skills and the last 3 runs, with keys and passwords it recognizes removed:
 
 ```bash
 janus cron suggest <job>
