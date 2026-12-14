@@ -22,6 +22,7 @@ janus config set display.resume_exchanges 20
 | `agent.environment_probe` | `true` | Tells the model about unusual Python setups on this machine, such as a missing `pip`. Costs nothing when all is normal. |
 | `agent.environment_hint` | empty | Your own description of the environment, added to the system prompt. `JANUS_ENVIRONMENT_HINT` overrides it. |
 | `agent.environment_card` | `false` | Remembers, per folder, the test and build commands that worked, and tells the next session there. Local terminal only. |
+| `scripts.library` | `false` | Lists the scripts saved in the `scripts` folder of the Janus home when a session starts, and tells the agent to save long inline Python there instead of retyping it. Local terminal only. |
 | `agent.service_tier` | empty | Processing tier asked of the provider. `/fast` changes it. |
 
 ## Messaging gateway

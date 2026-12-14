@@ -2375,6 +2375,13 @@ DEFAULT_CONFIG = {
         "max_hours": 0,
     },
 
+    # Scripts worth keeping. With library on, the scripts saved in the scripts
+    # directory of the Janus home are listed when a session starts, and a call
+    # that runs long inline Python is told to save it there. Local terminal only.
+    "scripts": {
+        "library": False,
+    },
+
     # Skills — external skill directories for sharing skills across tools/agents.
     # Each path is expanded (~, ${VAR}) and resolved.  Read-only — skill creation
     # always goes to ~/.janus/skills/.
