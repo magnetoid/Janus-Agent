@@ -12,9 +12,11 @@ Local terminals only: a container or a remote host has no such directory.
 from __future__ import annotations
 
 import ast
+import io
 import logging
 import os
 import re
+import tokenize
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -46,22 +48,39 @@ def scripts_dir() -> Path:
 
 
 def _local() -> bool:
-    return (os.getenv("TERMINAL_ENV") or "local").strip().lower() == "local"
+    """Whether this run's terminal is this machine: a cron job may be sandboxed for itself."""
+    try:
+        from tools.terminal_tool import _resolve_terminal_env
+
+        return _resolve_terminal_env() == "local"
+    except Exception:
+        return (os.getenv("TERMINAL_ENV") or "local").strip().lower() == "local"
+
+
+def _docstring(head: str) -> str:
+    """The module docstring in the start of a Python file, which may be cut off mid-statement."""
+    try:
+        for token in tokenize.generate_tokens(io.StringIO(head).readline):
+            if token.type in (tokenize.COMMENT, tokenize.NL, tokenize.NEWLINE, tokenize.ENCODING):
+                continue
+            value = ast.literal_eval(token.string) if token.type == tokenize.STRING else None
+            return value if isinstance(value, str) else ""
+    except (tokenize.TokenError, SyntaxError, ValueError):
+        pass
+    return ""
 
 
 def _first_line(path: Path) -> str:
     """A script's own first words about itself; empty when it has none."""
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")[:_MAX_READ]
+        with path.open("r", encoding="utf-8", errors="replace") as handle:
+            head = handle.read(_MAX_READ)
     except OSError:
         return ""
     if path.suffix == ".py":
-        try:
-            doc = ast.get_docstring(ast.parse(text)) or ""
-        except (SyntaxError, ValueError):
-            return ""
-        return doc.strip().splitlines()[0].strip() if doc.strip() else ""
-    for line in text.splitlines()[:10]:
+        doc = _docstring(head).strip()
+        return doc.splitlines()[0].strip() if doc else ""
+    for line in head.splitlines()[:10]:
         if line.startswith("#") and not line.startswith("#!"):
             return line.lstrip("# ").strip()
     return ""

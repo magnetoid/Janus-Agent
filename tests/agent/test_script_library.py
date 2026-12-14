@@ -130,3 +130,27 @@ def test_the_shipped_default_is_off():
     from janus_cli.config import DEFAULT_CONFIG
 
     assert DEFAULT_CONFIG["scripts"]["library"] is False
+
+
+def test_a_run_sandboxed_for_itself_has_no_such_folder_either(scripts, monkeypatch):
+    """Cron in the gateway sets the backend per task and leaves TERMINAL_ENV alone."""
+    _save(scripts, "queue_report.py", '"""Report."""\n')
+    monkeypatch.setattr("tools.terminal_tool._resolve_terminal_env", lambda: "docker")
+    assert library.render() == "" and _note(f"python3 - <<'E'\n{LONG}\nE") == ""
+
+
+def test_only_the_start_of_a_big_script_is_read(scripts, monkeypatch):
+    path = _save(scripts, "big.py", '"""Build the big table."""\n' + "x = 1\n" * 200_000)
+    read = []
+    real_open = type(path).open
+
+    def counting_open(self, *args, **kwargs):
+        handle = real_open(self, *args, **kwargs)
+        real_read = handle.read
+        handle.read = lambda size=-1: read.append(size) or real_read(size)
+        return handle
+
+    monkeypatch.setattr(type(path), "open", counting_open)
+    monkeypatch.setattr(type(path), "read_text", lambda *a, **k: pytest.fail("the whole file was read"))
+    assert "Build the big table." in library.render()
+    assert read and all(0 < size <= 64_000 for size in read)
