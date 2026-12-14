@@ -8,7 +8,10 @@ def register_cli(parser: argparse.ArgumentParser) -> None:
     parser.set_defaults(func=cmd_show)
     subs = parser.add_subparsers(dest="done_when_command", metavar="COMMAND")
     confirm = subs.add_parser("confirm", help="Make the command yours: work that passes it is learned from")
-    confirm.add_argument("command", nargs="*", help="The test command (none: the one shown)")
+    # REMAINDER: the command's own options (`pytest -q`) belong to it, not to janus.
+    # Not "command": that name is the top-level parser's, for the subcommand.
+    confirm.add_argument("test_command", metavar="command", nargs=argparse.REMAINDER,
+                         help="The test command (none: the one shown)")
     confirm.set_defaults(func=cmd_confirm)
     forget = subs.add_parser("forget", help="Take the confirmation back")
     forget.set_defaults(func=cmd_forget)
@@ -45,7 +48,7 @@ def cmd_confirm(args) -> int:
     from agent import environment_card as card
 
     try:
-        command = card.confirm(" ".join(args.command) if args.command else None)
+        command = card.confirm(" ".join(args.test_command) if args.test_command else None)
     except ValueError as exc:
         print(f"Not confirmed: {exc}")
         return 1

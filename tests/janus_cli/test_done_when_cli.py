@@ -56,6 +56,19 @@ def test_confirm_takes_a_command_in_words(workspace):
     assert card.confirmed() == "make test"
 
 
+def test_the_commands_own_options_are_part_of_it(workspace):
+    assert _run("confirm", "pytest", "-q", "--maxfail=1") == 0
+    assert card.confirmed() == "pytest -q --maxfail=1"
+
+
+def test_through_the_real_command_line_too(workspace, monkeypatch):
+    from janus_cli import main as cli
+
+    monkeypatch.setattr("sys.argv", ["janus", "done-when", "confirm", "pytest", "-q"])
+    cli.main()
+    assert card.confirmed() == "pytest -q"
+
+
 def test_a_command_that_is_no_test_is_refused(workspace, capsys):
     assert _run("confirm", "ls") == 1
     assert card.confirmed() == "" and "ls" in capsys.readouterr().out
