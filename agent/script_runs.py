@@ -110,33 +110,52 @@ def _script_word(words: List[str]) -> Optional[str]:
     return words[0]
 
 
+def _steps(command: str) -> Optional[List[List[str]]]:
+    """The commands joined by ``&&``, without harmless redirections; None for any other shell syntax."""
+    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
+    lexer.whitespace_split = True
+    steps: List[List[str]] = [[]]
+    tokens = iter(lexer)
+    for token in tokens:
+        if token == "&&":
+            steps.append([])
+        elif token and set(token) <= set("<>&") and token != "&":
+            # A file that cannot be opened ends the command before the script starts.
+            target = next(tokens, "")
+            if target != "/dev/null" and not (token in (">&", "<&") and target.isdigit()):
+                return None
+        elif token.startswith(("|", ";", "(", ")", "&")):
+            return None
+        else:
+            steps[-1].append(token)
+    return steps
+
+
 def _script_run(command: str, base: Path) -> Optional[Path]:
     """The library script whose own exit code this command ends with; None when that is not sure."""
     if not command.strip() or "\n" in command.strip():
         return None
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=True)
-    lexer.whitespace_split = True
-    steps: List[List[str]] = [[]]
-    for token in lexer:
-        if token == "&&":
-            steps.append([])
-        elif token.startswith(("|", ";", "(", ")")) or token == "&":
-            return None
-        else:
-            steps[-1].append(token)
-    bases = [base]
+    steps = _steps(command)
+    if not steps:
+        return None
+    here = None
     for step in steps[:-1]:
-        # A failing cd would end the command with its own exit code.
-        if len(step) != 2 or step[0] != "cd" or not (base / _expand(step[1])).is_dir():
+        # A failing cd would end the command with its own exit code. The first must be absolute:
+        # the folder the shell was in before the command is no longer known.
+        if len(step) != 2 or step[0] != "cd":
             return None
-        bases.append(base / _expand(step[1]))
+        there = _expand(step[1])
+        if here is None and not there.is_absolute():
+            return None
+        here = (here or base) / there
+        if not here.is_dir():
+            return None
     word = _script_word(steps[-1])
     if word is None:
         return None
-    for start in bases:
-        path = (start / _expand(word)).resolve()
-        if path.parent == library.scripts_dir().resolve() and path.suffix in library.SUFFIXES and path.is_file():
-            return path
+    path = ((here or base) / _expand(word)).resolve()
+    if path.parent == library.scripts_dir().resolve() and path.suffix in library.SUFFIXES and path.is_file():
+        return path
     return None
 
 

@@ -79,7 +79,8 @@ def test_asking_for_help_proves_nothing(script):
     "python3 {script}",
     "{script} --all 2>&1",
     "cd {folder} && python3 -u a.py 'two words'",
-    "cd /tmp && LIMIT=3 .venv/bin/python '{script}' > /tmp/out.txt",
+    "cd {folder}/.. && LIMIT=3 .venv/bin/python '{script}' > /dev/null",
+    "cd {folder}/.. && cd scripts && python3 a.py 2>/dev/null",
 ])
 def test_every_plain_way_of_running_it_counts(script, command):
     _ran(command.format(script=script, folder=script.parent))
@@ -147,3 +148,23 @@ def test_a_cron_run_counts_too(script):
     script.write_text('"""Print the queue."""\n{}["books"]\n', encoding="utf-8")
     ok, _ = _run_job_script("a.py")
     assert not ok and "KeyError" in library.render()
+
+
+def test_only_the_folder_the_command_ends_up_in_counts(script, tmp_path, monkeypatch):
+    """Else the same name in another folder marks or clears a script that never ran."""
+    other = tmp_path / "other"
+    (other / "sub").mkdir(parents=True)
+    monkeypatch.setenv("TERMINAL_CWD", str(script.parent))
+    for command in (f"cd {other} && python3 a.py", f"cd {other} && cd sub && python3 a.py", "cd ../other && python3 a.py"):
+        _ran(command)
+        assert not _marked(), command
+    _ran("python3 a.py")
+    assert _marked()
+    _ran(f"cd {other} && python3 a.py", exit_code=0)
+    assert _marked()
+
+
+@pytest.mark.parametrize("redirection", ["> /missing/out", "< /missing/in", ">> /missing/out 2>&1", "&> /missing/out"])
+def test_a_redirection_that_may_fail_before_the_script_starts_is_ignored(script, redirection):
+    _ran(f"python3 {script} {redirection}")
+    assert not _marked()
