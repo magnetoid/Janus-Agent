@@ -1135,6 +1135,9 @@ Hardening invariants:
   cannot monopolize the scheduler.
 - Catchup window: half the job's period, clamped to 120s–2h.
 - Grace window: 120s for one-shot jobs whose fire time was missed.
+- `janus cron suggest` (`cron/to_script.py`) finds jobs whose runs did only
+  what a script can do, drafts the script in one model call, and switches a job
+  to `no_agent` only after a trial that worked and the user's yes
 - File lock at `~/.janus/cron/.tick.lock` prevents duplicate ticks
   across processes.
 - Cron sessions pass `skip_memory=True` by default; memory providers

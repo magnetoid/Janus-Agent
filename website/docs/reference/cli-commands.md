@@ -557,7 +557,7 @@ janus status [--all] [--deep]
 ## `janus cron`
 
 ```bash
-janus cron <list|create|edit|pause|resume|run|remove|status|tick>
+janus cron <list|create|edit|pause|resume|run|remove|suggest|status|tick>
 ```
 
 | Subcommand | Description |
@@ -569,6 +569,7 @@ janus cron <list|create|edit|pause|resume|run|remove|status|tick>
 | `resume` | Resume a paused job and compute its next future run. |
 | `run` | Trigger a job on the next scheduler tick. |
 | `remove` | Delete a scheduled job. |
+| `suggest [job]` | Without a job: list the jobs that could run from a script, without the model. With a job: have the model write that script. `--try` runs it once, `--approve` switches the job to it, `--undo` gives the job back to the model. See [Let Janus write the script](/guides/cron-script-only#let-janus-write-the-script-for-a-job-you-have). |
 | `status` | Check whether the cron scheduler is running. |
 | `tick` | Run due jobs once and exit. |
 

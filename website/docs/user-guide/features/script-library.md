@@ -70,7 +70,7 @@ The check runs when Janus saves a script, not when you copy one in yourself. A s
 - Keep passwords and keys out of scripts. Read them from the environment instead.
 - A description that looks like a secret or like an instruction to the model is left out of the list. The script is still listed by its path.
 - To remove a script from the library, delete or move the file.
-- To use a saved script in a scheduled job without a model, see [Script-only cron jobs](../../guides/cron-script-only.md).
+- To use a saved script in a scheduled job without a model, see [Script-only cron jobs](../../guides/cron-script-only.md). `janus cron suggest` lists the jobs where that may work and can write the script.
 
 ## If something goes wrong
 

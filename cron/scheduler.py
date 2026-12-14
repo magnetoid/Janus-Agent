@@ -1240,6 +1240,11 @@ def _run_job_script(script_path: str, cwd: Optional[str] = None) -> tuple[bool, 
     if not path.is_file():
         return False, f"Script path is not a file: {path}"
 
+    return _run_script_file(path, cwd)
+
+
+def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
+    """Run a script that was already found fit to run; the result of ``_run_job_script``."""
     script_timeout = _get_script_timeout()
 
     # Pick an interpreter by extension.  Bash for .sh/.bash, Python for
@@ -1707,6 +1712,12 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
     return _run_job_impl(job)
 
 
+def _script_job_cwd(job: dict) -> Optional[str]:
+    """The folder a no_agent job's script runs in; None for the script's own."""
+    workdir = (job.get("workdir") or "").strip()
+    return workdir if workdir and Path(workdir).is_dir() else None
+
+
 def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     """
     Execute a single cron job.
@@ -1745,10 +1756,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
         # Run the script in the workdir if configured — lets scripts use
         # predictable relative paths. For no_agent jobs this is just the
         # script's cwd (not an agent TERMINAL_CWD bridge).
-        _job_workdir = (job.get("workdir") or "").strip() or None
-        if _job_workdir and not Path(_job_workdir).is_dir():
-            _job_workdir = None
-        ok, output = _run_job_script(script_path, cwd=_job_workdir)
+        ok, output = _run_job_script(script_path, cwd=_script_job_cwd(job))
 
         now_iso = _janus_now().strftime("%Y-%m-%d %H:%M:%S")
 

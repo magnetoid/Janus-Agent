@@ -205,6 +205,54 @@ janus cron remove <job_id>                         # delete it
 
 Everything that works on LLM jobs (pause, resume, manual trigger, delivery target changes) works on no-agent jobs too.
 
+## Let Janus write the script for a job you have
+
+Some jobs run the same checks every time and answer in a fixed form. The model is not needed for that, only a script. Janus can find such jobs, write the script and switch a job to it. You approve each job yourself.
+
+**1. Find the jobs.** This reads the saved runs and makes no model call:
+
+```bash
+janus cron suggest
+```
+
+A job is listed when it repeats, its last run succeeded, it has at least 3 finished runs, and its last runs did only work a script can do: run commands, read files, and save code or data. A job that searched the web, looked at pictures or wrote text is not listed.
+
+**2. Have the script written.** This is one call to the model. It sees the job's instructions and its last 3 runs, with keys and passwords it recognizes removed:
+
+```bash
+janus cron suggest <job>
+```
+
+The script is shown and saved as a draft. The job does not change. If the model finds that the job needs judgement, it says so and writes no script.
+
+**3. Read the script, then try it.** It really runs on this computer, with everything it does, but its output is sent to no one. You see what it printed next to the model's last reply:
+
+```bash
+janus cron suggest <job> --try
+```
+
+You can edit the draft. Try it again after each change: only a draft that worked as it is now can be approved.
+
+**4. Approve it.** Janus asks once more, saves the script in `~/.janus/scripts/`, and switches the job to no-agent mode:
+
+```bash
+janus cron suggest <job> --approve
+```
+
+**To go back,** give the job to the model again. Its instructions were kept, and the script stays in the folder:
+
+```bash
+janus cron suggest <job> --undo
+```
+
+Good to know:
+
+- A trial that works shows only that the script ran. Compare its output with the model's reply, and think about the days when something is wrong.
+- The script has the [script timeout](/user-guide/features/cron#script-timeout), not the longer limit of a model run.
+- The script does not adapt. If a server or file moves, it fails or reports wrong results until you change it. A run that fails sends an alert.
+- Turn on `scripts.suggest_cron` and `janus cron list` tells you when there are jobs to look at.
+- To use another model for writing the scripts, set `cron_script` under **Configure auxiliary models** in `janus model`.
+
 ## Worked Example: Disk Space Alert
 
 ```bash

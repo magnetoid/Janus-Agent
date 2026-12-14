@@ -53,6 +53,7 @@ const AUX_TASKS: readonly { key: string; label: string; hint: string }[] = [
   { key: "kanban_decomposer", label: "Kanban Decomposer", hint: "Task decomposition" },
   { key: "profile_describer", label: "Profile Describer", hint: "Auto profile descriptions" },
   { key: "curator", label: "Curator", hint: "Skill-usage review" },
+  { key: "cron_script", label: "Cron Script", hint: "Scripts for routine cron jobs" },
 ] as const;
 
 function formatTokens(n: number): string {

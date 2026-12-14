@@ -392,6 +392,8 @@ It picks `no_agent=True` automatically when the message content is fully determi
 
 See the [Script-Only Cron Jobs guide](/guides/cron-script-only) for worked examples.
 
+Already have a job that runs the same checks every time? `janus cron suggest` finds such jobs and can write the script for you. See [Let Janus write the script](/guides/cron-script-only#let-janus-write-the-script-for-a-job-you-have).
+
 ## Chaining jobs with `context_from`
 
 Each cron run is a new session. A job is told its own last report, so it does not repeat itself (silent and failed runs are passed over; `skip_memory` turns this off), but it knows nothing of other jobs. Sometimes one job's output is exactly what the next job needs. The `context_from` parameter wires that connection automatically — Job B's prompt gets Job A's most recent output prepended as context at runtime.
