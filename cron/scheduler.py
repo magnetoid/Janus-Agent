@@ -1291,6 +1291,9 @@ def _run_job_script(script_path: str, cwd: Optional[str] = None) -> tuple[bool, 
         stdout = (result.stdout or "").strip()
         stderr = (result.stderr or "").strip()
 
+        from agent.script_runs import record as record_script_run
+        record_script_run(path, result.returncode, stderr)
+
         # Redact secrets from both stdout and stderr before any return path.
         try:
             from agent.redact import redact_sensitive_text

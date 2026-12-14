@@ -152,7 +152,13 @@ def test_only_the_start_of_a_big_script_is_read(scripts, monkeypatch):
         return handle
 
     monkeypatch.setattr(type(path), "open", counting_open)
-    monkeypatch.setattr(type(path), "read_text", lambda *a, **k: pytest.fail("the whole file was read"))
+    real_read_text = type(path).read_text
+
+    def no_whole_script(self, *args, **kwargs):
+        assert self != path, "the whole script was read"
+        return real_read_text(self, *args, **kwargs)
+
+    monkeypatch.setattr(type(path), "read_text", no_whole_script)
     assert "Build the big table." in library.render()
     assert read and all(0 < size <= 64_000 for size in read)
 

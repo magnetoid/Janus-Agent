@@ -30,6 +30,7 @@ from agent.display import (
     _detect_tool_failure,
 )
 from agent.script_library import nudge as script_note
+from agent.script_runs import record_call as record_script_run
 from agent.tool_guardrails import ToolGuardrailDecision
 from agent.tool_dispatch_helpers import (
     _is_destructive_command,
@@ -245,8 +246,10 @@ def _run_agent_tool_execution_middleware(
 def _record_turn_evidence(agent, function_name: str, function_args: dict, result: Any, is_error: bool) -> None:
     """Add a call that ran to the turn's evidence ledger (``agent.evidence``).
 
-    Call it with the tool's own result, before anything is appended to it.
+    Also remembers how a saved script ended. Call it with the tool's own
+    result, before anything is appended to it.
     """
+    record_script_run(agent, function_name, function_args, result)
     ledger = getattr(agent, "_turn_evidence", None)
     if ledger is None:
         return

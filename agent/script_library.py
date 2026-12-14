@@ -1,5 +1,6 @@
 """Scripts worth keeping: the saved ones are offered to each session, long
 inline Python is asked to be saved, and a script is checked when it is saved.
+A script whose last run failed is marked (``agent.script_runs``).
 
 Off unless ``scripts.library`` is on. The library is the scripts directory
 cron already runs from; nothing is indexed, a script's first docstring line
@@ -35,7 +36,7 @@ _MIN_LINES = 8  # of inline code, before it is worth a file
 _MAX_NOTES = 2  # per session
 _MAX_CHECKED = 500_000  # bytes of a script that is checked when saved
 _JUST_SAVED = 300  # seconds
-_SUFFIXES = (".py", ".sh")
+SUFFIXES = (".py", ".sh")
 _SAVES = ("write_file", "patch", "terminal", "execute_code")
 _PATCHED_RE = re.compile(r"^\*\*\*\s*(?:Update|Add|Move)\s+File:\s*(.+)$", re.MULTILINE)
 
@@ -61,7 +62,7 @@ def scripts_dir() -> Path:
     return get_janus_home() / "scripts"
 
 
-def _local() -> bool:
+def is_local() -> bool:
     """Whether this run's terminal is this machine: a cron job may be sandboxed for itself."""
     try:
         from tools.terminal_tool import _resolve_terminal_env
@@ -129,7 +130,7 @@ def _saved() -> List[Path]:
     try:
         found = [
             p for p in scripts_dir().iterdir()
-            if p.suffix in _SUFFIXES and _NAME_RE.match(p.name) and p.is_file()
+            if p.suffix in SUFFIXES and _NAME_RE.match(p.name) and p.is_file()
         ]
     except OSError:
         return []
@@ -138,14 +139,20 @@ def _saved() -> List[Path]:
 
 def render() -> str:
     """The saved scripts, for the system prompt; empty when there are none."""
-    if not enabled() or not _local():
+    if not enabled() or not is_local():
         return ""
+    from agent.script_runs import failures
+
+    failed = failures()
     lines = []
     for path in _saved()[:_MAX_SHOWN]:
         head = _head(path)
         about = _description(path, head)
         line = f"  `{path}`" + (f": {about}" if about else "")
-        lines.append(line if _has_help(path, head) else f"{line} (no --help: read it first)")
+        warnings = [] if _has_help(path, head) else ["no --help: read it first"]
+        if path.name in failed:
+            warnings.append(f"{failed[path.name]}: fix it before you rely on it")
+        lines.append(f"{line} ({'; '.join(warnings)})" if warnings else line)
     if not lines:
         return ""
     return (
@@ -282,7 +289,7 @@ def _inline_note(agent: Any, tool_name: str, args: Dict[str, Any]) -> str:
 def nudge(agent: Any, tool_name: str, args: Dict[str, Any]) -> str:
     """The notes for the result of a call that saved a script or ran long inline Python. Never raises."""
     try:
-        if tool_name not in _SAVES or not isinstance(args, dict) or not enabled() or not _local():
+        if tool_name not in _SAVES or not isinstance(args, dict) or not enabled() or not is_local():
             return ""
         return _saved_note(agent, tool_name, args) or _inline_note(agent, tool_name, args)
     except Exception as exc:
