@@ -318,3 +318,15 @@ def test_cli_undo_takes_back_the_whole_turn():
     ]
     cli.undo_last(prefill=False)
     assert cli.conversation_history == []
+
+
+def test_the_directorys_test_command_is_asked_for_before_done(run, monkeypatch):
+    """``completion.done_when_from_env``: an edit alone is not done; the reply after the tests passed is."""
+    from janus_constants import get_janus_home
+
+    (get_janus_home() / "config.yaml").write_text("completion:\n  done_when_from_env: true\n", encoding="utf-8")
+    monkeypatch.setattr("agent.environment_card.criterion", lambda: ("pytest", False))
+    r = run(EDIT(), _say("Done."), TEST(), _say("Tested."), codes=[0])
+    assert len(r.checks) == 1 and "`pytest`" in r.checks[0]["content"]
+    assert r.result["final_response"] == "Tested."
+    assert (r.result["verification"]["status"], r.result["verification"]["criteria_source"]) == ("pass", "agent")

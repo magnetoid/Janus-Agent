@@ -2008,6 +2008,11 @@ DEFAULT_CONFIG = {
         # counts as done, e.g. ["make test"]. Only work checked against these
         # (or graded, or a sub-agent's) is learned from as a success.
         "done_when": [],
+        # Without done_when: the test command that worked most often in the
+        # working directory (needs agent.environment_card). The agent is sent
+        # to run it, but only work checked against a command you confirmed
+        # with `janus done-when confirm` is learned from as a success.
+        "done_when_from_env": False,
     },
     # Self-learning reinforcement. When track_outcomes is on, each ended
     # session is classified success/failure (cheap aux model) and attributed to
