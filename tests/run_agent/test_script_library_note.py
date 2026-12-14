@@ -39,3 +39,15 @@ def test_a_script_saved_by_the_agent_is_checked(run, monkeypatch):
     (result,) = _tool_results(turn)
     assert "docstring" in result and "--help" in result
     assert turn.sent[1][:len(turn.sent[0])] == turn.sent[0]
+
+
+def test_a_failed_run_of_a_saved_script_is_remembered(run, monkeypatch):
+    from agent import script_library as library
+
+    monkeypatch.setenv("JANUS_FLAG_SCRIPTS__LIBRARY", "1")
+    monkeypatch.delenv("TERMINAL_ENV", raising=False)
+    library.scripts_dir().mkdir(parents=True, exist_ok=True)
+    (library.scripts_dir() / "a.py").write_text('"""Report."""\n', encoding="utf-8")
+    command = f"python3 {library.scripts_dir()}/a.py"
+    run(_call("terminal", command=command), _say("Done."), codes=[1], mode="off")
+    assert "last run failed" in library.render()
