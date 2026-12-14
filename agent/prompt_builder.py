@@ -894,6 +894,15 @@ def build_environment_hints() -> str:
     except Exception as e:
         logger.debug("No environment card: %s", e)
 
+    try:
+        from agent.script_library import render as render_saved_scripts
+
+        saved = render_saved_scripts()
+        if saved:
+            hints.append(saved)
+    except Exception as e:
+        logger.debug("No saved scripts: %s", e)
+
     # Embedder-supplied environment description. Lets a host that wraps Janus
     # (e.g. a sandbox runner / managed platform) explain the environment the
     # agent is running in — proxy, credential handling, mount layout — without
