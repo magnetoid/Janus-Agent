@@ -1,5 +1,6 @@
 """Saved scripts are offered to the next session, and long inline Python is asked to be saved (``scripts.library``)."""
 import os
+import shutil
 from types import SimpleNamespace
 
 import pytest
@@ -154,3 +155,90 @@ def test_only_the_start_of_a_big_script_is_read(scripts, monkeypatch):
     monkeypatch.setattr(type(path), "read_text", lambda *a, **k: pytest.fail("the whole file was read"))
     assert "Build the big table." in library.render()
     assert read and all(0 < size <= 64_000 for size in read)
+
+
+GOOD = '"""Print how many books wait in the queue."""\nimport argparse\nargparse.ArgumentParser().parse_args()\n'
+
+
+def _after_save(saved, agent=None, tool="write_file", **args):
+    return library.nudge(agent or SimpleNamespace(), tool, args or {"path": str(saved)})
+
+
+def test_a_saved_script_is_never_run_to_check_it(scripts, tmp_path):
+    """Even ``--help`` does the whole job in a script that does not look at its arguments."""
+    trace = tmp_path / "ran"
+    path = _save(scripts, "send.py", f'"""Send the mail."""\nopen({str(trace)!r}, "w").close()\n')
+    shell = _save(scripts, "send.sh", f"# Send the mail.\ntouch '{trace}'\n")
+    assert _after_save(path) and _after_save(shell)
+    assert not trace.exists()
+
+
+@pytest.mark.parametrize("name, text, word", [
+    ("a.py", "import argparse\nargparse.ArgumentParser().parse_args()\n", "docstring"),
+    ("b.py", '"""Send the mail."""\nimport sys\nprint(sys.argv[1])\n', "--help"),
+    ("c.py", '"""Send the mail."""\nimport argparse\ndef (:\n', "line 3"),
+    ("d.sh", "#!/bin/bash\nif [ \"$1\" = --help ]; then exit; fi\n", "comment"),
+])
+def test_what_a_saved_script_lacks_is_said(scripts, name, text, word):
+    note = _after_save(_save(scripts, name, text))
+    assert str(scripts / name) in note and word in note
+
+
+@pytest.mark.skipif(not shutil.which("bash"), reason="needs bash")
+def test_a_shell_script_that_does_not_parse_is_said(scripts):
+    note = _after_save(_save(scripts, "e.sh", '# Report. Takes --help.\nif true; then\n'))
+    assert "does not parse" in note
+
+
+def test_a_complete_script_is_only_asked_to_be_tried(scripts):
+    note = _after_save(_save(scripts, "good.py", GOOD))
+    assert "Run it once" in note and "Fix" not in note
+
+
+def test_the_same_thing_is_said_once_and_again_when_it_changes(scripts):
+    agent = SimpleNamespace()
+    path = _save(scripts, "a.py", "print(1)\n")
+    assert _after_save(path, agent) and not _after_save(path, agent)
+    _save(scripts, "a.py", "print(2)\ndef (:\n")
+    assert "does not parse" in _after_save(path, agent)
+
+
+@pytest.mark.parametrize("tool, args", [
+    ("terminal", {"command": "cd {dir} && cat > a.py <<'E'\nprint(1)\nE"}),
+    ("terminal", {"command": "mv /tmp/a.py {dir}/"}),
+    ("patch", {"mode": "replace", "path": "{dir}/a.py", "old_string": "1", "new_string": "2"}),
+    ("patch", {"mode": "patch", "patch": "*** Begin Patch\n*** Update File: {dir}/a.py\n"}),
+])
+def test_every_way_of_saving_counts(scripts, tool, args):
+    _save(scripts, "a.py", "print(1)\n", age=86_400)  # a move keeps the old modification time
+    args = {key: value.replace("{dir}", str(scripts)) for key, value in args.items()}
+    assert "a.py" in _after_save(None, tool=tool, **args)
+
+
+def test_running_or_reading_an_old_script_is_no_save(scripts, monkeypatch):
+    path = _save(scripts, "a.py", "print(1)\n")
+    monkeypatch.setattr(library.time, "time", lambda: path.stat().st_ctime + 86_400)
+    assert _after_save(None, tool="terminal", command=f"python3 {path}") == ""
+
+
+def test_a_file_elsewhere_or_of_another_name_is_no_saved_script(scripts, tmp_path):
+    _save(scripts, "a.py", "print(1)\n")
+    assert _after_save(tmp_path / "data.py") == "" and _after_save(scripts / "data.py") == ""
+    assert _after_save(None, tool="read_file", path=str(scripts / "a.py")) == ""
+
+
+def test_off_or_remote_checks_nothing(scripts, monkeypatch):
+    path = _save(scripts, "a.py", "print(1)\n")
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    assert _after_save(path) == ""
+    monkeypatch.delenv("TERMINAL_ENV")
+    monkeypatch.setenv("JANUS_FLAG_SCRIPTS__LIBRARY", "0")
+    assert _after_save(path) == ""
+
+
+def test_the_list_says_which_scripts_have_no_help(scripts):
+    """The list recommends ``--help``; a script without it would do its job instead."""
+    _save(scripts, "good.py", GOOD)
+    _save(scripts, "send.py", '"""Send the mail."""\nimport sys\n')
+    lines = {line.split("`")[1].rsplit("/", 1)[-1]: line for line in library.render().splitlines() if ".py`" in line}
+    assert "no --help" in lines["send.py"] and "no --help" not in lines["good.py"]
