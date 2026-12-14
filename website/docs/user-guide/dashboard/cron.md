@@ -84,6 +84,7 @@ In the edit dialog the schedule is a plain text box. Type any form Janus accepts
 - A one-off job (**Once**, or a delay like `30m`) is removed after it runs. It does not stay in the list as completed.
 - A job that is a little late still runs. A one-off job has two minutes of grace. A recurring job that was missed by too much is skipped to its next slot.
 - A long skill attached to a job can be sent as an outline to save tokens. The job opens the sections it needs. See [Outlines for long skills](../features/skills.md#outlines-for-long-skills).
+- A job can run a script from `~/.janus/scripts/`. That is also where the [script library](../features/script-library.md) keeps the scripts Janus saves, so check for jobs before you delete a file there.
 - Delete cannot be undone. It also deletes the job's saved output files.
 - The list shows the times in your browser's time zone. Hover over a time for the full date.
 

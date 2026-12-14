@@ -66,6 +66,7 @@ The page title is **Self-Learning**. It has these cards, from top to bottom:
 - Pausing sleep only stops automatic runs. It does not delete anything.
 - A goal added on this page is only saved. It gets no roadmap and no weekly check-in. To get both, add it in a terminal with `janus aspire set "<goal>"`. In the same way, `janus interest add "<field>"` schedules the periodic research job. See [Scheduled tasks](../features/cron.md).
 - Interest research only proposes findings and asks first. It does not change your memory on its own.
+- To have a command, such as a project's tests, decide whether work succeeded, see [Checked work](../features/checked-work.md).
 - The page does not refresh itself. Reload to see new numbers.
 - The tool failure report covers the last 30 days and reads every tool result, so it loads after the rest of the page.
 
@@ -90,3 +91,5 @@ The page title is **Self-Learning**. It has these cards, from top to bottom:
 - [Consensus](../features/consensus.md)
 - [Memory](../features/memory.md)
 - [Evals](../features/evals.md)
+- [Checked work](../features/checked-work.md)
+- [Script library](../features/script-library.md)

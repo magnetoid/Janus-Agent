@@ -43,6 +43,15 @@ Nothing is written until you click **Save**.
 
 If nothing matches, the page says `No fields match "..."`.
 
+### Turn on a feature that is off by default
+
+Some features wait for you to switch them on. Two examples:
+
+- **Reuse the scripts Janus writes.** In the **Scripts** section, switch on **Library**. See [Script library](../features/script-library.md).
+- **Check that work is really done.** In the **Completion** section, set **Mode** to `advise` or `enforce`. See [Checked work](../features/checked-work.md).
+
+Click **Save**, then start a new session.
+
 ### Reset a section to defaults
 
 1. Open the section, or search so that only the fields you want are shown.
@@ -90,6 +99,7 @@ Reset only changes the form. The file is not touched until you save. It only cov
 ## Related
 
 - [Configuration](../configuration.md)
+- [More settings](../../reference/settings.md)
 - [Keys](./env.md)
 - [Models](./models.md)
 - [Security](../security.md)

@@ -198,6 +198,8 @@ Everything above is real and — crucially — **measurable**. Each row is somet
 | **Governed self-improvement** | Proposes, eval-tests, and — with your approval — promotes improvements to its **own** skills/prompts/policies. Never core code. Fully reversible. | `janus self-improve list` |
 | **Safety floor** | Rolling daily/monthly **spend caps** + a master **freeze** switch gate every autonomous action. | `janus autonomy status` · `janus autonomy freeze` |
 | **Checked work** | Looks at real evidence, such as the last test run, before it accepts "done" — and can send the agent back to fix it. | `janus config set completion.mode enforce` |
+| **A "done" you define** | Each project's own test command decides when work there is finished. Off by default. [Guide](website/docs/user-guide/features/checked-work.md) | `janus done-when confirm make test` |
+| **Script library** | Saves the Python scripts it writes, checks them, and uses them again in later sessions instead of rewriting them. Off by default. [Guide](website/docs/user-guide/features/script-library.md) | `janus config set scripts.library true` |
 | **Where effort is wasted** | Shows failed and repeated tool calls, refused commands, and cron jobs that repeat old mistakes. | `janus insights --thinking` |
 | **A/B tests** | Runs the same benchmark tasks with two settings and compares the results. Spends model calls. | `janus evals ab` |
 | **Fixes its own bugs** | Writes a failing test and a fix for one of its own bugs on a local branch. It never pushes. Off by default. | `janus contribute` |

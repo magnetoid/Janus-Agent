@@ -22,6 +22,8 @@ Janus Agent includes a rich set of capabilities that extend far beyond basic cha
 - **[Scheduled Tasks (Cron)](cron.md)** — Schedule tasks to run automatically with natural language or cron expressions. Jobs can attach skills, deliver results to any platform, and support pause/resume/edit operations.
 - **[Subagent Delegation](delegation.md)** — The `delegate_task` tool spawns child agent instances with isolated context, restricted toolsets, and their own terminal sessions. Run 3 concurrent subagents by default (configurable) for parallel workstreams.
 - **[Code Execution](code-execution.md)** — The `execute_code` tool lets the agent write Python scripts that call Janus tools programmatically, collapsing multi-step workflows into a single LLM turn via sandboxed RPC execution.
+- **[Script Library](script-library.md)** — Janus saves the scripts it writes, checks them, and uses them again in later sessions. Off by default.
+- **[Checked Work](checked-work.md)** — A command you choose, such as the project's tests, decides when work is done. Off by default.
 - **[Event Hooks](hooks.md)** — Run custom code at key lifecycle points. Gateway hooks handle logging, alerts, and webhooks; plugin hooks handle tool interception, metrics, and guardrails.
 - **[Batch Processing](batch-processing.md)** — Run the Janus agent across hundreds or thousands of prompts in parallel, generating structured ShareGPT-format trajectory data for training data generation or evaluation.
 
