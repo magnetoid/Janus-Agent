@@ -52,7 +52,13 @@ def _here() -> Optional[Path]:
     """The directory commands run in, when it is a project on this machine."""
     from agent.runtime_cwd import resolve_agent_cwd
 
-    if (os.getenv("TERMINAL_ENV") or "local").strip().lower() != "local":
+    try:
+        from tools.terminal_tool import _resolve_terminal_env
+
+        backend = _resolve_terminal_env()  # a cron job may be sandboxed for itself
+    except Exception:
+        backend = (os.getenv("TERMINAL_ENV") or "local").strip().lower()
+    if backend != "local":
         return None
     here = Path(os.path.realpath(resolve_agent_cwd()))
     return None if here in (Path(os.path.realpath(Path.home())), Path(here.anchor)) else here

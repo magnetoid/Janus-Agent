@@ -91,6 +91,16 @@ def test_a_remote_terminal_is_not_this_directory(workspace, monkeypatch):
     assert card.render() == ""
 
 
+def test_a_run_sandboxed_for_itself_is_not_this_directory(workspace, monkeypatch):
+    """Cron in the gateway sets the backend per task and leaves TERMINAL_ENV alone."""
+    _turn(("./brick build", 0))
+    monkeypatch.setattr("tools.terminal_tool._resolve_terminal_env", lambda: "docker")
+    assert card.render() == ""
+    _turn(("python -m pytest -q", 0))
+    monkeypatch.setattr("tools.terminal_tool._resolve_terminal_env", lambda: "local")
+    assert "pytest" not in card.render() and "./brick build" in card.render()
+
+
 def test_sub_agents_save_nothing(workspace):
     _turn(("./brick build", 0), _delegate_depth=1)
     assert card.render() == ""
