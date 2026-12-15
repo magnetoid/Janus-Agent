@@ -24,7 +24,6 @@ agent/codex_responses_adapter.py::_normalize_codex_response
 agent/codex_responses_adapter.py::_preflight_codex_input_items
 agent/context_compressor.py::ContextCompressor._generate_summary
 agent/context_compressor.py::ContextCompressor.compress
-agent/conversation_compression.py::compress_context
 agent/conversation_loop.py::_handle_failed_call
 agent/conversation_loop.py::_handle_reply
 agent/conversation_loop.py::_recover_empty_reply
