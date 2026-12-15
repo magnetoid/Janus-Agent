@@ -122,6 +122,55 @@ def _env_float(name: str, default: float) -> float:
         return default
 
 
+class _RequestClient:
+    """The HTTP client of one request, closed at most once and by the right thread."""
+
+    def __init__(self, agent):
+        self._agent = agent
+        self._lock = threading.Lock()
+        self._client: Any = None
+        self._owner_tid: Optional[int] = None
+
+    def set(self, client: Any) -> Any:
+        with self._lock:
+            self._client = client
+            # #29507: stamp the owning thread so a stranger-thread interrupt
+            # only shuts the connection down rather than racing the worker
+            # for FD ownership during ``client.close()``.
+            self._owner_tid = threading.get_ident()
+        return client
+
+    def close(self, reason: str) -> None:
+        # #29507: dispatch on the calling thread.
+        #
+        # When the worker reaches its ``finally`` it owns the close and we
+        # pop + fully close. When a *stranger* thread (the interrupt-check
+        # loop, a stale detector) drives the close, only shut the sockets
+        # down so the worker's blocked ``recv``/``send`` unwinds with an
+        # ``EPIPE`` / EOF — and let the worker close ``client`` from its own
+        # thread on its way out. That avoids the FD-recycling race where the
+        # kernel reassigned a just-closed TLS socket FD to ``kanban.db``, and
+        # the still-live SSL BIO on the worker thread then wrote a 24-byte
+        # TLS application-data record into the SQLite header (#29507).
+        with self._lock:
+            client = self._client
+            stranger_thread = (
+                client is not None
+                and self._owner_tid is not None
+                and self._owner_tid != threading.get_ident()
+            )
+            if not stranger_thread:
+                # Owning thread (or no recorded owner) → pop and fully close.
+                self._client = None
+                self._owner_tid = None
+        if client is None:
+            return
+        if stranger_thread:
+            self._agent._abort_request_openai_client(client, reason=reason)
+        else:
+            self._agent._close_request_openai_client(client, reason=reason)
+
+
 def interruptible_api_call(agent, api_kwargs: dict):
     """
     Run the API call in a background thread so the main conversation loop
@@ -137,54 +186,12 @@ def interruptible_api_call(agent, api_kwargs: dict):
     provider fallback.
     """
     result = {"response": None, "error": None}
-    request_client_holder = {"client": None, "owner_tid": None}
-    request_client_lock = threading.Lock()
-
-    def _set_request_client(client):
-        with request_client_lock:
-            request_client_holder["client"] = client
-            # #29507: stamp the owning thread so a stranger-thread interrupt
-            # only shuts the connection down rather than racing the worker
-            # for FD ownership during ``client.close()``.
-            request_client_holder["owner_tid"] = threading.get_ident()
-        return client
-
-    def _close_request_client_once(reason: str) -> None:
-        # #29507: dispatch on the calling thread.
-        #
-        # When ``_call`` (the worker) reaches its ``finally`` it owns the
-        # close and we pop + fully close as before. When a *stranger* thread
-        # (the interrupt-check loop, the stale-call detector) drives the
-        # close, only shut the sockets down so the worker's blocked
-        # ``recv``/``send`` unwinds with an ``EPIPE`` / EOF — and let the
-        # worker close ``client`` from its own thread on its way out. That
-        # avoids the FD-recycling race where the kernel reassigned a
-        # just-closed TLS socket FD to ``kanban.db``, and the still-live SSL
-        # BIO on the worker thread then wrote a 24-byte TLS application-data
-        # record into the SQLite header (#29507).
-        with request_client_lock:
-            request_client = request_client_holder.get("client")
-            owner_tid = request_client_holder.get("owner_tid")
-            stranger_thread = (
-                request_client is not None
-                and owner_tid is not None
-                and owner_tid != threading.get_ident()
-            )
-            if not stranger_thread:
-                # Owning thread (or no recorded owner) → pop and fully close.
-                request_client_holder["client"] = None
-                request_client_holder["owner_tid"] = None
-        if request_client is None:
-            return
-        if stranger_thread:
-            agent._abort_request_openai_client(request_client, reason=reason)
-        else:
-            agent._close_request_openai_client(request_client, reason=reason)
+    request = _RequestClient(agent)
 
     def _call():
         try:
             if agent.api_mode == "codex_responses":
-                request_client = _set_request_client(
+                request_client = request.set(
                     agent._create_request_openai_client(
                         reason="codex_stream_request",
                         api_kwargs=api_kwargs,
@@ -221,7 +228,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
                     raise
                 result["response"] = normalize_converse_response(raw_response)
             else:
-                request_client = _set_request_client(
+                request_client = request.set(
                     agent._create_request_openai_client(
                         reason="chat_completion_request",
                         api_kwargs=api_kwargs,
@@ -231,7 +238,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
         except Exception as e:
             result["error"] = e
         finally:
-            _close_request_client_once("request_complete")
+            request.close("request_complete")
 
     # ── Stale-call timeout (mirrors streaming stale detector) ────────
     # Non-streaming calls return nothing until the full response is
@@ -389,7 +396,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
                     f"Reconnecting."
                 )
             try:
-                _close_request_client_once("codex_ttfb_kill")
+                request.close("codex_ttfb_kill")
             except Exception:
                 pass
             agent._touch_activity(
@@ -435,7 +442,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
                 f"Reconnecting."
             )
             try:
-                _close_request_client_once("codex_stream_idle_kill")
+                request.close("codex_stream_idle_kill")
             except Exception:
                 pass
             agent._touch_activity(
@@ -483,7 +490,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
                     agent._anthropic_client.close()
                     agent._rebuild_anthropic_client()
                 else:
-                    _close_request_client_once("stale_call_kill")
+                    request.close("stale_call_kill")
             except Exception:
                 pass
             agent._touch_activity(
@@ -514,7 +521,7 @@ def interruptible_api_call(agent, api_kwargs: dict):
                     agent._anthropic_client.close()
                     agent._rebuild_anthropic_client()
                 else:
-                    _close_request_client_once("interrupt_abort")
+                    request.close("interrupt_abort")
             except Exception:
                 pass
             raise InterruptedError("Agent interrupted during API call")
@@ -1549,6 +1556,747 @@ def cleanup_task_resources(agent, task_id: str) -> None:
 
 
 
+class _StreamCall:
+    """One streaming request, shared by its worker thread and the waiting one."""
+
+    def __init__(self, agent, api_kwargs: dict, on_first_delta=None):
+        self.agent = agent
+        self.api_kwargs = api_kwargs
+        self.client = _RequestClient(agent)
+        self.response: Any = None
+        self.error: Optional[BaseException] = None
+        # Tools whose call started arriving. If the stream dies before their
+        # arguments are complete, the user is told these did not run.
+        self.partial_tool_names: list = []
+        # Counters and headers of the current attempt, for the retry log.
+        self.diag: Optional[dict] = None
+        # Whether any answer text reached the user in this attempt.
+        self.text_sent = False
+        # Wall-clock timestamp of the last real streaming chunk.  The waiting
+        # thread uses this to detect stale connections that keep receiving
+        # SSE keep-alive pings but no actual data.
+        self.last_chunk_at = time.time()
+        self._on_first_delta = on_first_delta
+        self._first_delta_fired = False
+
+    def start_attempt(self) -> None:
+        """Forget what the dead attempt delivered, so the next starts clean."""
+        self.partial_tool_names = []
+        self.text_sent = False
+        self._first_delta_fired = False
+
+    def first_delta(self) -> None:
+        if not self._first_delta_fired and self._on_first_delta:
+            self._first_delta_fired = True
+            try:
+                self._on_first_delta()
+            except Exception:
+                pass
+
+    def text(self, text: str) -> None:
+        self.first_delta()
+        self.agent._fire_stream_delta(text)
+        self.text_sent = True
+
+    def reasoning(self, text: str) -> None:
+        self.first_delta()
+        self.agent._fire_reasoning_delta(text)
+
+    def tool_started(self, name: str) -> None:
+        self.first_delta()
+        self.agent._fire_tool_gen_started(name)
+
+    def chunk_arrived(self, chunk: Any) -> None:
+        """Note that data is flowing, so the stale detector leaves the stream alone."""
+        self.last_chunk_at = time.time()
+        self.agent._touch_activity("receiving stream response")
+        # Best-effort — failures are swallowed so the streaming hot path is
+        # never interrupted by diagnostic accounting.
+        diag: Any = self.diag
+        try:
+            diag["chunks"] = int(diag.get("chunks", 0)) + 1
+            if diag.get("first_chunk_at") is None:
+                diag["first_chunk_at"] = self.last_chunk_at
+            # Approximate byte size from the chunk's repr — exact wire bytes
+            # aren't exposed by the SDK, but len(repr(chunk)) is a stable
+            # proxy for "how much content arrived" that survives stub
+            # provider differences.
+            diag["bytes"] = int(diag.get("bytes", 0)) + len(repr(chunk))
+        except Exception:
+            pass
+
+
+def _stream_bedrock(call: _StreamCall) -> Any:
+    """Bedrock Converse uses boto3's converse_stream() with real-time delta
+    callbacks — same UX as Anthropic and chat_completions streaming."""
+    agent, api_kwargs = call.agent, call.api_kwargs
+
+    def _worker():
+        try:
+            from agent.bedrock_adapter import (
+                _get_bedrock_runtime_client,
+                invalidate_runtime_client,
+                is_stale_connection_error,
+                stream_converse_with_callbacks,
+            )
+            region = api_kwargs.pop("__bedrock_region__", "us-east-1")
+            api_kwargs.pop("__bedrock_converse__", None)
+            client = _get_bedrock_runtime_client(region)
+            try:
+                raw_response = client.converse_stream(**api_kwargs)
+            except Exception as exc:
+                # Evict the cached client on stale-connection failures
+                # so the outer retry loop builds a fresh client/pool.
+                if is_stale_connection_error(exc):
+                    invalidate_runtime_client(region)
+                raise
+            call.response = stream_converse_with_callbacks(
+                raw_response,
+                on_text_delta=call.text if agent._has_stream_consumers() else None,
+                on_tool_start=call.tool_started,
+                on_reasoning_delta=call.reasoning if agent.reasoning_callback or agent.stream_delta_callback else None,
+                on_interrupt_check=lambda: agent._interrupt_requested,
+            )
+        except Exception as e:
+            call.error = e
+
+    t = threading.Thread(target=_worker, daemon=True)
+    t.start()
+    while t.is_alive():
+        t.join(timeout=0.3)
+        if agent._interrupt_requested:
+            raise InterruptedError("Agent interrupted during Bedrock API call")
+    if call.error is not None:
+        raise call.error
+    return call.response
+
+
+def _stream_request_timeout(agent) -> Any:
+    """The httpx timeouts for one streaming request."""
+    import httpx
+    # Per-provider / per-model request_timeout_seconds (from config.yaml)
+    # wins over the JANUS_API_TIMEOUT env default if the user set it.
+    configured = get_provider_request_timeout(agent.provider, agent.model)
+    if configured is not None:
+        # Cap connect/pool at 60s even when provider timeout is higher.
+        # connect/pool cover TCP handshake, not model inference.
+        connect = min(configured, 60.0)
+        return httpx.Timeout(connect=connect, read=configured, write=configured, pool=connect)
+
+    base = float(os.getenv("JANUS_API_TIMEOUT", 1800.0))
+    read = float(os.getenv("JANUS_STREAM_READ_TIMEOUT", 120.0))
+    # Local providers (Ollama, llama.cpp, vLLM) can take minutes for
+    # prefill on large contexts before producing the first token.
+    # Auto-increase the httpx read timeout unless the user explicitly
+    # overrode JANUS_STREAM_READ_TIMEOUT.
+    if read == 120.0 and agent.base_url and is_local_endpoint(agent.base_url):
+        read = base
+        logger.debug(
+            "Local provider detected (%s) — stream read timeout raised to %.0fs",
+            agent.base_url, read,
+        )
+    return httpx.Timeout(connect=30.0, read=read, write=base, pool=30.0)
+
+
+class _StreamedToolCalls:
+    """Tool calls put together from the pieces a chat stream delivers."""
+
+    def __init__(self):
+        self._calls: dict = {}
+        self._announced: set = set()
+        # Ollama-compatible endpoints reuse index 0 for every tool call
+        # in a parallel batch, distinguishing them only by id.  Track
+        # the last seen id per raw index so we can detect a new tool
+        # call starting at the same index and redirect it to a fresh slot.
+        self._last_id_at: dict = {}  # raw index -> last seen non-empty id
+        self._slot_at: dict = {}     # raw index -> current slot in _calls
+
+    def __bool__(self) -> bool:
+        return bool(self._calls)
+
+    def _slot(self, piece: Any) -> int:
+        raw = piece.index if piece.index is not None else 0
+        piece_id = piece.id or ""
+        self._slot_at.setdefault(raw, raw)
+        if piece_id and raw in self._last_id_at and piece_id != self._last_id_at[raw]:
+            self._slot_at[raw] = max(self._calls, default=-1) + 1
+        if piece_id:
+            self._last_id_at[raw] = piece_id
+        return self._slot_at[raw]
+
+    def add(self, piece: Any) -> Optional[str]:
+        """Add one piece. Returns the tool's name the first time it is known."""
+        slot = self._slot(piece)
+        entry = self._calls.setdefault(slot, {
+            "id": piece.id or "",
+            "type": "function",
+            "function": {"name": "", "arguments": ""},
+            "extra_content": None,
+        })
+        if piece.id:
+            entry["id"] = piece.id
+        if piece.function:
+            if piece.function.name:
+                # Use assignment, not +=.  Function names are
+                # atomic identifiers delivered complete in the
+                # first chunk (OpenAI spec).  Some providers
+                # (MiniMax M2.7 via NVIDIA NIM) resend the full
+                # name in every chunk; concatenation would
+                # produce "read_fileread_file".  Assignment
+                # (matching the OpenAI Node SDK / LiteLLM /
+                # Vercel AI patterns) is immune to this.
+                entry["function"]["name"] = piece.function.name
+            if piece.function.arguments:
+                entry["function"]["arguments"] += piece.function.arguments
+        extra = getattr(piece, "extra_content", None)
+        if extra is None and hasattr(piece, "model_extra"):
+            extra = (piece.model_extra or {}).get("extra_content")
+        if extra is not None:
+            entry["extra_content"] = extra.model_dump() if hasattr(extra, "model_dump") else extra
+
+        name = entry["function"]["name"]
+        if not name or slot in self._announced:
+            return None
+        self._announced.add(slot)
+        return name
+
+    def build(self) -> tuple[Optional[list], bool]:
+        """The finished calls, and whether any has arguments that were cut off."""
+        if not self._calls:
+            return None, False
+        calls = []
+        truncated = False
+        for slot in sorted(self._calls):
+            tc = self._calls[slot]
+            arguments = tc["function"]["arguments"]
+            if arguments and arguments.strip():
+                try:
+                    json.loads(arguments)
+                except json.JSONDecodeError:
+                    # Attempt repair before flagging as truncated.
+                    # Models like GLM-5.1 via Ollama produce trailing
+                    # commas, unclosed brackets, Python None, etc.
+                    # Without repair, these hit the truncation handler
+                    # and kill the session.  _repair_tool_call_arguments
+                    # returns "{}" for unrepairable args, which is far
+                    # better than a crashed session.
+                    repaired = _repair_tool_call_arguments(arguments, tc["function"]["name"] or "?")
+                    if repaired != "{}":
+                        arguments = repaired
+                    else:
+                        truncated = True
+            calls.append(SimpleNamespace(
+                id=tc["id"],
+                type=tc["type"],
+                extra_content=tc.get("extra_content"),
+                function=SimpleNamespace(name=tc["function"]["name"], arguments=arguments),
+            ))
+        return calls, truncated
+
+
+def _open_chat_stream(call: _StreamCall) -> Any:
+    agent = call.agent
+    stream_kwargs = {
+        **call.api_kwargs,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "timeout": _stream_request_timeout(agent),
+    }
+    client = call.client.set(agent._create_request_openai_client(
+        reason="chat_completion_stream_request",
+        api_kwargs=stream_kwargs,
+    ))
+    # Reset stale-stream timer so the detector measures from this
+    # attempt's start, not a previous attempt's last chunk.
+    call.last_chunk_at = time.time()
+    agent._touch_activity("waiting for provider response (streaming)")
+    call.diag = agent._stream_diag_init()
+    stream = client.chat.completions.create(**stream_kwargs)
+
+    # The OpenAI SDK Stream object exposes the underlying httpx
+    # response via .response before any chunks are consumed.
+    response = getattr(stream, "response", None)
+    agent._capture_rate_limits(response)
+    # Snapshot diagnostic headers (cf-ray, x-openrouter-provider, etc.)
+    # so they survive even when the stream dies before any chunk
+    # arrives.  Best-effort; never raises.
+    agent._stream_diag_capture_response(call.diag, response)
+    # Log OpenRouter response cache status when present.
+    agent._check_openrouter_cache_status(response)
+    return stream
+
+
+def _stream_chat_completions(call: _StreamCall) -> Any:
+    """Stream a chat completions response, shaped like a non-streaming one."""
+    agent = call.agent
+    stream = _open_chat_stream(call)
+    content_parts: list = []
+    reasoning_parts: list = []
+    tool_calls = _StreamedToolCalls()
+    finish_reason = None
+    model_name = None
+    usage = None
+    for chunk in stream:
+        call.chunk_arrived(chunk)
+        if agent._interrupt_requested:
+            break
+
+        model_name = getattr(chunk, "model", None) or model_name
+        # Usage comes in the final chunk, often with empty choices
+        usage = getattr(chunk, "usage", None) or usage
+        if not chunk.choices:
+            continue
+
+        delta = chunk.choices[0].delta
+        reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+        if reasoning_text:
+            reasoning_parts.append(reasoning_text)
+            call.reasoning(reasoning_text)
+
+        if delta and delta.content:
+            content_parts.append(delta.content)
+            if not tool_calls:
+                call.text(delta.content)
+            # Tool calls suppress regular content streaming (avoids
+            # displaying chatty "I'll use the tool..." text alongside
+            # tool calls).  But reasoning tags embedded in suppressed
+            # content should still reach the display — otherwise the
+            # reasoning box only appears as a post-response fallback,
+            # rendering it confusingly after the already-streamed
+            # response.  Route suppressed content through the stream
+            # delta callback so its tag extraction can fire the
+            # reasoning display.  Non-reasoning text is harmlessly
+            # suppressed by the CLI's _stream_delta when the stream
+            # box is already closed (tool boundary flush).
+            elif agent.stream_delta_callback:
+                try:
+                    agent.stream_delta_callback(delta.content)
+                    agent._record_streamed_assistant_text(delta.content)
+                except Exception:
+                    pass
+
+        for piece in (delta and delta.tool_calls) or ():
+            name = tool_calls.add(piece)
+            if name:
+                call.tool_started(name)
+                call.partial_tool_names.append(name)
+
+        finish_reason = chunk.choices[0].finish_reason or finish_reason
+
+    finished_calls, truncated = tool_calls.build()
+
+    # Zero-chunk guard: stream yielded nothing usable — a provider/upstream
+    # error or malformed SSE, not a legitimate empty completion. Raise so the
+    # retry machinery handles it instead of fabricating a successful turn.
+    if finish_reason is None and not content_parts and not reasoning_parts and not tool_calls:
+        raise RuntimeError(
+            "Provider returned an empty stream with no finish_reason "
+            "(possible upstream error or malformed SSE response)."
+        )
+
+    message = SimpleNamespace(
+        role="assistant",
+        content="".join(content_parts) or None,
+        tool_calls=finished_calls,
+        reasoning_content="".join(reasoning_parts) or None,
+    )
+    return SimpleNamespace(
+        id="stream-" + str(uuid.uuid4()),
+        model=model_name,
+        choices=[SimpleNamespace(
+            index=0,
+            message=message,
+            finish_reason="length" if truncated else finish_reason or "stop",
+        )],
+        usage=usage,
+    )
+
+
+def _stream_anthropic(call: _StreamCall) -> Any:
+    """Stream an Anthropic Messages API response.
+
+    Fires delta callbacks for real-time token delivery, but returns
+    the native Anthropic Message object from get_final_message() so
+    the rest of the agent loop (validation, tool extraction, etc.)
+    works unchanged.
+    """
+    agent = call.agent
+    has_tool_use = False
+
+    # Reset stale-stream timer for this attempt
+    call.last_chunk_at = time.time()
+    call.diag = agent._stream_diag_init()
+    with agent._anthropic_client.messages.stream(**call.api_kwargs) as stream:
+        # The Anthropic SDK exposes the raw httpx response on
+        # ``stream.response``.  Snapshot diagnostic headers
+        # immediately so they survive a stream that dies before the
+        # first event.
+        try:
+            agent._stream_diag_capture_response(call.diag, getattr(stream, "response", None))
+        except Exception:
+            pass
+        for event in stream:
+            call.chunk_arrived(event)
+            if agent._interrupt_requested:
+                break
+
+            event_type = getattr(event, "type", None)
+            if event_type == "content_block_start":
+                block = getattr(event, "content_block", None)
+                if block and getattr(block, "type", None) == "tool_use":
+                    has_tool_use = True
+                    tool_name = getattr(block, "name", None)
+                    if tool_name:
+                        call.tool_started(tool_name)
+
+            elif event_type == "content_block_delta":
+                delta = getattr(event, "delta", None)
+                delta_type = getattr(delta, "type", None)
+                if delta_type == "text_delta":
+                    text = getattr(delta, "text", "")
+                    if text and not has_tool_use:
+                        call.text(text)
+                elif delta_type == "thinking_delta":
+                    thinking_text = getattr(delta, "thinking", "")
+                    if thinking_text:
+                        call.reasoning(thinking_text)
+
+        return stream.get_final_message()
+
+
+_SSE_CONNECTION_PHRASES = (
+    "connection lost",
+    "connection reset",
+    "connection closed",
+    "connection terminated",
+    "network error",
+    "network connection",
+    "terminated",
+    "peer closed",
+    "broken pipe",
+    "upstream connect error",
+)
+
+
+def _is_connection_drop(error: Exception) -> bool:
+    """Whether the network failed, as opposed to the provider saying no."""
+    import httpx
+    if isinstance(error, (
+        httpx.ReadTimeout, httpx.ConnectTimeout, httpx.PoolTimeout,
+        httpx.ConnectError, httpx.RemoteProtocolError, ConnectionError,
+    )):
+        return True
+    # SSE error events from proxies (e.g. OpenRouter sends
+    # {"error":{"message":"Network connection lost."}}) are
+    # raised as APIError by the OpenAI SDK.  These are
+    # semantically identical to httpx connection drops —
+    # the upstream stream died — and should be retried with
+    # a fresh connection.  Distinguish from HTTP errors:
+    # APIError from SSE has no status_code, while
+    # APIStatusError (4xx/5xx) always has one.
+    from openai import APIError
+    if not isinstance(error, APIError) or getattr(error, "status_code", None):
+        return False
+    text = str(error).lower()
+    return any(phrase in text for phrase in _SSE_CONNECTION_PHRASES)
+
+
+def _reconnect(call: _StreamCall, error: Exception, attempt: int, max_attempts: int, *, mid_tool_call: bool) -> None:
+    """Report the drop and throw away the dead connections before a retry."""
+    agent = call.agent
+    agent._emit_stream_drop(
+        error=error,
+        attempt=attempt + 1,
+        max_attempts=max_attempts,
+        mid_tool_call=mid_tool_call,
+        diag=call.diag,
+    )
+    reason = "stream_mid_tool_retry" if mid_tool_call else "stream_retry"
+    call.client.close(f"{reason}_cleanup")
+    # Also rebuild the primary client to purge any dead connections from
+    # the pool.
+    try:
+        agent._replace_primary_openai_client(reason=f"{reason}_pool_cleanup")
+    except Exception:
+        pass
+
+
+def _retry_after_delivery(
+    call: _StreamCall, error: Exception, attempt: int, max_attempts: int, *, transient: bool,
+) -> bool:
+    """The stream died AFTER some text was delivered. True to try again.
+
+    Normally we don't retry (the user already saw text, retrying would
+    duplicate it).  BUT: if a tool call was in-flight when the stream died,
+    silently aborting discards the tool call entirely.  In that case we
+    prefer to retry — the user sees a brief "reconnecting" marker +
+    duplicated preamble text, which is strictly better than a failed action
+    with a "retry manually" message.  Limit this to transient connection
+    errors (Clawdbot-style narrow gate): no tool has executed yet within this
+    API call, so silent retry is safe wrt side-effects.
+    """
+    agent = call.agent
+    if not (call.partial_tool_names and transient and attempt < max_attempts):
+        logger.warning("Streaming failed after partial delivery, not retrying: %s", error)
+        return False
+    # Fire a "reconnecting" marker so the user sees why the preamble is
+    # about to be re-streamed.  Structured WARNING is emitted by
+    # ``_emit_stream_drop``; no additional INFO line needed.
+    try:
+        agent._fire_stream_delta(
+            "\n\n⚠ Connection dropped mid tool-call; "
+            "reconnecting…\n\n"
+        )
+    except Exception:
+        pass
+    # Reset the streamed-text buffer so the retry's fresh preamble doesn't
+    # get double-recorded in _current_streamed_assistant_text (which would
+    # pollute the interim-visible-text comparison).
+    try:
+        agent._reset_stream_delivery_tracking()
+    except Exception:
+        pass
+    call.start_attempt()
+    _reconnect(call, error, attempt, max_attempts, mid_tool_call=True)
+    return True
+
+
+def _retry_stream(call: _StreamCall, error: Exception, attempt: int, max_attempts: int) -> bool:
+    """Decide what a failed attempt means. True to try again with a new connection.
+
+    On False the error goes to the main retry loop instead of falling back to
+    non-streaming inline.  The main loop has richer recovery: credential
+    rotation, provider fallback, backoff, and — for "stream not supported" —
+    will switch to non-streaming on the next attempt via _disable_streaming.
+    """
+    agent = call.agent
+    malformed = agent._is_provider_stream_parse_error(error)
+    transient = _is_connection_drop(error) or malformed
+    if call.text_sent:
+        return _retry_after_delivery(call, error, attempt, max_attempts, transient=transient)
+
+    if transient and attempt < max_attempts:
+        _reconnect(call, error, attempt, max_attempts, mid_tool_call=False)
+        return True
+
+    if transient:
+        # Retries exhausted. Log the final failure with full diagnostic
+        # detail (chain, headers, bytes/elapsed) via the same helper used for
+        # mid-flight retries — subagent lines get the ``[subagent-N]``
+        # log_prefix so the parent can attribute them.
+        agent._log_stream_retry(
+            kind="exhausted",
+            error=error,
+            attempt=max_attempts,
+            max_attempts=max_attempts,
+            mid_tool_call=False,
+            diag=call.diag,
+        )
+        what = "Provider returned malformed streaming data" if malformed else "Connection to provider failed"
+        agent._buffer_status(
+            f"❌ {what} after {max_attempts} attempts. "
+            "The provider may be experiencing issues — "
+            "try again in a moment."
+        )
+        return False
+
+    text = str(error).lower()
+    if "stream" in text and "not supported" in text:
+        agent._disable_streaming = True
+        agent._safe_print(
+            "\n⚠  Streaming is not supported for this "
+            "model/provider. Switching to non-streaming.\n"
+            "   To avoid this delay, set display.streaming: false "
+            "in config.yaml\n"
+        )
+    logger.info("Streaming failed before delivery: %s", error)
+    return False
+
+
+def _run_stream(call: _StreamCall) -> None:
+    """The worker thread: stream the answer, reconnecting when the connection drops."""
+    agent = call.agent
+    max_attempts = env_int("JANUS_STREAM_RETRIES", 2) + 1
+    try:
+        for attempt in range(1, max_attempts + 1):
+            # Check for interrupt before each retry attempt.  Without
+            # this, /stop closes the HTTP connection (waiting thread),
+            # but the retry loop opens a FRESH connection — negating the
+            # interrupt entirely.  On slow providers (ollama-cloud) each
+            # retry can block for the full stream-read timeout (120s+),
+            # causing multi-minute delays between /stop and response.
+            if agent._interrupt_requested:
+                # Through the normal result channel, so callers never miss
+                # an interrupt noticed here before the waiting thread sees it.
+                call.error = InterruptedError("Agent interrupted before stream retry")
+                return
+            try:
+                if agent.api_mode == "anthropic_messages":
+                    agent._try_refresh_anthropic_client_credentials()
+                    call.response = _stream_anthropic(call)
+                else:
+                    call.response = _stream_chat_completions(call)
+                return
+            except Exception as e:
+                if not _retry_stream(call, e, attempt, max_attempts):
+                    call.error = e
+                    return
+    except InterruptedError as e:
+        call.error = e
+    finally:
+        call.client.close("stream_request_complete")
+
+
+def _stream_stale_timeout(agent, api_kwargs: dict) -> float:
+    """Seconds without a chunk after which a stream counts as dead."""
+    # Provider-configured stale timeout takes priority over env default.
+    configured = get_provider_stale_timeout(agent.provider, agent.model)
+    base = configured if configured is not None else float(os.getenv("JANUS_STREAM_STALE_TIMEOUT", 180.0))
+    # Local providers (Ollama, oMLX, llama-cpp) can take 300+ seconds
+    # for prefill on large contexts.  Disable the stale detector unless
+    # the user explicitly set JANUS_STREAM_STALE_TIMEOUT.
+    if base == 180.0 and agent.base_url and is_local_endpoint(agent.base_url):
+        logger.debug("Local provider detected (%s) — stale stream timeout disabled", agent.base_url)
+        return float("inf")
+    # Scale the stale timeout for large contexts: slow models (like Opus)
+    # can legitimately think for minutes before producing the first token
+    # when the context is large.  Without this, the stale detector kills
+    # healthy connections during the model's thinking phase, producing
+    # spurious RemoteProtocolError ("peer closed connection").
+    tokens = estimate_request_context_tokens(api_kwargs)
+    if tokens > 100_000:
+        return max(base, 300.0)
+    if tokens > 50_000:
+        return max(base, 240.0)
+    return base
+
+
+def _kill_stale_stream(call: _StreamCall, elapsed: float, threshold: float) -> None:
+    """Close a connection that is kept alive by SSE pings but delivers no chunks,
+    so the worker's retry loop can start a fresh one."""
+    agent = call.agent
+    model = call.api_kwargs.get("model", "unknown")
+    tokens = estimate_request_context_tokens(call.api_kwargs)
+    logger.warning(
+        "Stream stale for %.0fs (threshold %.0fs) — no chunks received. "
+        "model=%s context=~%s tokens. Killing connection.",
+        elapsed, threshold, model, f"{tokens:,}",
+    )
+    agent._buffer_status(
+        f"⚠️ No response from provider for {int(elapsed)}s "
+        f"(model: {model}, "
+        f"context: ~{tokens:,} tokens). "
+        f"Reconnecting..."
+    )
+    try:
+        call.client.close("stale_stream_kill")
+    except Exception:
+        pass
+    # Rebuild the primary client too — its connection pool
+    # may hold dead sockets from the same provider outage.
+    try:
+        agent._replace_primary_openai_client(reason="stale_stream_pool_cleanup")
+    except Exception:
+        pass
+    # Reset the timer so we don't kill repeatedly while
+    # the worker thread processes the closure.
+    call.last_chunk_at = time.time()
+    agent._touch_activity(f"stale stream detected after {int(elapsed)}s, reconnecting")
+
+
+_STREAM_HEARTBEAT_INTERVAL = 30.0  # seconds between gateway activity touches
+
+
+def _wait_for_stream(call: _StreamCall, worker: threading.Thread, stale_timeout: float) -> None:
+    """Wait for the worker, watching for a dead stream and for /stop."""
+    agent = call.agent
+    last_heartbeat = time.time()
+    while worker.is_alive():
+        worker.join(timeout=0.3)
+
+        # Periodic heartbeat: touch the agent's activity tracker so the
+        # gateway's inactivity monitor knows we're alive while waiting
+        # for stream chunks.  Without this, long thinking pauses (e.g.
+        # reasoning models) or slow prefill on local providers (Ollama)
+        # trigger false inactivity timeouts.  The worker touches
+        # activity on each chunk, but the gap between API call start
+        # and first chunk can exceed the gateway timeout — especially
+        # when the stale-stream timeout is disabled (local providers).
+        now = time.time()
+        if now - last_heartbeat >= _STREAM_HEARTBEAT_INTERVAL:
+            last_heartbeat = now
+            agent._touch_activity(
+                f"waiting for stream response ({int(now - call.last_chunk_at)}s, no chunks yet)"
+            )
+
+        elapsed = time.time() - call.last_chunk_at
+        if elapsed > stale_timeout:
+            _kill_stale_stream(call, elapsed, stale_timeout)
+
+        if agent._interrupt_requested:
+            try:
+                if agent.api_mode == "anthropic_messages":
+                    agent._anthropic_client.close()
+                    agent._rebuild_anthropic_client()
+                else:
+                    call.client.close("stream_interrupt_abort")
+            except Exception:
+                pass
+            raise InterruptedError("Agent interrupted during streaming API call")
+
+
+def _partial_stream_response(call: _StreamCall) -> Any:
+    """What arrived before the stream died, as a response cut off by length.
+
+    Text already reached the user, so raising would make the outer retry loop
+    send it again.  finish_reason="length" makes the conversation loop's
+    continuation machinery fire instead, and tool_calls=None prevents
+    auto-execution of incomplete calls.
+    """
+    agent = call.agent
+    text = (getattr(agent, "_current_streamed_assistant_text", "") or "").strip() or None
+    names = list(call.partial_tool_names)
+    if names:
+        # Tell the user and the model which tool calls were dropped.
+        name_str = ", ".join(names[:3])
+        if len(names) > 3:
+            name_str += f", +{len(names) - 3} more"
+        warning = (
+            f"\n\n⚠ Stream stalled mid tool-call "
+            f"({name_str}); the action was not executed. "
+            f"Ask me to retry if you want to continue."
+        )
+        text = (text or "") + warning
+        # Fire as streaming delta so the user sees it immediately.
+        try:
+            agent._fire_stream_delta(warning)
+        except Exception:
+            pass
+        logger.warning(
+            "Partial stream dropped tool call(s) %s after %s chars "
+            "of text; surfaced warning to user: %s",
+            names, len(text), call.error,
+        )
+    else:
+        logger.warning(
+            "Partial stream delivered before error; returning "
+            "length-truncated stub with %s chars of recovered "
+            "content so the loop can continue from where the "
+            "stream died: %s",
+            len(text or ""), call.error,
+        )
+    message = SimpleNamespace(
+        role="assistant", content=text, tool_calls=None, reasoning_content=None,
+    )
+    return SimpleNamespace(
+        id=PARTIAL_STREAM_STUB_ID,
+        model=getattr(agent, "model", "unknown"),
+        choices=[SimpleNamespace(index=0, message=message, finish_reason=FINISH_REASON_LENGTH)],
+        usage=None,
+        _dropped_tool_names=names or None,
+    )
+
+
 def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=None):
     """Streaming variant of _interruptible_api_call for real-time token delivery.
 
@@ -1579,907 +2327,20 @@ def interruptible_streaming_api_call(agent, api_kwargs: dict, *, on_first_delta=
         finally:
             agent._codex_on_first_delta = None
 
-    # Bedrock Converse uses boto3's converse_stream() with real-time delta
-    # callbacks — same UX as Anthropic and chat_completions streaming.
+    call = _StreamCall(agent, api_kwargs, on_first_delta)
     if agent.api_mode == "bedrock_converse":
-        result = {"response": None, "error": None}
-        first_delta_fired = {"done": False}
-        deltas_were_sent = {"yes": False}
+        return _stream_bedrock(call)
 
-        def _fire_first():
-            if not first_delta_fired["done"] and on_first_delta:
-                first_delta_fired["done"] = True
-                try:
-                    on_first_delta()
-                except Exception:
-                    pass
+    stale_timeout = _stream_stale_timeout(agent, api_kwargs)
+    worker = threading.Thread(target=_run_stream, args=(call,), daemon=True)
+    worker.start()
+    _wait_for_stream(call, worker, stale_timeout)
+    if call.error is None:
+        return call.response
+    if call.text_sent:
+        return _partial_stream_response(call)
+    raise call.error
 
-        def _bedrock_call():
-            try:
-                from agent.bedrock_adapter import (
-                    _get_bedrock_runtime_client,
-                    invalidate_runtime_client,
-                    is_stale_connection_error,
-                    stream_converse_with_callbacks,
-                )
-                region = api_kwargs.pop("__bedrock_region__", "us-east-1")
-                api_kwargs.pop("__bedrock_converse__", None)
-                client = _get_bedrock_runtime_client(region)
-                try:
-                    raw_response = client.converse_stream(**api_kwargs)
-                except Exception as _bedrock_exc:
-                    # Evict the cached client on stale-connection failures
-                    # so the outer retry loop builds a fresh client/pool.
-                    if is_stale_connection_error(_bedrock_exc):
-                        invalidate_runtime_client(region)
-                    raise
-
-                def _on_text(text):
-                    _fire_first()
-                    agent._fire_stream_delta(text)
-                    deltas_were_sent["yes"] = True
-
-                def _on_tool(name):
-                    _fire_first()
-                    agent._fire_tool_gen_started(name)
-
-                def _on_reasoning(text):
-                    _fire_first()
-                    agent._fire_reasoning_delta(text)
-
-                result["response"] = stream_converse_with_callbacks(
-                    raw_response,
-                    on_text_delta=_on_text if agent._has_stream_consumers() else None,
-                    on_tool_start=_on_tool,
-                    on_reasoning_delta=_on_reasoning if agent.reasoning_callback or agent.stream_delta_callback else None,
-                    on_interrupt_check=lambda: agent._interrupt_requested,
-                )
-            except Exception as e:
-                result["error"] = e
-
-        t = threading.Thread(target=_bedrock_call, daemon=True)
-        t.start()
-        while t.is_alive():
-            t.join(timeout=0.3)
-            if agent._interrupt_requested:
-                raise InterruptedError("Agent interrupted during Bedrock API call")
-        if result["error"] is not None:
-            raise result["error"]
-        return result["response"]
-
-    result = {"response": None, "error": None, "partial_tool_names": []}
-    request_client_holder = {"client": None, "diag": None, "owner_tid": None}
-    request_client_lock = threading.Lock()
-
-    def _set_request_client(client):
-        with request_client_lock:
-            request_client_holder["client"] = client
-            # See #29507 explanation in the non-streaming variant above.
-            request_client_holder["owner_tid"] = threading.get_ident()
-        return client
-
-    def _close_request_client_once(reason: str) -> None:
-        # See #29507 explanation in the non-streaming variant above. A
-        # stranger thread (the interrupt-check / stale-stream detector loop)
-        # only aborts sockets — never pops, never calls ``client.close()`` —
-        # so the worker thread retains ownership of the FD release.
-        with request_client_lock:
-            request_client = request_client_holder.get("client")
-            owner_tid = request_client_holder.get("owner_tid")
-            stranger_thread = (
-                request_client is not None
-                and owner_tid is not None
-                and owner_tid != threading.get_ident()
-            )
-            if not stranger_thread:
-                request_client_holder["client"] = None
-                request_client_holder["owner_tid"] = None
-        if request_client is None:
-            return
-        if stranger_thread:
-            agent._abort_request_openai_client(request_client, reason=reason)
-        else:
-            agent._close_request_openai_client(request_client, reason=reason)
-
-    first_delta_fired = {"done": False}
-    deltas_were_sent = {"yes": False}  # Track if any deltas were fired (for fallback)
-    # Wall-clock timestamp of the last real streaming chunk.  The outer
-    # poll loop uses this to detect stale connections that keep receiving
-    # SSE keep-alive pings but no actual data.
-    last_chunk_time = {"t": time.time()}
-
-    def _fire_first_delta():
-        if not first_delta_fired["done"] and on_first_delta:
-            first_delta_fired["done"] = True
-            try:
-                on_first_delta()
-            except Exception:
-                pass
-
-    def _call_chat_completions():
-        """Stream a chat completions response."""
-        import httpx as _httpx
-        # Per-provider / per-model request_timeout_seconds (from config.yaml)
-        # wins over the JANUS_API_TIMEOUT env default if the user set it.
-        _provider_timeout_cfg = get_provider_request_timeout(agent.provider, agent.model)
-        _base_timeout = (
-            _provider_timeout_cfg
-            if _provider_timeout_cfg is not None
-            else float(os.getenv("JANUS_API_TIMEOUT", 1800.0))
-        )
-        # Read timeout: config wins here too.  Otherwise use
-        # JANUS_STREAM_READ_TIMEOUT (default 120s) for cloud providers.
-        if _provider_timeout_cfg is not None:
-            _stream_read_timeout = _provider_timeout_cfg
-        else:
-            _stream_read_timeout = float(os.getenv("JANUS_STREAM_READ_TIMEOUT", 120.0))
-            # Local providers (Ollama, llama.cpp, vLLM) can take minutes for
-            # prefill on large contexts before producing the first token.
-            # Auto-increase the httpx read timeout unless the user explicitly
-            # overrode JANUS_STREAM_READ_TIMEOUT.
-            if _stream_read_timeout == 120.0 and agent.base_url and is_local_endpoint(agent.base_url):
-                _stream_read_timeout = _base_timeout
-                logger.debug(
-                    "Local provider detected (%s) — stream read timeout raised to %.0fs",
-                    agent.base_url, _stream_read_timeout,
-                )
-        # Cap connect/pool at 60s even when provider timeout is higher.
-        # connect/pool cover TCP handshake, not model inference.
-        _conn_cap = min(_base_timeout, 60.0) if _provider_timeout_cfg is not None else 30.0
-        stream_kwargs = {
-            **api_kwargs,
-            "stream": True,
-            "stream_options": {"include_usage": True},
-            "timeout": _httpx.Timeout(
-                connect=_conn_cap,
-                read=_stream_read_timeout,
-                write=_base_timeout,
-                pool=_conn_cap,
-            ),
-        }
-        request_client = _set_request_client(
-            agent._create_request_openai_client(
-                reason="chat_completion_stream_request",
-                api_kwargs=stream_kwargs,
-            )
-        )
-        # Reset stale-stream timer so the detector measures from this
-        # attempt's start, not a previous attempt's last chunk.
-        last_chunk_time["t"] = time.time()
-        agent._touch_activity("waiting for provider response (streaming)")
-        # Initialize per-attempt stream diagnostics so the retry block can
-        # reach for them after the stream dies.  Lives on
-        # ``request_client_holder["diag"]`` for closure access.
-        _diag = agent._stream_diag_init()
-        request_client_holder["diag"] = _diag
-        stream = request_client.chat.completions.create(**stream_kwargs)
-
-        # Capture rate limit headers from the initial HTTP response.
-        # The OpenAI SDK Stream object exposes the underlying httpx
-        # response via .response before any chunks are consumed.
-        agent._capture_rate_limits(getattr(stream, "response", None))
-        # Snapshot diagnostic headers (cf-ray, x-openrouter-provider, etc.)
-        # so they survive even when the stream dies before any chunk
-        # arrives.  Best-effort; never raises.
-        agent._stream_diag_capture_response(_diag, getattr(stream, "response", None))
-
-        # Log OpenRouter response cache status when present.
-        agent._check_openrouter_cache_status(getattr(stream, "response", None))
-
-        content_parts: list = []
-        tool_calls_acc: dict = {}
-        tool_gen_notified: set = set()
-        # Ollama-compatible endpoints reuse index 0 for every tool call
-        # in a parallel batch, distinguishing them only by id.  Track
-        # the last seen id per raw index so we can detect a new tool
-        # call starting at the same index and redirect it to a fresh slot.
-        _last_id_at_idx: dict = {}      # raw_index -> last seen non-empty id
-        _active_slot_by_idx: dict = {}  # raw_index -> current slot in tool_calls_acc
-        finish_reason = None
-        model_name = None
-        role = "assistant"
-        reasoning_parts: list = []
-        usage_obj = None
-        for chunk in stream:
-            last_chunk_time["t"] = time.time()
-            agent._touch_activity("receiving stream response")
-
-            # Update per-attempt diagnostic counters.  Best-effort —
-            # failures are swallowed so the streaming hot path is never
-            # interrupted by diagnostic accounting.
-            try:
-                _diag["chunks"] = int(_diag.get("chunks", 0)) + 1
-                if _diag.get("first_chunk_at") is None:
-                    _diag["first_chunk_at"] = last_chunk_time["t"]
-                # Approximate byte size from the chunk's repr — exact wire
-                # bytes aren't exposed by the SDK, but len(repr(chunk)) is
-                # a stable proxy for "how much content arrived" that
-                # survives stub provider differences.
-                try:
-                    _diag["bytes"] = int(_diag.get("bytes", 0)) + len(repr(chunk))
-                except Exception:
-                    pass
-            except Exception:
-                pass
-
-            if agent._interrupt_requested:
-                break
-
-            if not chunk.choices:
-                if hasattr(chunk, "model") and chunk.model:
-                    model_name = chunk.model
-                # Usage comes in the final chunk with empty choices
-                if hasattr(chunk, "usage") and chunk.usage:
-                    usage_obj = chunk.usage
-                continue
-
-            delta = chunk.choices[0].delta
-            if hasattr(chunk, "model") and chunk.model:
-                model_name = chunk.model
-
-            # Accumulate reasoning content
-            reasoning_text = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-            if reasoning_text:
-                reasoning_parts.append(reasoning_text)
-                _fire_first_delta()
-                agent._fire_reasoning_delta(reasoning_text)
-
-            # Accumulate text content — fire callback only when no tool calls
-            if delta and delta.content:
-                content_parts.append(delta.content)
-                if not tool_calls_acc:
-                    _fire_first_delta()
-                    agent._fire_stream_delta(delta.content)
-                    deltas_were_sent["yes"] = True
-                # Tool calls suppress regular content streaming (avoids
-                # displaying chatty "I'll use the tool..." text alongside
-                # tool calls).  But reasoning tags embedded in suppressed
-                # content should still reach the display — otherwise the
-                # reasoning box only appears as a post-response fallback,
-                # rendering it confusingly after the already-streamed
-                # response.  Route suppressed content through the stream
-                # delta callback so its tag extraction can fire the
-                # reasoning display.  Non-reasoning text is harmlessly
-                # suppressed by the CLI's _stream_delta when the stream
-                # box is already closed (tool boundary flush).
-                elif agent.stream_delta_callback:
-                    try:
-                        agent.stream_delta_callback(delta.content)
-                        agent._record_streamed_assistant_text(delta.content)
-                    except Exception:
-                        pass
-
-            # Accumulate tool call deltas — notify display on first name
-            if delta and delta.tool_calls:
-                for tc_delta in delta.tool_calls:
-                    raw_idx = tc_delta.index if tc_delta.index is not None else 0
-                    delta_id = tc_delta.id or ""
-
-                    # Ollama fix: detect a new tool call reusing the same
-                    # raw index (different id) and redirect to a fresh slot.
-                    if raw_idx not in _active_slot_by_idx:
-                        _active_slot_by_idx[raw_idx] = raw_idx
-                    if (
-                        delta_id
-                        and raw_idx in _last_id_at_idx
-                        and delta_id != _last_id_at_idx[raw_idx]
-                    ):
-                        new_slot = max(tool_calls_acc, default=-1) + 1
-                        _active_slot_by_idx[raw_idx] = new_slot
-                    if delta_id:
-                        _last_id_at_idx[raw_idx] = delta_id
-                    idx = _active_slot_by_idx[raw_idx]
-
-                    if idx not in tool_calls_acc:
-                        tool_calls_acc[idx] = {
-                            "id": tc_delta.id or "",
-                            "type": "function",
-                            "function": {"name": "", "arguments": ""},
-                            "extra_content": None,
-                        }
-                    entry = tool_calls_acc[idx]
-                    if tc_delta.id:
-                        entry["id"] = tc_delta.id
-                    if tc_delta.function:
-                        if tc_delta.function.name:
-                            # Use assignment, not +=.  Function names are
-                            # atomic identifiers delivered complete in the
-                            # first chunk (OpenAI spec).  Some providers
-                            # (MiniMax M2.7 via NVIDIA NIM) resend the full
-                            # name in every chunk; concatenation would
-                            # produce "read_fileread_file".  Assignment
-                            # (matching the OpenAI Node SDK / LiteLLM /
-                            # Vercel AI patterns) is immune to this.
-                            entry["function"]["name"] = tc_delta.function.name
-                        if tc_delta.function.arguments:
-                            entry["function"]["arguments"] += tc_delta.function.arguments
-                    extra = getattr(tc_delta, "extra_content", None)
-                    if extra is None and hasattr(tc_delta, "model_extra"):
-                        extra = (tc_delta.model_extra or {}).get("extra_content")
-                    if extra is not None:
-                        if hasattr(extra, "model_dump"):
-                            extra = extra.model_dump()
-                        entry["extra_content"] = extra
-                    # Fire once per tool when the full name is available
-                    name = entry["function"]["name"]
-                    if name and idx not in tool_gen_notified:
-                        tool_gen_notified.add(idx)
-                        _fire_first_delta()
-                        agent._fire_tool_gen_started(name)
-                        # Record the partial tool-call name so the outer
-                        # stub-builder can surface a user-visible warning
-                        # if streaming dies before this tool's arguments
-                        # are fully delivered.  Without this, a stall
-                        # during tool-call JSON generation lets the stub
-                        # at line ~6107 return `tool_calls=None`, silently
-                        # discarding the attempted action.
-                        result["partial_tool_names"].append(name)
-
-            if chunk.choices[0].finish_reason:
-                finish_reason = chunk.choices[0].finish_reason
-
-            # Usage in the final chunk
-            if hasattr(chunk, "usage") and chunk.usage:
-                usage_obj = chunk.usage
-
-        # Build mock response matching non-streaming shape
-        full_content = "".join(content_parts) or None
-        mock_tool_calls = None
-        has_truncated_tool_args = False
-        if tool_calls_acc:
-            mock_tool_calls = []
-            for idx in sorted(tool_calls_acc):
-                tc = tool_calls_acc[idx]
-                arguments = tc["function"]["arguments"]
-                tool_name = tc["function"]["name"] or "?"
-                if arguments and arguments.strip():
-                    try:
-                        json.loads(arguments)
-                    except json.JSONDecodeError:
-                        # Attempt repair before flagging as truncated.
-                        # Models like GLM-5.1 via Ollama produce trailing
-                        # commas, unclosed brackets, Python None, etc.
-                        # Without repair, these hit the truncation handler
-                        # and kill the session.  _repair_tool_call_arguments
-                        # returns "{}" for unrepairable args, which is far
-                        # better than a crashed session.
-                        repaired = _repair_tool_call_arguments(arguments, tool_name)
-                        if repaired != "{}":
-                            # Successfully repaired — use the fixed args
-                            arguments = repaired
-                        else:
-                            # Unrepairable — flag for truncation handling
-                            has_truncated_tool_args = True
-                mock_tool_calls.append(SimpleNamespace(
-                    id=tc["id"],
-                    type=tc["type"],
-                    extra_content=tc.get("extra_content"),
-                    function=SimpleNamespace(
-                        name=tc["function"]["name"],
-                        arguments=arguments,
-                    ),
-                ))
-
-        # Zero-chunk guard: stream yielded nothing usable — a provider/upstream
-        # error or malformed SSE, not a legitimate empty completion. Raise so the
-        # retry machinery handles it instead of fabricating a successful turn.
-        if (
-            finish_reason is None
-            and not content_parts
-            and not reasoning_parts
-            and not tool_calls_acc
-        ):
-            raise RuntimeError(
-                "Provider returned an empty stream with no finish_reason "
-                "(possible upstream error or malformed SSE response)."
-            )
-
-        effective_finish_reason = finish_reason or "stop"
-        if has_truncated_tool_args:
-            effective_finish_reason = "length"
-
-        full_reasoning = "".join(reasoning_parts) or None
-        mock_message = SimpleNamespace(
-            role=role,
-            content=full_content,
-            tool_calls=mock_tool_calls,
-            reasoning_content=full_reasoning,
-        )
-        mock_choice = SimpleNamespace(
-            index=0,
-            message=mock_message,
-            finish_reason=effective_finish_reason,
-        )
-        return SimpleNamespace(
-            id="stream-" + str(uuid.uuid4()),
-            model=model_name,
-            choices=[mock_choice],
-            usage=usage_obj,
-        )
-
-    def _call_anthropic():
-        """Stream an Anthropic Messages API response.
-
-        Fires delta callbacks for real-time token delivery, but returns
-        the native Anthropic Message object from get_final_message() so
-        the rest of the agent loop (validation, tool extraction, etc.)
-        works unchanged.
-        """
-        has_tool_use = False
-
-        # Reset stale-stream timer for this attempt
-        last_chunk_time["t"] = time.time()
-        # Per-attempt diagnostic dict for the retry block to consume.
-        _diag = agent._stream_diag_init()
-        request_client_holder["diag"] = _diag
-        # Use the Anthropic SDK's streaming context manager
-        with agent._anthropic_client.messages.stream(**api_kwargs) as stream:
-            # The Anthropic SDK exposes the raw httpx response on
-            # ``stream.response``.  Snapshot diagnostic headers
-            # immediately so they survive a stream that dies before the
-            # first event.
-            try:
-                agent._stream_diag_capture_response(
-                    _diag, getattr(stream, "response", None)
-                )
-            except Exception:
-                pass
-            for event in stream:
-                # Update stale-stream timer on every event so the
-                # outer poll loop knows data is flowing.  Without
-                # this, the detector kills healthy long-running
-                # Opus streams after 180 s even when events are
-                # actively arriving (the chat_completions path
-                # already does this at the top of its chunk loop).
-                last_chunk_time["t"] = time.time()
-                agent._touch_activity("receiving stream response")
-
-                # Update per-attempt diagnostic counters (best-effort).
-                try:
-                    _diag["chunks"] = int(_diag.get("chunks", 0)) + 1
-                    if _diag.get("first_chunk_at") is None:
-                        _diag["first_chunk_at"] = last_chunk_time["t"]
-                    try:
-                        _diag["bytes"] = int(_diag.get("bytes", 0)) + len(repr(event))
-                    except Exception:
-                        pass
-                except Exception:
-                    pass
-
-                if agent._interrupt_requested:
-                    break
-
-                event_type = getattr(event, "type", None)
-
-                if event_type == "content_block_start":
-                    block = getattr(event, "content_block", None)
-                    if block and getattr(block, "type", None) == "tool_use":
-                        has_tool_use = True
-                        tool_name = getattr(block, "name", None)
-                        if tool_name:
-                            _fire_first_delta()
-                            agent._fire_tool_gen_started(tool_name)
-
-                elif event_type == "content_block_delta":
-                    delta = getattr(event, "delta", None)
-                    if delta:
-                        delta_type = getattr(delta, "type", None)
-                        if delta_type == "text_delta":
-                            text = getattr(delta, "text", "")
-                            if text and not has_tool_use:
-                                _fire_first_delta()
-                                agent._fire_stream_delta(text)
-                                deltas_were_sent["yes"] = True
-                        elif delta_type == "thinking_delta":
-                            thinking_text = getattr(delta, "thinking", "")
-                            if thinking_text:
-                                _fire_first_delta()
-                                agent._fire_reasoning_delta(thinking_text)
-
-            # Return the native Anthropic Message for downstream processing
-            return stream.get_final_message()
-
-    def _call():
-        import httpx as _httpx
-
-        _max_stream_retries = env_int("JANUS_STREAM_RETRIES", 2)
-
-        try:
-            for _stream_attempt in range(_max_stream_retries + 1):
-                # Check for interrupt before each retry attempt.  Without
-                # this, /stop closes the HTTP connection (outer poll loop),
-                # but the retry loop opens a FRESH connection — negating the
-                # interrupt entirely.  On slow providers (ollama-cloud) each
-                # retry can block for the full stream-read timeout (120s+),
-                # causing multi-minute delays between /stop and response.
-                if agent._interrupt_requested:
-                    raise InterruptedError("Agent interrupted before stream retry")
-                try:
-                    if agent.api_mode == "anthropic_messages":
-                        agent._try_refresh_anthropic_client_credentials()
-                        result["response"] = _call_anthropic()
-                    else:
-                        result["response"] = _call_chat_completions()
-                    return  # success
-                except Exception as e:
-                    _is_timeout = isinstance(
-                        e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout)
-                    )
-                    _is_conn_err = isinstance(
-                        e, (_httpx.ConnectError, _httpx.RemoteProtocolError, ConnectionError)
-                    )
-                    _is_stream_parse_err = agent._is_provider_stream_parse_error(e)
-
-                    # If the stream died AFTER some tokens were delivered:
-                    # normally we don't retry (the user already saw text,
-                    # retrying would duplicate it).  BUT: if a tool call
-                    # was in-flight when the stream died, silently aborting
-                    # discards the tool call entirely.  In that case we
-                    # prefer to retry — the user sees a brief
-                    # "reconnecting" marker + duplicated preamble text,
-                    # which is strictly better than a failed action with
-                    # a "retry manually" message.  Limit this to transient
-                    # connection errors (Clawdbot-style narrow gate): no
-                    # tool has executed yet within this API call, so
-                    # silent retry is safe wrt side-effects.
-                    if deltas_were_sent["yes"]:
-                        _partial_tool_in_flight = bool(
-                            result.get("partial_tool_names")
-                        )
-                        _is_sse_conn_err_preview = False
-                        if not _is_timeout and not _is_conn_err:
-                            from openai import APIError as _APIError
-                            if isinstance(e, _APIError) and not getattr(e, "status_code", None):
-                                _err_lower_preview = str(e).lower()
-                                _SSE_PREVIEW_PHRASES = (
-                                    "connection lost",
-                                    "connection reset",
-                                    "connection closed",
-                                    "connection terminated",
-                                    "network error",
-                                    "network connection",
-                                    "terminated",
-                                    "peer closed",
-                                    "broken pipe",
-                                    "upstream connect error",
-                                )
-                                _is_sse_conn_err_preview = any(
-                                    phrase in _err_lower_preview
-                                    for phrase in _SSE_PREVIEW_PHRASES
-                                )
-                        _is_transient = (
-                            _is_timeout
-                            or _is_conn_err
-                            or _is_sse_conn_err_preview
-                            or _is_stream_parse_err
-                        )
-                        _can_silent_retry = (
-                            _partial_tool_in_flight
-                            and _is_transient
-                            and _stream_attempt < _max_stream_retries
-                        )
-                        if not _can_silent_retry:
-                            # Either no tool call was in-flight (so the
-                            # turn was a pure text response — current
-                            # stub-with-recovered-text behaviour is
-                            # correct), or retries are exhausted, or the
-                            # error isn't transient.  Fall through to the
-                            # stub path.
-                            logger.warning(
-                                "Streaming failed after partial delivery, not retrying: %s", e
-                            )
-                            result["error"] = e
-                            return
-                        # Tool call was in-flight AND error is transient:
-                        # retry silently.  Clear per-attempt state so the
-                        # next stream starts clean.  Fire a "reconnecting"
-                        # marker so the user sees why the preamble is
-                        # about to be re-streamed.  Structured WARNING is
-                        # emitted by ``_emit_stream_drop`` below; no
-                        # additional INFO line needed.
-                        try:
-                            agent._fire_stream_delta(
-                                "\n\n⚠ Connection dropped mid tool-call; "
-                                "reconnecting…\n\n"
-                            )
-                        except Exception:
-                            pass
-                        # Reset the streamed-text buffer so the retry's
-                        # fresh preamble doesn't get double-recorded in
-                        # _current_streamed_assistant_text (which would
-                        # pollute the interim-visible-text comparison).
-                        try:
-                            agent._reset_stream_delivery_tracking()
-                        except Exception:
-                            pass
-                        # Reset in-memory accumulators so the next
-                        # attempt's chunks don't concat onto the dead
-                        # stream's partial JSON.
-                        result["partial_tool_names"] = []
-                        deltas_were_sent["yes"] = False
-                        first_delta_fired["done"] = False
-                        agent._emit_stream_drop(
-                            error=e,
-                            attempt=_stream_attempt + 2,
-                            max_attempts=_max_stream_retries + 1,
-                            mid_tool_call=True,
-                            diag=request_client_holder.get("diag"),
-                        )
-                        _close_request_client_once("stream_mid_tool_retry_cleanup")
-                        try:
-                            agent._replace_primary_openai_client(
-                                reason="stream_mid_tool_retry_pool_cleanup"
-                            )
-                        except Exception:
-                            pass
-                        continue
-
-                    # SSE error events from proxies (e.g. OpenRouter sends
-                    # {"error":{"message":"Network connection lost."}}) are
-                    # raised as APIError by the OpenAI SDK.  These are
-                    # semantically identical to httpx connection drops —
-                    # the upstream stream died — and should be retried with
-                    # a fresh connection.  Distinguish from HTTP errors:
-                    # APIError from SSE has no status_code, while
-                    # APIStatusError (4xx/5xx) always has one.
-                    _is_sse_conn_err = False
-                    if not _is_timeout and not _is_conn_err:
-                        from openai import APIError as _APIError
-                        if isinstance(e, _APIError) and not getattr(e, "status_code", None):
-                            _err_lower_sse = str(e).lower()
-                            _SSE_CONN_PHRASES = (
-                                "connection lost",
-                                "connection reset",
-                                "connection closed",
-                                "connection terminated",
-                                "network error",
-                                "network connection",
-                                "terminated",
-                                "peer closed",
-                                "broken pipe",
-                                "upstream connect error",
-                            )
-                            _is_sse_conn_err = any(
-                                phrase in _err_lower_sse
-                                for phrase in _SSE_CONN_PHRASES
-                            )
-
-                    if _is_timeout or _is_conn_err or _is_sse_conn_err or _is_stream_parse_err:
-                        # Transient network / timeout error. Retry the
-                        # streaming request with a fresh connection first.
-                        if _stream_attempt < _max_stream_retries:
-                            agent._emit_stream_drop(
-                                error=e,
-                                attempt=_stream_attempt + 2,
-                                max_attempts=_max_stream_retries + 1,
-                                mid_tool_call=False,
-                                diag=request_client_holder.get("diag"),
-                            )
-                            # Close the stale request client before retry
-                            _close_request_client_once("stream_retry_cleanup")
-                            # Also rebuild the primary client to purge
-                            # any dead connections from the pool.
-                            try:
-                                agent._replace_primary_openai_client(
-                                    reason="stream_retry_pool_cleanup"
-                                )
-                            except Exception:
-                                pass
-                            continue
-                        # Retries exhausted. Log the final failure with
-                        # full diagnostic detail (chain, headers,
-                        # bytes/elapsed) via the same helper used for
-                        # mid-flight retries — subagent lines get the
-                        # ``[subagent-N]`` log_prefix so the parent can
-                        # attribute them.
-                        agent._log_stream_retry(
-                            kind="exhausted",
-                            error=e,
-                            attempt=_max_stream_retries + 1,
-                            max_attempts=_max_stream_retries + 1,
-                            mid_tool_call=False,
-                            diag=request_client_holder.get("diag"),
-                        )
-                        agent._buffer_status(
-                            "❌ Provider returned malformed streaming data after "
-                            f"{_max_stream_retries + 1} attempts. "
-                            "The provider may be experiencing issues — "
-                            "try again in a moment."
-                            if _is_stream_parse_err else
-                            "❌ Connection to provider failed after "
-                            f"{_max_stream_retries + 1} attempts. "
-                            "The provider may be experiencing issues — "
-                            "try again in a moment."
-                        )
-                    else:
-                        _err_lower = str(e).lower()
-                        _is_stream_unsupported = (
-                            "stream" in _err_lower
-                            and "not supported" in _err_lower
-                        )
-                        if _is_stream_unsupported:
-                            agent._disable_streaming = True
-                            agent._safe_print(
-                                "\n⚠  Streaming is not supported for this "
-                                "model/provider. Switching to non-streaming.\n"
-                                "   To avoid this delay, set display.streaming: false "
-                                "in config.yaml\n"
-                            )
-                        logger.info(
-                            "Streaming failed before delivery: %s",
-                            e,
-                        )
-
-                    # Propagate the error to the main retry loop instead of
-                    # falling back to non-streaming inline.  The main loop has
-                    # richer recovery: credential rotation, provider fallback,
-                    # backoff, and — for "stream not supported" — will switch
-                    # to non-streaming on the next attempt via _disable_streaming.
-                    result["error"] = e
-                    return
-        except InterruptedError as e:
-            # The interrupt may be noticed inside the worker thread before
-            # the polling loop sees it. Surface it through the normal result
-            # channel so callers never miss a fast pre-retry interrupt.
-            result["error"] = e
-            return
-        finally:
-            _close_request_client_once("stream_request_complete")
-
-    # Provider-configured stale timeout takes priority over env default.
-    _cfg_stale = get_provider_stale_timeout(agent.provider, agent.model)
-    if _cfg_stale is not None:
-        _stream_stale_timeout_base = _cfg_stale
-    else:
-        _stream_stale_timeout_base = float(os.getenv("JANUS_STREAM_STALE_TIMEOUT", 180.0))
-    # Local providers (Ollama, oMLX, llama-cpp) can take 300+ seconds
-    # for prefill on large contexts.  Disable the stale detector unless
-    # the user explicitly set JANUS_STREAM_STALE_TIMEOUT.
-    if _stream_stale_timeout_base == 180.0 and agent.base_url and is_local_endpoint(agent.base_url):
-        _stream_stale_timeout = float("inf")
-        logger.debug("Local provider detected (%s) — stale stream timeout disabled", agent.base_url)
-    else:
-        # Scale the stale timeout for large contexts: slow models (like Opus)
-        # can legitimately think for minutes before producing the first token
-        # when the context is large.  Without this, the stale detector kills
-        # healthy connections during the model's thinking phase, producing
-        # spurious RemoteProtocolError ("peer closed connection").
-        _est_tokens = estimate_request_context_tokens(api_kwargs)
-        if _est_tokens > 100_000:
-            _stream_stale_timeout = max(_stream_stale_timeout_base, 300.0)
-        elif _est_tokens > 50_000:
-            _stream_stale_timeout = max(_stream_stale_timeout_base, 240.0)
-        else:
-            _stream_stale_timeout = _stream_stale_timeout_base
-
-    t = threading.Thread(target=_call, daemon=True)
-    t.start()
-    _last_heartbeat = time.time()
-    _HEARTBEAT_INTERVAL = 30.0  # seconds between gateway activity touches
-    while t.is_alive():
-        t.join(timeout=0.3)
-
-        # Periodic heartbeat: touch the agent's activity tracker so the
-        # gateway's inactivity monitor knows we're alive while waiting
-        # for stream chunks.  Without this, long thinking pauses (e.g.
-        # reasoning models) or slow prefill on local providers (Ollama)
-        # trigger false inactivity timeouts.  The _call thread touches
-        # activity on each chunk, but the gap between API call start
-        # and first chunk can exceed the gateway timeout — especially
-        # when the stale-stream timeout is disabled (local providers).
-        _hb_now = time.time()
-        if _hb_now - _last_heartbeat >= _HEARTBEAT_INTERVAL:
-            _last_heartbeat = _hb_now
-            _waiting_secs = int(_hb_now - last_chunk_time["t"])
-            agent._touch_activity(
-                f"waiting for stream response ({_waiting_secs}s, no chunks yet)"
-            )
-
-        # Detect stale streams: connections kept alive by SSE pings
-        # but delivering no real chunks.  Kill the client so the
-        # inner retry loop can start a fresh connection.
-        _stale_elapsed = time.time() - last_chunk_time["t"]
-        if _stale_elapsed > _stream_stale_timeout:
-            _est_ctx = estimate_request_context_tokens(api_kwargs)
-            logger.warning(
-                "Stream stale for %.0fs (threshold %.0fs) — no chunks received. "
-                "model=%s context=~%s tokens. Killing connection.",
-                _stale_elapsed, _stream_stale_timeout,
-                api_kwargs.get("model", "unknown"), f"{_est_ctx:,}",
-            )
-            agent._buffer_status(
-                f"⚠️ No response from provider for {int(_stale_elapsed)}s "
-                f"(model: {api_kwargs.get('model', 'unknown')}, "
-                f"context: ~{_est_ctx:,} tokens). "
-                f"Reconnecting..."
-            )
-            try:
-                _close_request_client_once("stale_stream_kill")
-            except Exception:
-                pass
-            # Rebuild the primary client too — its connection pool
-            # may hold dead sockets from the same provider outage.
-            try:
-                agent._replace_primary_openai_client(reason="stale_stream_pool_cleanup")
-            except Exception:
-                pass
-            # Reset the timer so we don't kill repeatedly while
-            # the inner thread processes the closure.
-            last_chunk_time["t"] = time.time()
-            agent._touch_activity(
-                f"stale stream detected after {int(_stale_elapsed)}s, reconnecting"
-            )
-
-        if agent._interrupt_requested:
-            try:
-                if agent.api_mode == "anthropic_messages":
-                    agent._anthropic_client.close()
-                    agent._rebuild_anthropic_client()
-                else:
-                    _close_request_client_once("stream_interrupt_abort")
-            except Exception:
-                pass
-            raise InterruptedError("Agent interrupted during streaming API call")
-    if result["error"] is not None:
-        if deltas_were_sent["yes"]:
-            # Streaming failed AFTER some tokens were already delivered to
-            # the platform.  Re-raising would let the outer retry loop make
-            # Return a partial response stub with finish_reason="length"
-            # so the conversation loop's continuation machinery fires.
-            # tool_calls=None prevents auto-execution of incomplete calls.
-            _partial_text = (
-                getattr(agent, "_current_streamed_assistant_text", "") or ""
-            ).strip() or None
-
-            # Append a user-visible warning if tool calls were dropped so
-            # the user and model both know what was attempted.
-            _partial_names = list(result.get("partial_tool_names") or [])
-            if _partial_names:
-                _name_str = ", ".join(_partial_names[:3])
-                if len(_partial_names) > 3:
-                    _name_str += f", +{len(_partial_names) - 3} more"
-                _warn = (
-                    f"\n\n⚠ Stream stalled mid tool-call "
-                    f"({_name_str}); the action was not executed. "
-                    f"Ask me to retry if you want to continue."
-                )
-                _partial_text = (_partial_text or "") + _warn
-                # Fire as streaming delta so the user sees it immediately.
-                try:
-                    agent._fire_stream_delta(_warn)
-                except Exception:
-                    pass
-                logger.warning(
-                    "Partial stream dropped tool call(s) %s after %s chars "
-                    "of text; surfaced warning to user: %s",
-                    _partial_names, len(_partial_text or ""), result["error"],
-                )
-                _stub_finish_reason = FINISH_REASON_LENGTH
-            else:
-                logger.warning(
-                    "Partial stream delivered before error; returning "
-                    "length-truncated stub with %s chars of recovered "
-                    "content so the loop can continue from where the "
-                    "stream died: %s",
-                    len(_partial_text or ""),
-                    result["error"],
-                )
-                _stub_finish_reason = FINISH_REASON_LENGTH
-            _stub_msg = SimpleNamespace(
-                role="assistant", content=_partial_text, tool_calls=None,
-                reasoning_content=None,
-            )
-            return SimpleNamespace(
-                id=PARTIAL_STREAM_STUB_ID,
-                model=getattr(agent, "model", "unknown"),
-                choices=[SimpleNamespace(
-                    index=0, message=_stub_msg, finish_reason=_stub_finish_reason,
-                )],
-                usage=None,
-                _dropped_tool_names=_partial_names or None,
-            )
-        raise result["error"]
-    return result["response"]
 
 # ── Provider fallback ──────────────────────────────────────────────────
 

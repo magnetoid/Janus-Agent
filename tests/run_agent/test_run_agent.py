@@ -12,6 +12,7 @@ import io
 import json
 import logging
 import re
+import threading
 import uuid
 from logging.handlers import RotatingFileHandler
 from pathlib import Path
@@ -5931,13 +5932,30 @@ class TestAnthropicInterruptHandler:
         assert "build_anthropic_client" in source, \
             "interruptible_api_call must rebuild Anthropic client after interrupt"
 
-    def test_streaming_has_anthropic_branch(self):
-        """_streaming_api_call must also handle Anthropic interrupt."""
-        import inspect
-        from agent.chat_completion_helpers import interruptible_streaming_api_call
-        source = inspect.getsource(interruptible_streaming_api_call)
-        assert "anthropic_messages" in source, \
-            "interruptible_streaming_api_call must handle Anthropic interrupt"
+    def test_interrupted_stream_closes_and_rebuilds_the_anthropic_client(self, agent):
+        """/stop during a silent stream ends the call and drops the connection."""
+        agent.api_mode = "anthropic_messages"
+        agent._try_refresh_anthropic_client_credentials = MagicMock()
+        agent._rebuild_anthropic_client = MagicMock()
+        closed = threading.Event()
+
+        def silent_stream():
+            agent._interrupt_requested = True
+            closed.wait(10)
+            yield from ()
+
+        stream = MagicMock()
+        stream.__enter__.return_value = stream
+        stream.__iter__.side_effect = silent_stream
+        agent._anthropic_client = MagicMock()
+        agent._anthropic_client.messages.stream.return_value = stream
+        agent._anthropic_client.close.side_effect = closed.set
+
+        with pytest.raises(InterruptedError):
+            agent._interruptible_streaming_api_call({"model": "m", "messages": []})
+
+        assert closed.is_set()
+        agent._rebuild_anthropic_client.assert_called_once()
 
 
 # ---------------------------------------------------------------------------
