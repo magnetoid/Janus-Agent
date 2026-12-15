@@ -369,6 +369,379 @@ def _goal_state_block(agent: Any) -> str:
         return ""
 
 
+def _acquire_lock(agent: Any, lock_db: Any, session_id: str) -> Tuple[bool, Optional[str]]:
+    """Take the session's compression lock: (may compress, holder to release).
+
+    Atomic, state.db-backed lock per session_id.  Without this, two
+    AIAgent instances that share the same session_id (most commonly the
+    parent-turn agent and its background-review fork — see
+    ``agent/background_review.py``: ``review_agent.session_id =
+    agent.session_id``) can each call compress() on overlapping
+    snapshots of the same conversation.  Both succeed, both rotate
+    ``agent.session_id`` to a fresh id, both create child sessions in
+    state.db parented to the same old id.  The gateway's SessionEntry
+    only catches one rotation, so the other child becomes an orphan
+    that silently accumulates writes — Damien's repro shape.
+
+    Acquire keyed on the OLD session_id (the rotation target's parent),
+    because that's the id that competing paths see and read from
+    SessionEntry at the start of their own compression attempt.
+
+    If we can't acquire the lock, another path is mid-compression on
+    this session.  Aborting is correct: the messages are unchanged, the
+    other path's rotation will produce the canonical new session_id,
+    and our caller's auto-compress loop sees ``len(returned) == len(input)``
+    and stops retrying for this cycle. The session is NOT corrupted —
+    we just sit out this round and let the winner finish.
+    """
+    if lock_db is None or not session_id:
+        return True, None
+    holder = _compression_lock_holder(agent)
+    # Probe whether the lock subsystem is actually available on this
+    # SessionDB instance.  A process running mismatched module versions
+    # (e.g. ``conversation_compression.py`` reloaded after a pull but the
+    # long-lived ``janus_state.SessionDB`` class still bound to the
+    # pre-#34351 version in memory) has the call site but not the method.
+    # In that case ``try_acquire_compression_lock`` raises AttributeError —
+    # NOT a ``sqlite3.Error`` — so the method's own fail-open guard never
+    # runs and the exception propagates to the outer agent loop, which
+    # prints the error and retries.  Because compression never succeeds,
+    # the token count never drops and the loop re-triggers compaction
+    # forever (the "API call #47/#48/#49 ... has no attribute
+    # try_acquire_compression_lock" spin).  Fail OPEN here: if the lock
+    # subsystem is missing or broken in any unexpected way, skip locking
+    # and proceed with compression.  Skipping the lock risks a rare
+    # concurrent-compression session fork; an infinite no-progress loop
+    # that never compresses at all is strictly worse.
+    try:
+        acquired = lock_db.try_acquire_compression_lock(session_id, holder)
+    except Exception as _lock_err:
+        # Broken/absent lock subsystem (version skew, etc.).  Log once
+        # per session and proceed WITHOUT the lock rather than letting
+        # the exception spin the outer loop.
+        if getattr(agent, "_last_compression_lock_error_sid", None) != session_id:
+            agent._last_compression_lock_error_sid = session_id
+            logger.warning(
+                "compression lock subsystem unavailable for session=%s "
+                "(%s: %s) — proceeding without lock. This usually means a "
+                "stale in-memory module after an update; restart the "
+                "process (or `janus update`) to resync.",
+                session_id, type(_lock_err).__name__, _lock_err,
+            )
+        return True, None  # we don't own anything to release
+    if acquired:
+        return True, holder
+
+    try:
+        existing = lock_db.get_compression_lock_holder(session_id)
+    except Exception:
+        existing = None
+    logger.warning(
+        "compression skipped: another path is compressing session=%s "
+        "(holder=%s) — returning messages unchanged to avoid session fork",
+        session_id, existing,
+    )
+    # Surface to the user once — quiet for downstream auto-compress loops
+    if getattr(agent, "_last_compression_lock_warning_sid", None) != session_id:
+        agent._last_compression_lock_warning_sid = session_id
+        try:
+            agent._emit_warning(
+                "⚠ Skipping concurrent compression — another path "
+                "is already compressing this session. Will retry "
+                "after it finishes."
+            )
+        except Exception:
+            pass
+    return False, None
+
+
+def _current_system_prompt(agent: Any, system_message: str) -> str:
+    """The prompt in use, for a compression that changes nothing."""
+    return getattr(agent, "_cached_system_prompt", None) or agent._build_system_prompt(system_message)
+
+
+def _before_compression(agent: Any, messages: list) -> str:
+    """Save what is about to be discarded; returns the memory provider's insight."""
+    # Notify external memory provider before compression discards context, and
+    # CAPTURE its distilled insight so we can persist it post-compression (the
+    # return value was previously dropped). See plans/self-improvement-roadmap.md 2.3.
+    insight = ""
+    if agent._memory_manager:
+        try:
+            insight = agent._memory_manager.on_pre_compress(messages) or ""
+        except Exception:
+            insight = ""
+
+    # Memory flush (memory.flush_before_compaction, default off): mine durable
+    # facts from the not-yet-flushed conversation into MEMORY.md/USER.md before
+    # the compressor discards it. Files only; never blocks compaction.
+    try:
+        from agent.memory_flush import flush_before_compaction
+        flush_before_compaction(agent, messages)
+    except Exception as _flush_err:
+        logger.debug("memory flush before compaction failed: %s", _flush_err)
+    return insight
+
+
+def _keep_insight(agent: Any, messages: list, insight: str) -> None:
+    """Route the captured pre-compression insight into the durable lessons store.
+
+    Cache-safe: the history has changed already. The first user turn is a cheap
+    task_type (same pattern as auto_mine's topic), so compression-sourced
+    lessons carry retrieval signal instead of all landing in the "general"
+    bucket.
+    """
+    first_user = next(
+        (str(m.get("content", "")).strip()[:60]
+         for m in messages
+         if isinstance(m, dict) and m.get("role") == "user"
+         and str(m.get("content", "")).strip()),
+        "",
+    )
+    _route_precompress_insight_to_lessons(
+        insight, session_id=getattr(agent, "session_id", "") or "",
+        task_type=first_user)
+
+
+def _warn_about_summary(agent: Any) -> None:
+    """Tell the user, once per cause, that the summary did not go as configured."""
+    summary_error = getattr(agent.context_compressor, "_last_summary_error", None)
+    if summary_error:
+        if getattr(agent, "_last_compression_summary_warning", None) != summary_error:
+            agent._last_compression_summary_warning = summary_error
+            agent._emit_warning(
+                f"⚠ Compression summary failed: {summary_error}. "
+                "Inserted a fallback context marker."
+            )
+        return
+    # No hard failure — but did the configured aux model error out
+    # and get recovered by retrying on main?  Surface that so users
+    # know their auxiliary.compression.model setting is broken even
+    # though compression succeeded.
+    failed_model = getattr(agent.context_compressor, "_last_aux_model_failure_model", None)
+    failure = getattr(agent.context_compressor, "_last_aux_model_failure_error", None)
+    if failed_model:
+        # Dedup on (model, error) so we don't spam on every compaction
+        key = (failed_model, failure)
+        if getattr(agent, "_last_aux_fallback_warning_key", None) != key:
+            agent._last_aux_fallback_warning_key = key
+            agent._emit_warning(
+                f"ℹ Configured compression model '{failed_model}' failed "
+                f"({failure or 'unknown error'}). Recovered using main model — "
+                "check auxiliary.compression.model in config.yaml."
+            )
+
+
+def _split_session(agent: Any, messages: list, new_system_prompt: str) -> str:
+    """Continue in a new session row; returns the old session's id.
+
+    The id is "" when the session was not split. It is returned also when a
+    later step failed, because ``agent.session_id`` has changed by then.
+    """
+    if not agent._session_db:
+        return ""
+    old_session_id = ""
+    try:
+        # Propagate title to the new session with auto-numbering
+        old_title = agent._session_db.get_session_title(agent.session_id)
+        # Trigger memory extraction on the old session before it rotates.
+        agent.commit_memory_session(messages)
+        agent._session_db.end_session(agent.session_id, "compression")
+        old_session_id = agent.session_id
+        agent.session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
+        try:
+            from gateway.session_context import set_current_session_id
+
+            set_current_session_id(agent.session_id)
+        except Exception:
+            os.environ["JANUS_SESSION_ID"] = agent.session_id
+        # The CLI, gateway and TUI look up a standing /goal under
+        # agent.session_id from here on, so it moves now, before a
+        # failed create_session below could strand it. Agents that
+        # borrow another agent's session id (the background-review
+        # fork) are built without a session_db and never get here.
+        _carry_goal_to_new_session(agent._session_db, old_session_id, agent.session_id)
+        agent._session_db_created = False
+        agent._session_db.create_session(
+            session_id=agent.session_id,
+            source=agent.platform or os.environ.get("JANUS_SESSION_SOURCE", "cli"),
+            model=agent.model,
+            model_config=agent._session_init_model_config,
+            parent_session_id=old_session_id,
+        )
+        agent._session_db_created = True
+        # Auto-number the title for the continuation session
+        if old_title:
+            try:
+                new_title = agent._session_db.get_next_title_in_lineage(old_title)
+                agent._session_db.set_session_title(agent.session_id, new_title)
+            except Exception as e:
+                logger.debug("Could not propagate title on compression: %s", e)
+        agent._session_db.update_system_prompt(agent.session_id, new_system_prompt)
+        # Reset flush cursor — new session starts with no messages written
+        agent._last_flushed_db_idx = 0
+    except Exception as e:
+        logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
+    return old_session_id or ""
+
+
+def _announce_compression(agent: Any, compressed: list, old_session_id: str, messages_before: int) -> None:
+    """Tell the context engine, memory providers and plugins.
+
+    They are observers: a failure in one never affects the compaction.
+    """
+    # Notify the context engine that the session_id rotated because of
+    # compression (not a fresh /new). Plugin engines (e.g. janus-lcm) use
+    # boundary_reason="compression" to preserve DAG lineage across the
+    # rollover instead of re-initializing fresh per-session state.
+    # See janus-lcm#68. Built-in ContextCompressor ignores kwargs.
+    try:
+        if old_session_id and hasattr(agent.context_compressor, "on_session_start"):
+            agent.context_compressor.on_session_start(
+                agent.session_id or "",
+                boundary_reason="compression",
+                old_session_id=old_session_id,
+                conversation_id=getattr(agent, "_gateway_session_key", None),
+            )
+    except Exception as _ce_err:
+        logger.debug("context engine on_session_start (compression): %s", _ce_err)
+
+    # Notify memory providers of the compression-driven session_id rotation
+    # so provider-cached per-session state (Hindsight's _document_id,
+    # accumulated turn buffers, counters) refreshes. reset=False because
+    # the logical conversation continues; only the id and DB row rolled
+    # over. See #6672.
+    try:
+        if old_session_id and agent._memory_manager:
+            agent._memory_manager.on_session_switch(
+                agent.session_id or "",
+                parent_session_id=old_session_id,
+                reset=False,
+                reason="compression",
+            )
+    except Exception as _me_err:
+        logger.debug("memory manager on_session_switch (compression): %s", _me_err)
+
+    # Post-compaction lifecycle: memory providers and plugins see the
+    # compacted transcript (return values are ignored).
+    try:
+        if agent._memory_manager:
+            agent._memory_manager.on_post_compress(
+                compressed,
+                old_session_id=old_session_id,
+                new_session_id=agent.session_id or "",
+            )
+    except Exception as _pc_err:
+        logger.debug("memory manager on_post_compress: %s", _pc_err)
+    try:
+        from janus_cli.plugins import invoke_hook as _invoke_hook
+        _invoke_hook(
+            "post_compress",
+            session_id=agent.session_id or "",
+            old_session_id=old_session_id,
+            messages_before=messages_before,
+            messages_after=len(compressed),
+            compression_count=getattr(agent.context_compressor, "compression_count", 0),
+            messages=compressed,
+        )
+    except Exception as _ph_err:
+        logger.debug("post_compress plugin hook: %s", _ph_err)
+
+
+def _compress_locked(
+    agent: Any,
+    messages: list,
+    system_message: str,
+    *,
+    approx_tokens: Optional[int],
+    task_id: str,
+    focus_topic: Optional[str],
+    force: bool,
+) -> Tuple[list, str]:
+    """:func:`compress_context`, for the one path that may compress now."""
+    messages_before = len(messages)
+    insight = _before_compression(agent, messages)
+    try:
+        compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens, focus_topic=focus_topic, force=force)
+    except TypeError:
+        # Plugin context engine with strict signature that doesn't accept
+        # focus_topic / force — fall back to calling without them.
+        compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens)
+
+    # If compression aborted (aux LLM failed to produce a usable summary)
+    # the compressor returns the input messages unchanged.  Surface the
+    # error to the user, skip the session-rotation work entirely (no
+    # session has logically ended), and let auto-compress callers detect
+    # the no-op via len(returned) == len(input).
+    if getattr(agent.context_compressor, "_last_compress_aborted", False):
+        _err = getattr(agent.context_compressor, "_last_summary_error", None) or "unknown error"
+        if getattr(agent, "_last_compression_summary_warning", None) != _err:
+            agent._last_compression_summary_warning = _err
+            agent._emit_warning(
+                f"⚠ Compression aborted: {_err}. "
+                "No messages were dropped — conversation continues unchanged. "
+                "Run /compress to retry, or /new to start a fresh session."
+            )
+        return messages, _current_system_prompt(agent, system_message)
+
+    # Compression committed (not aborted).
+    _keep_insight(agent, messages, insight)
+    _warn_about_summary(agent)
+
+    todo_snapshot = agent._todo_store.format_for_injection()
+    goal_state = _goal_state_block(agent)
+    if goal_state:
+        todo_snapshot = f"{goal_state}\n\n{todo_snapshot}" if todo_snapshot else goal_state
+    if todo_snapshot:
+        compressed.append({"role": "user", "content": todo_snapshot})
+
+    _goal_model(agent)
+    agent._invalidate_system_prompt()
+    new_system_prompt = agent._build_system_prompt(system_message)
+    agent._cached_system_prompt = new_system_prompt
+
+    old_session_id = _split_session(agent, messages, new_system_prompt)
+    _announce_compression(agent, compressed, old_session_id, messages_before)
+
+    # Warn on repeated compressions (quality degrades with each pass)
+    _cc = agent.context_compressor.compression_count
+    if _cc >= 2:
+        agent._vprint(
+            f"{agent.log_prefix}⚠️  Session compressed {_cc} times — "
+            f"accuracy may degrade. Consider /new to start fresh.",
+            force=True,
+        )
+
+    # Keep the post-compression rough estimate for diagnostics, but do not
+    # treat it as provider-reported prompt usage. Schema-heavy rough estimates
+    # can remain above threshold even after the next real API request fits.
+    _compressed_est = estimate_request_tokens_rough(
+        compressed,
+        system_prompt=new_system_prompt or "",
+        tools=agent.tools or None,
+    )
+    agent.context_compressor.last_compression_rough_tokens = _compressed_est
+    agent.context_compressor.last_prompt_tokens = -1
+    agent.context_compressor.last_completion_tokens = 0
+    agent.context_compressor.awaiting_real_usage_after_compression = True
+
+    # Clear the file-read dedup cache.  After compression the original
+    # read content is summarised away — if the model re-reads the same
+    # file it needs the full content, not a "file unchanged" stub.
+    try:
+        from tools.file_tools import reset_file_dedup
+        reset_file_dedup(task_id)
+    except Exception:
+        pass
+
+    logger.info(
+        "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
+        agent.session_id or "none", messages_before, len(compressed),
+        f"{_compressed_est:,}",
+    )
+    return compressed, new_system_prompt
+
+
 def compress_context(
     agent: Any,
     messages: list,
@@ -418,10 +791,9 @@ def compress_context(
         check_compression_model_feasibility(agent)
         agent._compression_feasibility_checked = True
 
-    _pre_msg_count = len(messages)
     logger.info(
         "context compression started: session=%s messages=%d tokens=~%s model=%s focus=%r",
-        agent.session_id or "none", _pre_msg_count,
+        agent.session_id or "none", len(messages),
         f"{approx_tokens:,}" if approx_tokens else "unknown", agent.model,
         focus_topic,
     )
@@ -429,355 +801,29 @@ def compress_context(
         "🗜️ Compacting context — summarizing earlier conversation so I can continue..."
     )
 
-    # ── Compression lock ────────────────────────────────────────────────
-    # Atomic, state.db-backed lock per session_id.  Without this, two
-    # AIAgent instances that share the same session_id (most commonly the
-    # parent-turn agent and its background-review fork — see
-    # ``agent/background_review.py``: ``review_agent.session_id =
-    # agent.session_id``) can each call compress() on overlapping
-    # snapshots of the same conversation.  Both succeed, both rotate
-    # ``agent.session_id`` to a fresh id, both create child sessions in
-    # state.db parented to the same old id.  The gateway's SessionEntry
-    # only catches one rotation, so the other child becomes an orphan
-    # that silently accumulates writes — Damien's repro shape.
-    #
-    # Acquire keyed on the OLD session_id (the rotation target's parent),
-    # because that's the id that competing paths see and read from
-    # SessionEntry at the start of their own compression attempt.
-    #
-    # If we can't acquire the lock, another path is mid-compression on
-    # this session.  Aborting is correct: the messages are unchanged, the
-    # other path's rotation will produce the canonical new session_id,
-    # and our caller's auto-compress loop sees ``len(returned) == len(input)``
-    # and stops retrying for this cycle. The session is NOT corrupted —
-    # we just sit out this round and let the winner finish.
-    _lock_db = getattr(agent, "_session_db", None)
-    _lock_sid = agent.session_id or ""
-    _lock_holder: Optional[str] = None
-    # Probe whether the lock subsystem is actually available on this
-    # SessionDB instance.  A process running mismatched module versions
-    # (e.g. ``conversation_compression.py`` reloaded after a pull but the
-    # long-lived ``janus_state.SessionDB`` class still bound to the
-    # pre-#34351 version in memory) has the call site but not the method.
-    # In that case ``try_acquire_compression_lock`` raises AttributeError —
-    # NOT a ``sqlite3.Error`` — so the method's own fail-open guard never
-    # runs and the exception propagates to the outer agent loop, which
-    # prints the error and retries.  Because compression never succeeds,
-    # the token count never drops and the loop re-triggers compaction
-    # forever (the "API call #47/#48/#49 ... has no attribute
-    # try_acquire_compression_lock" spin).  Fail OPEN here: if the lock
-    # subsystem is missing or broken in any unexpected way, skip locking
-    # and proceed with compression.  Skipping the lock risks a rare
-    # concurrent-compression session fork; an infinite no-progress loop
-    # that never compresses at all is strictly worse.
-    if _lock_db is not None and _lock_sid:
-        _lock_holder = _compression_lock_holder(agent)
-        try:
-            _lock_acquired = _lock_db.try_acquire_compression_lock(
-                _lock_sid, _lock_holder
-            )
-        except Exception as _lock_err:
-            # Broken/absent lock subsystem (version skew, etc.).  Log once
-            # per session and proceed WITHOUT the lock rather than letting
-            # the exception spin the outer loop.
-            _lock_holder = None  # we don't own anything to release
-            if getattr(agent, "_last_compression_lock_error_sid", None) != _lock_sid:
-                agent._last_compression_lock_error_sid = _lock_sid
-                logger.warning(
-                    "compression lock subsystem unavailable for session=%s "
-                    "(%s: %s) — proceeding without lock. This usually means a "
-                    "stale in-memory module after an update; restart the "
-                    "process (or `janus update`) to resync.",
-                    _lock_sid, type(_lock_err).__name__, _lock_err,
-                )
-            _lock_acquired = True  # treat as acquired-but-unlocked; proceed
-        if not _lock_acquired:
+    lock_db = getattr(agent, "_session_db", None)
+    lock_sid = agent.session_id or ""
+    may_compress, lock_holder = _acquire_lock(agent, lock_db, lock_sid)
+    if not may_compress:
+        return messages, _current_system_prompt(agent, system_message)
+    try:
+        return _compress_locked(
+            agent, messages, system_message,
+            approx_tokens=approx_tokens, task_id=task_id, focus_topic=focus_topic, force=force,
+        )
+    finally:
+        # Release the lock on the OLD session_id, and only now: after the
+        # rotation and all post-rotation bookkeeping (memory manager, context
+        # engine, file dedup) ran. A concurrent path that wakes up the moment
+        # we release will see the NEW session_id in state.db / SessionEntry
+        # and acquire on that — no race against our just-finished work. After
+        # ANY failure the lock must go too, or the session stays blocked from
+        # compression until the lock expires.
+        if lock_db is not None and lock_holder:
             try:
-                existing = _lock_db.get_compression_lock_holder(_lock_sid)
-            except Exception:
-                existing = None
-            logger.warning(
-                "compression skipped: another path is compressing session=%s "
-                "(holder=%s) — returning messages unchanged to avoid session fork",
-                _lock_sid, existing,
-            )
-            _lock_holder = None  # don't release a lock we don't own
-            # Surface to the user once — quiet for downstream auto-compress loops
-            if getattr(agent, "_last_compression_lock_warning_sid", None) != _lock_sid:
-                agent._last_compression_lock_warning_sid = _lock_sid
-                try:
-                    agent._emit_warning(
-                        "⚠ Skipping concurrent compression — another path "
-                        "is already compressing this session. Will retry "
-                        "after it finishes."
-                    )
-                except Exception:
-                    pass
-            _existing_sp = getattr(agent, "_cached_system_prompt", None)
-            if not _existing_sp:
-                _existing_sp = agent._build_system_prompt(system_message)
-            return messages, _existing_sp
-
-    def _release_lock() -> None:
-        """Release the lock keyed on the OLD session_id (before rotation)."""
-        if _lock_db is not None and _lock_sid and _lock_holder:
-            try:
-                _lock_db.release_compression_lock(_lock_sid, _lock_holder)
+                lock_db.release_compression_lock(lock_sid, lock_holder)
             except Exception as _rel_err:
                 logger.debug("compression lock release failed: %s", _rel_err)
-
-    # Notify external memory provider before compression discards context, and
-    # CAPTURE its distilled insight so we can persist it post-compression (the
-    # return value was previously dropped). See plans/self-improvement-roadmap.md 2.3.
-    _precompress_insight = ""
-    if agent._memory_manager:
-        try:
-            _precompress_insight = agent._memory_manager.on_pre_compress(messages) or ""
-        except Exception:
-            _precompress_insight = ""
-
-    # Memory flush (memory.flush_before_compaction, default off): mine durable
-    # facts from the not-yet-flushed conversation into MEMORY.md/USER.md before
-    # the compressor discards it. Files only; never blocks compaction.
-    try:
-        from agent.memory_flush import flush_before_compaction
-        flush_before_compaction(agent, messages)
-    except Exception as _flush_err:
-        logger.debug("memory flush before compaction failed: %s", _flush_err)
-
-    try:
-        compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens, focus_topic=focus_topic, force=force)
-    except TypeError:
-        # Plugin context engine with strict signature that doesn't accept
-        # focus_topic / force — fall back to calling without them.
-        compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens)
-    except BaseException:
-        # ANY exception during compress() must release the lock so the
-        # session isn't permanently blocked from future compression.
-        _release_lock()
-        raise
-
-    # If compression aborted (aux LLM failed to produce a usable summary)
-    # the compressor returns the input messages unchanged.  Surface the
-    # error to the user, skip the session-rotation work entirely (no
-    # session has logically ended), and let auto-compress callers detect
-    # the no-op via len(returned) == len(input).
-    if getattr(agent.context_compressor, "_last_compress_aborted", False):
-        _err = getattr(agent.context_compressor, "_last_summary_error", None) or "unknown error"
-        if getattr(agent, "_last_compression_summary_warning", None) != _err:
-            agent._last_compression_summary_warning = _err
-            agent._emit_warning(
-                f"⚠ Compression aborted: {_err}. "
-                "No messages were dropped — conversation continues unchanged. "
-                "Run /compress to retry, or /new to start a fresh session."
-            )
-        _existing_sp = getattr(agent, "_cached_system_prompt", None)
-        if not _existing_sp:
-            _existing_sp = agent._build_system_prompt(system_message)
-        _release_lock()  # compression aborted — no rotation will happen
-        return messages, _existing_sp
-
-    # Compression committed (not aborted): route the captured pre-compression
-    # insight into the durable lessons store now — cache-safe (post-mutation).
-    # Cheap task_type from the first user turn (same pattern as auto_mine's
-    # topic) so compression-sourced lessons carry retrieval signal instead of
-    # all landing in the "general" bucket.
-    _first_user = next(
-        (str(m.get("content", "")).strip()[:60]
-         for m in messages
-         if isinstance(m, dict) and m.get("role") == "user"
-         and str(m.get("content", "")).strip()),
-        "",
-    )
-    _route_precompress_insight_to_lessons(
-        _precompress_insight, session_id=getattr(agent, "session_id", "") or "",
-        task_type=_first_user)
-
-    summary_error = getattr(agent.context_compressor, "_last_summary_error", None)
-    if summary_error:
-        if getattr(agent, "_last_compression_summary_warning", None) != summary_error:
-            agent._last_compression_summary_warning = summary_error
-            agent._emit_warning(
-                f"⚠ Compression summary failed: {summary_error}. "
-                "Inserted a fallback context marker."
-            )
-    else:
-        # No hard failure — but did the configured aux model error out
-        # and get recovered by retrying on main?  Surface that so users
-        # know their auxiliary.compression.model setting is broken even
-        # though compression succeeded.
-        _aux_fail_model = getattr(agent.context_compressor, "_last_aux_model_failure_model", None)
-        _aux_fail_err = getattr(agent.context_compressor, "_last_aux_model_failure_error", None)
-        if _aux_fail_model:
-            # Dedup on (model, error) so we don't spam on every compaction
-            _aux_key = (_aux_fail_model, _aux_fail_err)
-            if getattr(agent, "_last_aux_fallback_warning_key", None) != _aux_key:
-                agent._last_aux_fallback_warning_key = _aux_key
-                agent._emit_warning(
-                    f"ℹ Configured compression model '{_aux_fail_model}' failed "
-                    f"({_aux_fail_err or 'unknown error'}). Recovered using main model — "
-                    "check auxiliary.compression.model in config.yaml."
-                )
-
-    todo_snapshot = agent._todo_store.format_for_injection()
-    goal_state = _goal_state_block(agent)
-    if goal_state:
-        todo_snapshot = f"{goal_state}\n\n{todo_snapshot}" if todo_snapshot else goal_state
-    if todo_snapshot:
-        compressed.append({"role": "user", "content": todo_snapshot})
-
-    _goal_model(agent)
-    agent._invalidate_system_prompt()
-    new_system_prompt = agent._build_system_prompt(system_message)
-    agent._cached_system_prompt = new_system_prompt
-
-    if agent._session_db:
-        try:
-            # Propagate title to the new session with auto-numbering
-            old_title = agent._session_db.get_session_title(agent.session_id)
-            # Trigger memory extraction on the old session before it rotates.
-            agent.commit_memory_session(messages)
-            agent._session_db.end_session(agent.session_id, "compression")
-            old_session_id = agent.session_id
-            agent.session_id = f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-            try:
-                from gateway.session_context import set_current_session_id
-
-                set_current_session_id(agent.session_id)
-            except Exception:
-                os.environ["JANUS_SESSION_ID"] = agent.session_id
-            # The CLI, gateway and TUI look up a standing /goal under
-            # agent.session_id from here on, so it moves now, before a
-            # failed create_session below could strand it. Agents that
-            # borrow another agent's session id (the background-review
-            # fork) are built without a session_db and never get here.
-            _carry_goal_to_new_session(agent._session_db, old_session_id, agent.session_id)
-            agent._session_db_created = False
-            agent._session_db.create_session(
-                session_id=agent.session_id,
-                source=agent.platform or os.environ.get("JANUS_SESSION_SOURCE", "cli"),
-                model=agent.model,
-                model_config=agent._session_init_model_config,
-                parent_session_id=old_session_id,
-            )
-            agent._session_db_created = True
-            # Auto-number the title for the continuation session
-            if old_title:
-                try:
-                    new_title = agent._session_db.get_next_title_in_lineage(old_title)
-                    agent._session_db.set_session_title(agent.session_id, new_title)
-                except (ValueError, Exception) as e:
-                    logger.debug("Could not propagate title on compression: %s", e)
-            agent._session_db.update_system_prompt(agent.session_id, new_system_prompt)
-            # Reset flush cursor — new session starts with no messages written
-            agent._last_flushed_db_idx = 0
-        except Exception as e:
-            logger.warning("Session DB compression split failed — new session will NOT be indexed: %s", e)
-
-    # Notify the context engine that the session_id rotated because of
-    # compression (not a fresh /new). Plugin engines (e.g. janus-lcm) use
-    # boundary_reason="compression" to preserve DAG lineage across the
-    # rollover instead of re-initializing fresh per-session state.
-    # See janus-lcm#68. Built-in ContextCompressor ignores kwargs.
-    try:
-        _old_sid = locals().get("old_session_id")
-        if _old_sid and hasattr(agent.context_compressor, "on_session_start"):
-            agent.context_compressor.on_session_start(
-                agent.session_id or "",
-                boundary_reason="compression",
-                old_session_id=_old_sid,
-                conversation_id=getattr(agent, "_gateway_session_key", None),
-            )
-    except Exception as _ce_err:
-        logger.debug("context engine on_session_start (compression): %s", _ce_err)
-
-    # Notify memory providers of the compression-driven session_id rotation
-    # so provider-cached per-session state (Hindsight's _document_id,
-    # accumulated turn buffers, counters) refreshes. reset=False because
-    # the logical conversation continues; only the id and DB row rolled
-    # over. See #6672.
-    try:
-        _old_sid = locals().get("old_session_id")
-        if _old_sid and agent._memory_manager:
-            agent._memory_manager.on_session_switch(
-                agent.session_id or "",
-                parent_session_id=_old_sid,
-                reset=False,
-                reason="compression",
-            )
-    except Exception as _me_err:
-        logger.debug("memory manager on_session_switch (compression): %s", _me_err)
-
-    # Post-compaction lifecycle: memory providers and plugins see the
-    # compacted transcript (observers only; return values are ignored and
-    # failures never affect compaction).
-    _old_sid_post = locals().get("old_session_id") or ""
-    try:
-        if agent._memory_manager:
-            agent._memory_manager.on_post_compress(
-                compressed,
-                old_session_id=_old_sid_post,
-                new_session_id=agent.session_id or "",
-            )
-    except Exception as _pc_err:
-        logger.debug("memory manager on_post_compress: %s", _pc_err)
-    try:
-        from janus_cli.plugins import invoke_hook as _invoke_hook
-        _invoke_hook(
-            "post_compress",
-            session_id=agent.session_id or "",
-            old_session_id=_old_sid_post,
-            messages_before=_pre_msg_count,
-            messages_after=len(compressed),
-            compression_count=getattr(agent.context_compressor, "compression_count", 0),
-            messages=compressed,
-        )
-    except Exception as _ph_err:
-        logger.debug("post_compress plugin hook: %s", _ph_err)
-
-    # Warn on repeated compressions (quality degrades with each pass)
-    _cc = agent.context_compressor.compression_count
-    if _cc >= 2:
-        agent._vprint(
-            f"{agent.log_prefix}⚠️  Session compressed {_cc} times — "
-            f"accuracy may degrade. Consider /new to start fresh.",
-            force=True,
-        )
-
-    # Keep the post-compression rough estimate for diagnostics, but do not
-    # treat it as provider-reported prompt usage. Schema-heavy rough estimates
-    # can remain above threshold even after the next real API request fits.
-    _compressed_est = estimate_request_tokens_rough(
-        compressed,
-        system_prompt=new_system_prompt or "",
-        tools=agent.tools or None,
-    )
-    agent.context_compressor.last_compression_rough_tokens = _compressed_est
-    agent.context_compressor.last_prompt_tokens = -1
-    agent.context_compressor.last_completion_tokens = 0
-    agent.context_compressor.awaiting_real_usage_after_compression = True
-
-    # Clear the file-read dedup cache.  After compression the original
-    # read content is summarised away — if the model re-reads the same
-    # file it needs the full content, not a "file unchanged" stub.
-    try:
-        from tools.file_tools import reset_file_dedup
-        reset_file_dedup(task_id)
-    except Exception:
-        pass
-
-    logger.info(
-        "context compression done: session=%s messages=%d->%d rough_tokens=~%s awaiting_real_usage=true",
-        agent.session_id or "none", _pre_msg_count, len(compressed),
-        f"{_compressed_est:,}",
-    )
-    # Release the lock on the OLD session_id only AFTER rotation completed
-    # and all post-rotation bookkeeping (memory manager, context engine,
-    # file dedup) ran. A concurrent path that wakes up the moment we
-    # release will see the NEW session_id in state.db / SessionEntry and
-    # acquire on that — no race against our just-finished work.
-    _release_lock()
-    return compressed, new_system_prompt
 
 
 def try_shrink_image_parts_in_messages(api_messages: list) -> bool:

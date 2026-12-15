@@ -238,3 +238,24 @@ def test_missing_lock_subsystem_fails_open_not_infinite_loop(tmp_path: Path) -> 
     )
     # Session rotated (compression succeeded end-to-end).
     assert agent.session_id != parent_sid
+
+
+@pytest.mark.parametrize("fails_in", ["engine without focus support", "prompt rebuild"])
+def test_failed_compression_frees_the_session(tmp_path: Path, fails_in: str) -> None:
+    """Whatever fails after the lock is taken, the next attempt must not have
+    to wait for the lock to expire."""
+    db = SessionDB(db_path=tmp_path / "state.db")
+    db.create_session("PARENT", source="cli")
+    agent = _build_agent_with_db(db, "PARENT")
+
+    if fails_in == "prompt rebuild":
+        agent._build_system_prompt = MagicMock(side_effect=RuntimeError("broken"))
+    else:
+        def compress(messages, current_tokens=None):
+            raise RuntimeError("broken")
+
+        agent.context_compressor.compress = compress
+
+    with pytest.raises(RuntimeError, match="broken"):
+        agent._compress_context([{"role": "user", "content": "hi"}], "sys", approx_tokens=1000)
+    assert db.get_compression_lock_holder("PARENT") is None
