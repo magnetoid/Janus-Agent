@@ -3138,6 +3138,7 @@ _AUX_TASKS: list[tuple[str, str, str]] = [
     ("profile_describer", "Profile describer", "auto profile descriptions"),
     ("curator", "Curator", "skill-usage review pass"),
     ("verifier", "Verifier", "checks finished work"),
+    ("cron_script", "Cron script", "scripts for routine cron jobs"),
     ("dialectic_advocate", "Dialectic advocate", "argues for answers/artifacts"),
     ("dialectic_skeptic", "Dialectic skeptic", "argues the opposing case"),
     ("dialectic_arbiter", "Dialectic arbiter", "rules on dialectic exchanges"),
@@ -6612,7 +6613,7 @@ def cmd_cron(args):
     """Cron job management."""
     from janus_cli.cron import cron_command
 
-    cron_command(args)
+    return cron_command(args)
 
 
 def cmd_webhook(args):
@@ -14288,6 +14289,20 @@ def _register_cron_command(subparsers):
         "remove", aliases=["rm", "delete"], help="Remove a scheduled job"
     )
     cron_remove.add_argument("job_id", help="Job ID to remove")
+
+    cron_suggest = cron_subparsers.add_parser(
+        "suggest", help="Find jobs that could run from a script, without the model",
+        description=(
+            "Without a job: list the jobs whose last runs did only work that a script can do. No model call. "
+            "With a job: have the model write a script for it, in one call. The job does not change until --approve."
+        ),
+    )
+    cron_suggest.add_argument("job_id", nargs="?", help="Job ID or name to write a script for")
+    cron_suggest_step = cron_suggest.add_mutually_exclusive_group()
+    cron_suggest_step.add_argument("--try", dest="try_draft", action="store_true",
+                                   help="Run the script once and show what it prints; nothing is sent")
+    cron_suggest_step.add_argument("--approve", action="store_true", help="Switch the job to the script")
+    cron_suggest_step.add_argument("--undo", action="store_true", help="Give the job back to the model")
 
     # cron status
     cron_subparsers.add_parser("status", help="Check if cron scheduler is running")

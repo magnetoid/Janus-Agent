@@ -6,7 +6,9 @@ pause/resume/run/remove, status, and tick.
 """
 
 import json
+import logging
 import re
+import sqlite3
 import sys
 from pathlib import Path
 from typing import Iterable, List, Optional
@@ -15,6 +17,8 @@ PROJECT_ROOT = Path(__file__).parent.parent.resolve()
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from janus_cli.colors import Colors, color
+
+logger = logging.getLogger(__name__)
 
 # Patterns that indicate a cron job targets the gateway lifecycle.
 # Matches commands that restart/stop the gateway or its service manager.
@@ -139,6 +143,8 @@ def cron_list(show_all: bool = False):
             print(f"    {color('⚠ Delivery failed:', Colors.YELLOW)} {delivery_err}")
 
         print()
+
+    _mention_suggestions()
 
     from janus_cli.gateway import find_gateway_pids
     if not find_gateway_pids():
@@ -326,6 +332,162 @@ def _job_action(action: str, job_id: str, success_verb: str) -> int:
     return 0
 
 
+def _run_history():
+    from janus_constants import get_janus_home
+    from janus_state import SessionDB
+
+    return SessionDB(get_janus_home() / "state.db", read_only=True)
+
+
+def _mention_suggestions() -> None:
+    """One line when some jobs may not need the model (``scripts.suggest_cron``)."""
+    from agent.feature_flags import flag_enabled
+
+    if not flag_enabled("scripts", "suggest_cron"):
+        return
+    try:
+        from cron.to_script import offers
+
+        db = _run_history()
+        try:
+            count = len(offers(db))
+        finally:
+            db.close()
+    except Exception as exc:
+        logger.debug("cron list: no suggestions: %s", exc)
+        return
+    if count:
+        jobs = "1 job" if count == 1 else f"{count} jobs"
+        print(color(f"  {jobs} may not need the model. See: janus cron suggest", Colors.DIM))
+        print()
+
+
+def cron_suggest(args) -> int:
+    """`janus cron suggest`: find jobs that could run from a script, and switch one to it."""
+    from cron.jobs import AmbiguousJobReference, resolve_job_ref
+    from cron.to_script import NoScript
+
+    job = None
+    if args.job_id:
+        try:
+            job = resolve_job_ref(args.job_id)
+        except AmbiguousJobReference as exc:
+            print(color(str(exc), Colors.RED))
+            return 1
+        if not job:
+            print(color(f"Job not found: {args.job_id}", Colors.RED))
+            return 1
+    elif args.try_draft or args.approve or args.undo:
+        print(color("Name the job: janus cron suggest <job> --try", Colors.RED))
+        return 1
+    try:
+        if job is None:
+            return _suggest_list()
+        if args.undo:
+            return _suggest_undo(job)
+        if args.approve:
+            return _suggest_approve(job)
+        return _suggest_try(job) if args.try_draft else _suggest_draft(job)
+    except NoScript as exc:
+        print(color(f"{job['name'] if job else 'Cron'}: {exc}", Colors.YELLOW))
+        return 1
+    except sqlite3.OperationalError as exc:
+        print(color(f"The history of earlier runs could not be read: {exc}", Colors.RED))
+        return 1
+
+
+def _suggest_list() -> int:
+    from cron.to_script import offers
+
+    db = _run_history()
+    try:
+        found = offers(db)
+    finally:
+        db.close()
+    if not found:
+        print("No job looks like it could run without the model.")
+        print(color("A job is suggested when its last runs (at least 3) only ran commands, read files or saved code and data.", Colors.DIM))
+        return 0
+    print("In their last runs these jobs did only work that a script can do too. They may not need the model.\n")
+    for offer in found:
+        use = f" A typical run uses {offer.tokens:,} tokens" if offer.tokens else ""
+        use += f", about ${offer.cost_usd:.3f}." if use and offer.cost_usd else "." if use else ""
+        print(f"  {color(offer.job_id, Colors.YELLOW)}  {offer.name}")
+        print(f"    {offer.schedule}. Looked at {offer.runs} runs.{use}")
+    print("\nTo have the model write a script for one of them (one model call, the job does not change):")
+    print("  janus cron suggest <job>")
+    return 0
+
+
+def _suggest_draft(job) -> int:
+    from cron.to_script import draft
+
+    print(f"Asking the model for a script for '{job['name']}'...")
+    db = _run_history()
+    try:
+        path = draft(job, db)
+    finally:
+        db.close()
+    print(f"\n{path.read_text(encoding='utf-8').rstrip()}\n")
+    print(f"Saved as {path}")
+    print("The job has not changed. Read the script, then run it once on this computer. Nothing is sent to anyone:")
+    print(f"  janus cron suggest {job['id']} --try")
+    return 0
+
+
+def _suggest_try(job) -> int:
+    from cron.to_script import last_reply, try_draft
+
+    ok, output = try_draft(job)
+    db = _run_history()
+    try:
+        before = last_reply(job, db)
+    finally:
+        db.close()
+    print(color("The script printed:" if ok else "The script failed:", Colors.GREEN if ok else Colors.RED))
+    print(f"\n{output or '(nothing: the job would stay silent)'}\n")
+    print(color("The model's last reply:", Colors.CYAN))
+    print(f"\n{before or '(none)'}\n")
+    if not ok:
+        print(f"Fix the draft, or have it written again: janus cron suggest {job['id']}")
+        return 1
+    print("If the script says what you need, switch the job to it:")
+    print(f"  janus cron suggest {job['id']} --approve")
+    return 0
+
+
+def _suggest_approve(job) -> int:
+    from cron.to_script import approvable, approve
+
+    approvable(job)
+    print(f"'{job['name']}' will run the script instead of the model, on this computer, with no command approval.")
+    if not sys.stdin.isatty():
+        print(color("Not switched: answer this in a terminal.", Colors.RED))
+        return 1
+    try:
+        answer = input("Switch the job? [y/N] ").strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = ""
+    if answer not in {"y", "yes"}:
+        print("Not switched.")
+        return 1
+    name = approve(job)
+    print(color(f"Switched. The job runs {name} from its next run on.", Colors.GREEN))
+    print(f"To give it back to the model: janus cron suggest {job['id']} --undo")
+    return 0
+
+
+def _suggest_undo(job) -> int:
+    from cron.to_script import undo
+
+    if not undo(job):
+        print(color(f"'{job['name']}' was not switched to a script by this command.", Colors.YELLOW))
+        return 1
+    print(color(f"The model runs '{job['name']}' again. The script stays in the scripts folder.", Colors.GREEN))
+    return 0
+
+
 def cron_command(args):
     """Handle cron subcommands."""
     subcmd = getattr(args, 'cron_command', None)
@@ -349,6 +511,9 @@ def cron_command(args):
     if subcmd == "edit":
         return cron_edit(args)
 
+    if subcmd == "suggest":
+        return cron_suggest(args)
+
     if subcmd == "pause":
         return _job_action("pause", args.job_id, "Paused")
 
@@ -362,5 +527,5 @@ def cron_command(args):
         return _job_action("remove", args.job_id, "Removed")
 
     print(f"Unknown cron command: {subcmd}")
-    print("Usage: janus cron [list|create|edit|pause|resume|run|remove|status|tick]")
+    print("Usage: janus cron [list|create|edit|pause|resume|run|remove|suggest|status|tick]")
     sys.exit(1)

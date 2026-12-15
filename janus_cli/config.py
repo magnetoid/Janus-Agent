@@ -1489,6 +1489,16 @@ DEFAULT_CONFIG = {
             "timeout": 60,
             "extra_body": {},
         },
+        # Writes the script for a cron job that may not need the model
+        # (`janus cron suggest <job>`).
+        "cron_script": {
+            "provider": "auto",
+            "model": "",
+            "base_url": "",
+            "api_key": "",
+            "timeout": 300,
+            "extra_body": {},
+        },
         "title_generation": {
             "provider": "auto",
             "model": "",
@@ -2383,8 +2393,11 @@ DEFAULT_CONFIG = {
     # Scripts worth keeping. With library on, the scripts saved in the scripts
     # directory of the Janus home are listed when a session starts, and a call
     # that runs long inline Python is told to save it there. Local terminal only.
+    # suggest_cron: `janus cron list` says when a job may not need the model.
+    # `janus cron suggest` works either way.
     "scripts": {
         "library": False,
+        "suggest_cron": False,
     },
 
     # Skills — external skill directories for sharing skills across tools/agents.

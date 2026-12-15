@@ -23,6 +23,7 @@ janus config set display.resume_exchanges 20
 | `agent.environment_hint` | empty | Your own description of the environment, added to the system prompt. `JANUS_ENVIRONMENT_HINT` overrides it. |
 | `agent.environment_card` | `false` | Remembers, per folder, the test and build commands that worked, and tells the next session there. Local terminal only. |
 | `scripts.library` | `false` | Lists the scripts saved in the `scripts` folder of the Janus home when a session starts, and tells the agent to save long inline Python there instead of retyping it. A script saved there is checked without running it: whether it parses, says what it does and has `--help`. A script whose last run failed is marked in the list until it works again or is changed. Local terminal only. See [Script library](../user-guide/features/script-library.md). |
+| `scripts.suggest_cron` | `false` | `janus cron list` says when some jobs could run from a script, without the model. It reads the saved runs and makes no model call. The command `janus cron suggest` works either way. See [Let Janus write the script](/guides/cron-script-only#let-janus-write-the-script-for-a-job-you-have). |
 | `agent.service_tier` | empty | Processing tier asked of the provider. `/fast` changes it. |
 
 ## Messaging gateway
