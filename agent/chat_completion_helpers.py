@@ -1576,6 +1576,9 @@ class _StreamCall:
         # thread uses this to detect stale connections that keep receiving
         # SSE keep-alive pings but no actual data.
         self.last_chunk_at = time.time()
+        # Set when the waiting thread shut this attempt's connection down
+        # because it went silent (Anthropic only, see _kill_stale_stream).
+        self.cut_off = False
         self._on_first_delta = on_first_delta
         self._first_delta_fired = False
 
@@ -1925,6 +1928,7 @@ def _stream_anthropic(call: _StreamCall) -> Any:
 
     # Reset stale-stream timer for this attempt
     call.last_chunk_at = time.time()
+    call.cut_off = False
     call.diag = agent._stream_diag_init()
     with agent._anthropic_client.messages.stream(**call.api_kwargs) as stream:
         # The Anthropic SDK exposes the raw httpx response on
@@ -1961,7 +1965,12 @@ def _stream_anthropic(call: _StreamCall) -> Any:
                     if thinking_text:
                         call.reasoning(thinking_text)
 
-        return stream.get_final_message()
+        message = stream.get_final_message()
+        # A connection we shut down can look like a normal end of the stream.
+        # Without a stop reason, what arrived is only part of the answer.
+        if call.cut_off and message.stop_reason is None:
+            raise ConnectionError("stream went silent and was cut off")
+        return message
 
 
 _SSE_CONNECTION_PHRASES = (
@@ -2071,7 +2080,10 @@ def _retry_stream(call: _StreamCall, error: Exception, attempt: int, max_attempt
     """
     agent = call.agent
     malformed = agent._is_provider_stream_parse_error(error)
-    transient = _is_connection_drop(error) or malformed
+    # A cut-off connection fails in many ways (read error, TLS EOF, no message
+    # at all).  An HTTP status means a newer connection got a real answer.
+    cut_off = call.cut_off and not getattr(error, "status_code", None)
+    transient = _is_connection_drop(error) or malformed or cut_off
     if call.text_sent:
         return _retry_after_delivery(call, error, attempt, max_attempts, transient=transient)
 
@@ -2188,16 +2200,23 @@ def _kill_stale_stream(call: _StreamCall, elapsed: float, threshold: float) -> N
         f"context: ~{tokens:,} tokens). "
         f"Reconnecting..."
     )
-    try:
-        call.client.close("stale_stream_kill")
-    except Exception:
-        pass
-    # Rebuild the primary client too — its connection pool
-    # may hold dead sockets from the same provider outage.
-    try:
-        agent._replace_primary_openai_client(reason="stale_stream_pool_cleanup")
-    except Exception:
-        pass
+    if agent.api_mode == "anthropic_messages":
+        # These requests run on the shared Anthropic client, not on
+        # ``call.client``.  Only shut its sockets down: the worker owns the
+        # connection and closes it (#29507), then opens a new one.
+        call.cut_off = True
+        agent._abort_request_openai_client(agent._anthropic_client, reason="stale_stream_kill")
+    else:
+        try:
+            call.client.close("stale_stream_kill")
+        except Exception:
+            pass
+        # Rebuild the primary client too — its connection pool
+        # may hold dead sockets from the same provider outage.
+        try:
+            agent._replace_primary_openai_client(reason="stale_stream_pool_cleanup")
+        except Exception:
+            pass
     # Reset the timer so we don't kill repeatedly while
     # the worker thread processes the closure.
     call.last_chunk_at = time.time()
