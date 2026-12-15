@@ -14,9 +14,6 @@ agent/chat_completion_helpers.py::build_api_kwargs
 agent/chat_completion_helpers.py::build_assistant_message
 agent/chat_completion_helpers.py::handle_max_iterations
 agent/chat_completion_helpers.py::interruptible_api_call
-agent/chat_completion_helpers.py::interruptible_streaming_api_call
-agent/chat_completion_helpers.py::interruptible_streaming_api_call._call
-agent/chat_completion_helpers.py::interruptible_streaming_api_call._call_chat_completions
 agent/chat_completion_helpers.py::try_activate_fallback
 agent/codex_responses_adapter.py::_chat_messages_to_responses_input
 agent/codex_responses_adapter.py::_normalize_codex_response
