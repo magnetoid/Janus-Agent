@@ -3385,7 +3385,7 @@ def _resolve_anthropic(req: _ClientRequest) -> _Resolved:
     return req.finish(client, req.normalized(req.model or default_model))
 
 
-def _resolve_api_key(req: _ClientRequest, pconfig: Any) -> _Resolved:
+def _resolve_direct_provider(req: _ClientRequest, pconfig: Any) -> _Resolved:
     """A registered provider that authenticates with an API key."""
     from janus_cli.auth import resolve_api_key_provider_credentials
 
@@ -3541,7 +3541,7 @@ def _resolve_registered(req: _ClientRequest) -> _Resolved:
         logger.warning("resolve_provider_client: unknown provider %r", req.provider)
         return None, None
     if pconfig.auth_type == "api_key":
-        return _resolve_anthropic(req) if req.provider == "anthropic" else _resolve_api_key(req, pconfig)
+        return _resolve_anthropic(req) if req.provider == "anthropic" else _resolve_direct_provider(req, pconfig)
     if pconfig.auth_type == "external_process":
         return _resolve_external_process(req)
     if pconfig.auth_type == "aws_sdk":
