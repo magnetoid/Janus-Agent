@@ -2158,25 +2158,32 @@ def _iter_pool_sockets(client: Any):
         http_client = getattr(client, "_client", None)
         if http_client is None:
             return
-        transport = getattr(http_client, "_transport", None)
-        if transport is None:
-            return
-        pool = getattr(transport, "_pool", None)
-        if pool is None:
-            return
-        connections = (
-            getattr(pool, "_connections", None)
-            or getattr(pool, "_pool", None)
-            or []
-        )
+        # With a proxy, httpx sends requests through one of ``_mounts``;
+        # ``_transport`` only has the direct connections.
+        transports = [getattr(http_client, "_transport", None)]
+        mounts = getattr(http_client, "_mounts", None)
+        if isinstance(mounts, dict):
+            transports.extend(mounts.values())
+        connections: list = []
+        for transport in transports:
+            pool = getattr(transport, "_pool", None)
+            connections.extend(
+                getattr(pool, "_connections", None)
+                or getattr(pool, "_pool", None)
+                or []
+            )
     except Exception:
         return
 
     seen: set[int] = set()
-    for conn in list(connections):
+    for conn in connections:
+        # A proxy connection wraps an ordinary one, so the HTTP11/HTTP2
+        # connection can be two levels down.
         candidates = [conn]
-        inner = getattr(conn, "_connection", None)
-        if inner is not None:
+        for _ in range(2):
+            inner = getattr(candidates[-1], "_connection", None)
+            if inner is None:
+                break
             candidates.append(inner)
         for candidate in candidates:
             stream = (
