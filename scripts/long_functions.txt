@@ -38,8 +38,6 @@ agent/error_classifier.py::classify_api_error
 agent/model_metadata.py::get_model_context_length
 agent/prompt_builder.py::build_skills_system_prompt
 agent/system_prompt.py::build_system_prompt_parts
-agent/tool_executor.py::execute_tool_calls_concurrent
-agent/tool_executor.py::execute_tool_calls_sequential
 agent/transports/chat_completions.py::ChatCompletionsTransport.build_kwargs
 agent/transports/codex.py::ResponsesApiTransport.build_kwargs
 agent/transports/codex_app_server_session.py::CodexAppServerSession.run_turn

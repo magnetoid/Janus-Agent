@@ -6,6 +6,7 @@ are made.
 """
 
 import ast
+import concurrent.futures
 import inspect
 import io
 import json
@@ -2869,132 +2870,105 @@ class TestConcurrentToolExecution:
 
 
 class TestAgentRuntimePostHookOwnershipSync:
-    """Pin the inline-dispatch tool list against the post-hook ownership set.
+    """Pin the tools the sequential executor runs itself against the post-hook ownership set.
 
-    The post_tool_call hook fires from two places: the inline dispatcher in
-    agent/tool_executor.py:execute_tool_calls_sequential (for agent-runtime
-    tools that never reach handle_function_call) and
+    The post_tool_call hook fires from two places: agent/tool_executor.py (for
+    agent-runtime tools that never reach handle_function_call) and
     model_tools.handle_function_call itself (for registry-dispatched tools).
     To prevent the executor from silently dropping or double-emitting,
-    AGENT_RUNTIME_POST_HOOK_TOOL_NAMES has to match exactly the static
-    `function_name == "..."` branches in the inline dispatch chain.
-
-    The chain is the if/elif tower anchored on `_block_msg is not None`.
-    Pre-dispatch `function_name == "..."` checks (counter resets, checkpoint
-    triggers) live outside the dispatch chain and are explicitly skipped.
+    AGENT_RUNTIME_POST_HOOK_TOOL_NAMES has to name exactly the tools that
+    ``_dispatch`` keeps away from the registry.
     """
 
-    _DISPATCH_ANCHOR_LEFT = "_block_msg"
-
-    @classmethod
-    def _is_dispatch_anchor(cls, test_node) -> bool:
-        # Looking for `_block_msg is not None`.
-        if not isinstance(test_node, ast.Compare):
-            return False
-        if not (isinstance(test_node.left, ast.Name) and test_node.left.id == cls._DISPATCH_ANCHOR_LEFT):
-            return False
-        if not (len(test_node.ops) == 1 and isinstance(test_node.ops[0], ast.IsNot)):
-            return False
-        comparator = test_node.comparators[0]
-        return isinstance(comparator, ast.Constant) and comparator.value is None
+    @staticmethod
+    def _function_name_literals(func) -> set[str]:
+        """Every X in a `function_name == "X"` check of ``func``."""
+        tree = ast.parse(inspect.cleandoc("\n" + inspect.getsource(func)))
+        return {
+            node.comparators[0].value
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Compare)
+            and isinstance(node.left, ast.Name) and node.left.id == "function_name"
+            and isinstance(node.ops[0], ast.Eq)
+            and isinstance(node.comparators[0], ast.Constant)
+            and isinstance(node.comparators[0].value, str)
+        }
 
     @staticmethod
-    def _function_name_literal(test_node) -> str | None:
-        """Return the string literal X for `function_name == "X"`, else None."""
-        if not isinstance(test_node, ast.Compare):
-            return None
-        if not (isinstance(test_node.left, ast.Name) and test_node.left.id == "function_name"):
-            return None
-        if not (len(test_node.ops) == 1 and isinstance(test_node.ops[0], ast.Eq)):
-            return None
-        comparator = test_node.comparators[0]
-        if isinstance(comparator, ast.Constant) and isinstance(comparator.value, str):
-            return comparator.value
-        return None
-
-    @classmethod
-    def _extract_dispatch_chain_names(cls, func) -> set[str]:
-        """Find the if/elif chain anchored on `_block_msg is not None`, return its
-        `function_name == "..."` literals."""
-        source = inspect.cleandoc("\n" + inspect.getsource(func))
-        tree = ast.parse(source)
-        names: set[str] = set()
-        for node in ast.walk(tree):
-            if not isinstance(node, ast.If):
-                continue
-            if not cls._is_dispatch_anchor(node.test):
-                continue
-            current = node
-            while current is not None:
-                literal = cls._function_name_literal(current.test)
-                if literal is not None:
-                    names.add(literal)
-                if current.orelse and len(current.orelse) == 1 and isinstance(current.orelse[0], ast.If):
-                    current = current.orelse[0]
-                else:
-                    current = None
-            break
-        return names
-
-    @classmethod
-    def _extract_invoke_tool_names(cls, func) -> set[str]:
-        """invoke_tool uses a flat if/elif on function_name directly; walk every
-        Compare in the function body (no other static `function_name == "..."`
-        checks live there)."""
-        source = inspect.cleandoc("\n" + inspect.getsource(func))
-        tree = ast.parse(source)
-        names: set[str] = set()
-        for node in ast.walk(tree):
-            literal = cls._function_name_literal(node)
-            if literal is not None:
-                names.add(literal)
-        return names
-
-    def test_frozenset_matches_inline_dispatch_chain(self):
+    def _names_kept_from_registry(candidates) -> set[str]:
+        """The tools ``_dispatch`` runs itself, found by dispatching each one."""
         from agent import tool_executor
-        from agent.agent_runtime_helpers import AGENT_RUNTIME_POST_HOOK_TOOL_NAMES
 
-        inline_names = self._extract_dispatch_chain_names(
-            tool_executor.execute_tool_calls_sequential
-        )
-        assert inline_names, (
-            "Could not find the dispatch chain (anchored on "
-            "`_block_msg is not None`) in execute_tool_calls_sequential. "
-            "If the dispatcher was refactored, update _DISPATCH_ANCHOR_LEFT "
-            "and the walker in this test."
-        )
-        assert inline_names == set(AGENT_RUNTIME_POST_HOOK_TOOL_NAMES), (
-            "Inline dispatch chain in "
-            "agent/tool_executor.py:execute_tool_calls_sequential has drifted "
-            "from AGENT_RUNTIME_POST_HOOK_TOOL_NAMES in "
-            "agent/agent_runtime_helpers.py.\n"
-            f"  Inline branches:     {sorted(inline_names)}\n"
-            f"  Ownership frozenset: {sorted(AGENT_RUNTIME_POST_HOOK_TOOL_NAMES)}\n"
+        agent = SimpleNamespace(_context_engine_tool_names=set(), _memory_manager=None)
+        kept = set()
+        with (
+            patch.object(tool_executor, "_run_agent_tool", side_effect=lambda a, call, *_: kept.add(call.name)),
+            patch.object(tool_executor, "_run_delegate", side_effect=lambda a, call, *_: kept.add(call.name)),
+            patch.object(tool_executor, "_run_registry_tool") as to_registry,
+        ):
+            for name in candidates:
+                call = tool_executor._Call(SimpleNamespace(id="c1"), name, {}, [])
+                tool_executor._dispatch(agent, call, [], "task-1", 0.0)
+        assert to_registry.called, "no candidate reached the registry; the comparison proves nothing"
+        return kept
+
+    def test_owned_tools_are_the_ones_dispatched_inline(self):
+        import model_tools  # noqa: F401  (registers the built-in tools)
+        from agent.agent_runtime_helpers import AGENT_RUNTIME_POST_HOOK_TOOL_NAMES, invoke_tool
+        from tools.registry import registry
+
+        candidates = {
+            *registry.get_all_tool_names(),
+            *AGENT_RUNTIME_POST_HOOK_TOOL_NAMES,
+            *self._function_name_literals(invoke_tool),
+        }
+        assert self._names_kept_from_registry(candidates) == set(AGENT_RUNTIME_POST_HOOK_TOOL_NAMES), (
+            "agent/tool_executor.py:_dispatch has drifted from "
+            "AGENT_RUNTIME_POST_HOOK_TOOL_NAMES in agent/agent_runtime_helpers.py. "
             "Update both together so post_tool_call fires exactly once per "
             "tool execution."
         )
 
-    def test_invoke_tool_dispatch_matches_inline_dispatch_chain(self):
-        """invoke_tool (concurrent path) and the inline dispatcher (sequential
-        path) must cover the same set of agent-runtime tools — otherwise
-        post_tool_call fires inconsistently depending on which executor ran
-        the tool."""
-        from agent import agent_runtime_helpers, tool_executor
+    def test_concurrent_path_runs_the_same_tools_inline(self):
+        """invoke_tool (concurrent path) and _dispatch (sequential path) must
+        cover the same agent-runtime tools — otherwise post_tool_call fires
+        inconsistently depending on which executor ran the tool."""
+        from agent.agent_runtime_helpers import AGENT_RUNTIME_POST_HOOK_TOOL_NAMES, invoke_tool
 
-        invoke_tool_names = self._extract_invoke_tool_names(
-            agent_runtime_helpers.invoke_tool
+        assert self._function_name_literals(invoke_tool) == set(AGENT_RUNTIME_POST_HOOK_TOOL_NAMES)
+
+
+def test_concurrent_heartbeat_names_the_tools_still_running():
+    """A refused call takes no thread, so it must not shift the names."""
+    from agent import tool_executor
+
+    def call(name, refusal=None):
+        return tool_executor._Call(SimpleNamespace(id=name), name, {}, [], refusal=refusal)
+
+    touches = []
+    agent = SimpleNamespace(
+        _interrupt_requested=False, _touch_activity=touches.append,
+        _should_emit_quiet_tool_messages=lambda: False,
+    )
+    real_wait = concurrent.futures.wait
+    polls = []
+
+    def wait(futures, timeout=None):
+        real_wait(futures)
+        polls.append(1)
+        # First poll: only the last tool is still running.
+        return (set(futures[:-1]), {futures[-1]}) if len(polls) == 1 else (set(futures), set())
+
+    clock = iter([100.0, 105.0])
+    with (
+        patch.object(tool_executor, "_run_tool"),
+        patch.object(tool_executor.concurrent.futures, "wait", side_effect=wait),
+        patch.object(tool_executor, "time", SimpleNamespace(time=lambda: next(clock))),
+    ):
+        tool_executor._run_concurrently(
+            agent, [call("patch", refusal="no"), call("web_search"), call("read_file")], [], "task-1",
         )
-        inline_names = self._extract_dispatch_chain_names(
-            tool_executor.execute_tool_calls_sequential
-        )
-        assert invoke_tool_names == inline_names, (
-            "Static `function_name == \"...\"` branches diverged between "
-            "agent/agent_runtime_helpers.py:invoke_tool (concurrent path) "
-            "and agent/tool_executor.py:execute_tool_calls_sequential "
-            "(sequential path).\n"
-            f"  invoke_tool:                   {sorted(invoke_tool_names)}\n"
-            f"  execute_tool_calls_sequential: {sorted(inline_names)}"
-        )
+    assert touches == ["concurrent tools running (5s, 1 remaining: read_file)"]
 
 
 class TestPathsOverlap:
