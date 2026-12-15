@@ -9,7 +9,6 @@ agent/anthropic_adapter.py::build_anthropic_kwargs
 agent/auxiliary_client.py::_CodexCompletionsAdapter.create
 agent/auxiliary_client.py::async_call_llm
 agent/auxiliary_client.py::call_llm
-agent/auxiliary_client.py::resolve_provider_client
 agent/background_review.py::_run_review_in_thread
 agent/chat_completion_helpers.py::build_api_kwargs
 agent/chat_completion_helpers.py::build_assistant_message
