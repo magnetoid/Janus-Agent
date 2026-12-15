@@ -1,16 +1,9 @@
 """Implementation of :meth:`AIAgent.__init__` — extracted as a module function.
 
-``AIAgent.__init__`` is one of the longest methods in the codebase (60+
-parameters, ~1,400 lines of attribute initialization, provider
-auto-detection, credential resolution, context-engine bootstrap, etc.).
-Keeping it in ``run_agent.py`` bloats that file with code that's mostly
-"setup state, then forget".
-
-After this extraction the body lives here as ``init_agent(agent, ...)``
-and :meth:`AIAgent.__init__` is a thin wrapper that calls
-``init_agent(self, ...)``.  All imports the body needs at module-load
-time are listed below; the body also performs many lazy imports inside
-its own scope that come along unchanged.
+:meth:`AIAgent.__init__` is a thin wrapper that calls ``init_agent(self, ...)``.
+``init_agent`` stores its 60+ parameters and then calls one step after the
+other: route, prompt caching, logging, client, tools, session, config.  The
+order matters, since later steps read what earlier ones put on the agent.
 
 Symbols that tests patch on ``run_agent.*`` (``OpenAI``, ``cleanup_vm``,
 etc.) are resolved through :func:`_ra` so the patch contract is
@@ -26,6 +19,7 @@ import sys
 import threading
 import time
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
@@ -152,6 +146,1574 @@ def _merge_custom_provider_extra_body(agent, custom_providers: List[Dict[str, An
         merged_extra_body.update(existing_extra_body)
     overrides["extra_body"] = merged_extra_body
     agent.request_overrides = overrides
+
+
+def _init_state(agent) -> None:
+    """Start values of everything a conversation changes while it runs."""
+    # Pluggable print function — CLI replaces this with _cprint so that
+    # raw ANSI status lines are routed through prompt_toolkit's renderer
+    # instead of going directly to stdout where patch_stdout's StdoutProxy
+    # would mangle the escape sequences.  None = use builtins.print.
+    agent._print_fn = None
+    agent.background_review_callback = None  # Optional sync callback for gateway delivery
+    agent.suppress_status_output = False
+
+    # Tool execution state — allows _vprint during tool execution
+    # even when stream consumers are registered (no tokens streaming then)
+    agent._executing_tools = False
+    agent._tool_guardrails = ToolCallGuardrailController()
+    agent._tool_guardrail_halt_decision: ToolGuardrailDecision | None = None
+
+    # Interrupt mechanism for breaking out of tool loops
+    agent._interrupt_requested = False
+    agent._interrupt_message = None  # Optional message that triggered interrupt
+    agent._execution_thread_id: int | None = None  # Set at run_conversation() start
+    agent._interrupt_thread_signal_pending = False
+    agent._client_lock = threading.RLock()
+
+    # /steer mechanism — inject a user note into the next tool result
+    # without interrupting the agent. Unlike interrupt(), steer() does
+    # NOT set _interrupt_requested; it waits for the current tool batch
+    # to finish naturally, then the drain hook appends the text to the
+    # last tool result's content so the model sees it on its next
+    # iteration. Message-role alternation is preserved (we modify an
+    # existing tool message rather than inserting a new user turn).
+    agent._pending_steer: Optional[str] = None
+    agent._pending_steer_lock = threading.Lock()
+
+    # Concurrent-tool worker thread tracking.  `_execute_tool_calls_concurrent`
+    # runs each tool on its own ThreadPoolExecutor worker — those worker
+    # threads have tids distinct from `_execution_thread_id`, so
+    # `_set_interrupt(True, _execution_thread_id)` alone does NOT cause
+    # `is_interrupted()` inside the worker to return True.  Track the
+    # workers here so `interrupt()` / `clear_interrupt()` can fan out to
+    # their tids explicitly.
+    agent._tool_worker_threads: set[int] = set()
+    agent._tool_worker_threads_lock = threading.Lock()
+
+    # Subagent delegation state
+    agent._delegate_depth = 0        # 0 = top-level agent, incremented for children
+    agent._active_children = []      # Running child AIAgents (for interrupt propagation)
+    agent._active_children_lock = threading.Lock()
+
+    agent._force_ascii_payload = False
+
+    # Activity tracking — updated on each API call, tool execution, and
+    # stream chunk.  Used by the gateway timeout handler to report what the
+    # agent was doing when it was killed, and by the "still working"
+    # notifications to show progress.
+    agent._last_activity_ts: float = time.time()
+    agent._last_activity_desc: str = "initializing"
+    agent._current_tool: str | None = None
+    agent._api_call_count: int = 0
+
+    # Rate limit tracking — updated from x-ratelimit-* response headers
+    # after each API call.  Accessed by /usage slash command.
+    agent._rate_limit_state: Optional["RateLimitState"] = None
+
+    # OpenRouter response cache hit counter — incremented when
+    # X-OpenRouter-Cache-Status: HIT is seen in streaming response headers.
+    agent._or_cache_hits: int = 0
+
+    # Internal stream callback (set during streaming TTS).
+    # Initialized here so _vprint can reference it before run_conversation.
+    agent._stream_callback = None
+    # Deferred paragraph break flag — set after tool iterations so a
+    # single "\n\n" is prepended to the next real text delta.
+    agent._stream_needs_break = False
+    # Stateful scrubber for <memory-context> spans split across stream
+    # deltas (#5719).  sanitize_context() alone can't survive chunk
+    # boundaries because the block regex needs both tags in one string.
+    agent._stream_context_scrubber = StreamingContextScrubber()
+    # Stateful scrubber for reasoning/thinking tags in streamed deltas
+    # (#17924).  Replaces the per-delta _strip_think_blocks regex that
+    # destroyed downstream state (e.g. MiniMax-M2.7 streaming
+    # '<think>' as delta1 and 'Let me check' as delta2 — the regex
+    # erased delta1, so downstream state machines never learned a
+    # block was open and leaked delta2 as content).
+    agent._stream_think_scrubber = StreamingThinkScrubber()
+    # Visible assistant text already delivered through live token callbacks
+    # during the current model response. Used to avoid re-sending the same
+    # commentary when the provider later returns it as a completed interim
+    # assistant message.
+    agent._current_streamed_assistant_text = ""
+
+    # Cache anthropic image-to-text fallbacks per image payload/URL so a
+    # single tool loop does not repeatedly re-run auxiliary vision on the
+    # same image history.
+    agent._anthropic_image_fallback_cache: Dict[str, str] = {}
+
+    # Track conversation messages for session logging
+    agent._session_messages: List[Dict[str, Any]] = []
+    # Responses encrypted reasoning replay state.  Some OpenAI-compatible
+    # routes accept GPT-5 Responses requests but later reject replayed
+    # encrypted reasoning blobs (HTTP 400 ``invalid_encrypted_content``).
+    # When that happens we disable replay for the rest of the session and
+    # fall back to stateless continuity.  See
+    # agent/conversation_loop.py's invalid_encrypted_content retry branch.
+    agent._codex_reasoning_replay_enabled = True
+    agent._memory_write_origin = "assistant_tool"
+    agent._memory_write_context = "foreground"
+
+    # Cached system prompt -- built once per session, only rebuilt on compression
+    agent._cached_system_prompt: Optional[str] = None
+
+    agent._last_flushed_db_idx = 0  # tracks DB-write cursor to prevent duplicate writes
+    # Background delegation children set this so `janus delegations attach
+    # --follow` sees tool iterations as they happen, not just at turn exit.
+    agent._flush_db_each_iteration = False
+    # Per-child USD ceiling set from a delegation profile's budget_usd;
+    # the loop's cost gate uses the tighter of it and budget.session_cost_usd.
+    agent._session_cost_limit_usd_override = None
+    agent._session_db_created = False  # DB row deferred to run_conversation()
+
+    agent._subdirectory_hints = SubdirectoryHintTracker(
+        working_dir=os.getenv("TERMINAL_CWD") or None,
+    )
+
+    agent._user_turn_count = 0
+
+    # Cumulative token usage for the session
+    agent.session_prompt_tokens = 0
+    agent.session_completion_tokens = 0
+    agent.session_total_tokens = 0
+    agent.session_api_calls = 0
+    agent.session_input_tokens = 0
+    agent.session_output_tokens = 0
+    agent.session_cache_read_tokens = 0
+    agent.session_cache_write_tokens = 0
+    agent.session_reasoning_tokens = 0
+    agent.session_estimated_cost_usd = 0.0
+    agent.session_cost_status = "unknown"
+    agent.session_cost_source = "none"
+    agent.session_cost_unpriced_calls = 0
+
+    # In-memory todo list for task planning (one per agent/session)
+    from tools.todo_tool import TodoStore
+    agent._todo_store = TodoStore()
+
+
+def _detect_route(agent, provider: Optional[str], api_mode: Optional[str]) -> None:
+    """Set ``agent.provider`` and ``agent.api_mode`` from what was given or the base URL."""
+    provider_name = provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
+    agent.provider = provider_name or ""
+    if api_mode in {"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse", "codex_app_server"}:
+        agent.api_mode = api_mode
+    elif agent.provider == "openai-codex":
+        agent.api_mode = "codex_responses"
+    elif agent.provider in {"xai", "xai-oauth"}:
+        agent.api_mode = "codex_responses"
+    elif (provider_name is None) and (
+        agent._base_url_hostname == "chatgpt.com"
+        and "/backend-api/codex" in agent._base_url_lower
+    ):
+        agent.api_mode = "codex_responses"
+        agent.provider = "openai-codex"
+    elif (provider_name is None) and agent._base_url_hostname == "api.x.ai":
+        agent.api_mode = "codex_responses"
+        agent.provider = "xai"
+    elif agent.provider == "anthropic" or (provider_name is None and agent._base_url_hostname == "api.anthropic.com"):
+        agent.api_mode = "anthropic_messages"
+        agent.provider = "anthropic"
+    elif agent._base_url_lower.rstrip("/").endswith("/anthropic"):
+        # Third-party Anthropic-compatible endpoints (e.g. MiniMax, DashScope)
+        # use a URL convention ending in /anthropic. Auto-detect these so the
+        # Anthropic Messages API adapter is used instead of chat completions.
+        agent.api_mode = "anthropic_messages"
+    elif agent.provider == "bedrock" or (
+        agent._base_url_hostname.startswith("bedrock-runtime.")
+        and base_url_host_matches(agent._base_url_lower, "amazonaws.com")
+    ):
+        # AWS Bedrock — auto-detect from provider name or base URL
+        # (bedrock-runtime.<region>.amazonaws.com).
+        agent.api_mode = "bedrock_converse"
+    else:
+        agent.api_mode = "chat_completions"
+
+
+def _upgrade_to_responses_api(agent) -> None:
+    """Use the Responses API for models that need it, unless the endpoint cannot."""
+    # GPT-5.x models usually require the Responses API path, but some
+    # providers have exceptions (for example Copilot's gpt-5-mini still
+    # uses chat completions). Also auto-upgrade for direct OpenAI URLs
+    # (api.openai.com) since all newer tool-calling models prefer
+    # Responses there. ACP runtimes are excluded: CopilotACPClient
+    # handles its own routing and does not implement the Responses API
+    # surface.
+    # Exception: Azure OpenAI serves gpt-5.x on /chat/completions and
+    # does NOT support the Responses API — skip the upgrade for Azure
+    # (openai.azure.com), even though it looks OpenAI-compatible.
+    if (
+        agent.api_mode == "chat_completions"
+        and agent.provider != "copilot-acp"
+        and not str(agent.base_url or "").lower().startswith("acp://copilot")
+        and not str(agent.base_url or "").lower().startswith("acp+tcp://")
+        and not agent._is_azure_openai_url()
+        and (
+            agent._is_direct_openai_url()
+            or agent._provider_model_requires_responses_api(
+                agent.model,
+                provider=agent.provider,
+            )
+        )
+    ):
+        agent.api_mode = "codex_responses"
+        # Invalidate the eager-warmed transport cache — api_mode changed
+        # from chat_completions to codex_responses after the warm at __init__.
+        if hasattr(agent, "_transport_cache"):
+            agent._transport_cache.clear()
+
+
+def _init_route(agent, base_url: Optional[str], provider: Optional[str], api_mode: Optional[str]) -> None:
+    """Decide provider, API mode and the model name the provider expects."""
+    # Store effective base URL for feature detection (prompt caching, reasoning, etc.)
+    agent.base_url = base_url or ""
+    _detect_route(agent, provider, api_mode)
+
+    # Eagerly warm the transport cache so import errors surface at init,
+    # not mid-conversation.  Also validates the api_mode is registered.
+    try:
+        agent._get_transport()
+    except Exception:
+        pass  # Non-fatal — transport may not exist for all modes yet
+
+    try:
+        from janus_cli.model_normalize import (
+            _AGGREGATOR_PROVIDERS,
+            normalize_model_for_provider,
+        )
+
+        if agent.provider not in _AGGREGATOR_PROVIDERS:
+            agent.model = normalize_model_for_provider(agent.model, agent.provider)
+    except Exception:
+        pass
+
+    # When api_mode was explicitly provided, respect it — the user
+    # knows what their endpoint supports (#10473).
+    if api_mode is None:
+        _upgrade_to_responses_api(agent)
+
+    # Pre-warm OpenRouter model metadata cache in a background thread.
+    # fetch_model_metadata() is cached for 1 hour; this avoids a blocking
+    # HTTP request on the first API response when pricing is estimated.
+    # Use a process-level Event so this thread is only spawned once — a new
+    # AIAgent is created for every gateway request, so without the guard
+    # each message leaks one OS thread and the process eventually exhausts
+    # the system thread limit (RuntimeError: can't start new thread).
+    if (agent.provider == "openrouter" or agent._is_openrouter_url()) and \
+            not _ra()._openrouter_prewarm_done.is_set():
+        _ra()._openrouter_prewarm_done.set()
+        threading.Thread(
+            target=fetch_model_metadata,
+            daemon=True,
+            name="openrouter-prewarm",
+        ).start()
+
+
+def _init_prompt_caching(agent) -> None:
+    # Anthropic prompt caching: auto-enabled for Claude models on native
+    # Anthropic, OpenRouter, and third-party gateways that speak the
+    # Anthropic protocol (``api_mode == 'anthropic_messages'``). Reduces
+    # input costs by ~75% on multi-turn conversations. Uses system_and_3
+    # strategy (4 breakpoints). See ``_anthropic_prompt_cache_policy``
+    # for the layout-vs-transport decision.
+    agent._use_prompt_caching, agent._use_native_cache_layout = (
+        agent._anthropic_prompt_cache_policy()
+    )
+    # Anthropic supports "5m" (default) and "1h" cache TTL tiers. Read from
+    # config.yaml under prompt_caching.cache_ttl; unknown values keep "5m".
+    # 1h tier costs 2x on write vs 1.25x for 5m, but amortizes across long
+    # sessions with >5-minute pauses between turns (#14971).
+    agent._cache_ttl = "5m"
+    try:
+        from janus_cli.config import load_config as _load_pc_cfg
+
+        _pc_cfg = _load_pc_cfg().get("prompt_caching", {}) or {}
+        _ttl = _pc_cfg.get("cache_ttl", "5m")
+        if _ttl in {"5m", "1h"}:
+            agent._cache_ttl = _ttl
+    except Exception:
+        pass
+
+
+def _init_logging(agent) -> None:
+    # Centralized logging — agent.log (INFO+) and errors.log (WARNING+)
+    # both live under ~/.janus/logs/.  Idempotent, so gateway mode
+    # (which creates a new AIAgent per message) won't duplicate handlers.
+    from janus_logging import setup_logging, setup_verbose_logging
+    setup_logging(janus_home=_ra()._janus_home)
+
+    if agent.verbose_logging:
+        setup_verbose_logging()
+        _ra().logger.info("Verbose logging enabled (third-party library logs suppressed)")
+    elif agent.quiet_mode:
+        # In quiet mode (CLI default), keep console output clean —
+        # but DO NOT raise per-logger levels. Doing so prevents the
+        # root logger's file handlers (agent.log, errors.log) from
+        # ever seeing the records, because Python checks
+        # logger.isEnabledFor() before handler propagation. We rely
+        # on the fact that janus_logging.setup_logging() does not
+        # install a console StreamHandler in quiet mode — so INFO
+        # records flow to the file handlers but never reach a
+        # console. Any future noise reduction belongs at the
+        # handler level inside janus_logging.py, not here.
+        pass
+
+
+def _bedrock_region(base_url: Optional[str]) -> str:
+    match = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url or "")
+    return match.group(1) if match else "us-east-1"
+
+
+def _init_bedrock_anthropic_client(agent, base_url: Optional[str]) -> None:
+    """Bedrock + Claude → use AnthropicBedrock SDK for full feature parity
+    (prompt caching, thinking budgets, adaptive thinking)."""
+    from agent.anthropic_adapter import build_anthropic_bedrock_client
+    region = _bedrock_region(base_url)
+    agent._bedrock_region = region
+    agent._anthropic_client = build_anthropic_bedrock_client(region)
+    agent._anthropic_api_key = "aws-sdk"
+    agent._anthropic_base_url = base_url
+    agent._is_anthropic_oauth = False
+    agent.api_key = "aws-sdk"
+    agent.client = None
+    agent._client_kwargs = {}
+    if not agent.quiet_mode:
+        print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock + AnthropicBedrock SDK, {region})")
+
+
+def _init_anthropic_client(agent, base_url: Optional[str], api_key: Any, timeout: Optional[float]) -> None:
+    from agent.anthropic_adapter import _is_oauth_token, build_anthropic_client, resolve_anthropic_token
+
+    # Only fall back to ANTHROPIC_TOKEN when the provider is actually Anthropic.
+    # Other anthropic_messages providers (MiniMax, Alibaba, etc.) must use their own API key.
+    # Falling back would send Anthropic credentials to third-party endpoints (Fixes #1739, #minimax-401).
+    _is_native_anthropic = agent.provider == "anthropic"
+    effective_key = (api_key or resolve_anthropic_token() or "") if _is_native_anthropic else (api_key or "")
+
+    # MiniMax OAuth issues short-lived (~15-min) access tokens. The
+    # Anthropic SDK caches ``api_key`` as a static string at client
+    # construction time, so a session that resolves the bearer once
+    # at startup will keep sending the same token until MiniMax
+    # returns 401 mid-session. Swap the static string for a callable
+    # token provider — ``build_anthropic_client`` recognizes the
+    # callable and installs an httpx event hook that mints a fresh
+    # bearer per outbound request (re-reading auth.json so a refresh
+    # persisted by another process is visible immediately).
+    # The cached refresh path is a no-op when the token still has
+    # ``MINIMAX_OAUTH_REFRESH_SKEW_SECONDS`` of life left, so steady-
+    # state cost is one file read + one timestamp compare per request.
+    if agent.provider == "minimax-oauth" and isinstance(effective_key, str) and effective_key:
+        try:
+            from janus_cli.auth import build_minimax_oauth_token_provider
+            effective_key = build_minimax_oauth_token_provider()
+        except Exception as _mm_exc:  # noqa: BLE001 — never block startup on this
+            import logging as _logging
+            _logging.getLogger(__name__).warning(
+                "MiniMax OAuth: failed to install per-request token provider "
+                "(%s); falling back to static bearer that will expire ~15min in.",
+                _mm_exc,
+            )
+
+    agent.api_key = effective_key
+    agent._anthropic_api_key = effective_key
+    agent._anthropic_base_url = base_url
+    # Only mark the session as OAuth-authenticated when the token
+    # genuinely belongs to native Anthropic.  Third-party providers
+    # (MiniMax, Kimi, GLM, LiteLLM proxies) that accept the
+    # Anthropic protocol must never trip OAuth code paths — doing
+    # so injects Claude-Code identity headers and system prompts
+    # that cause 401/403 on their endpoints.  Guards #1739 and
+    # the third-party identity-injection bug.
+    agent._is_anthropic_oauth = _is_oauth_token(effective_key) if (_is_native_anthropic and isinstance(effective_key, str)) else False
+    agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=timeout)
+    # No OpenAI client needed for Anthropic mode
+    agent.client = None
+    agent._client_kwargs = {}
+    if not agent.quiet_mode:
+        print(f"🤖 AI Agent initialized with model: {agent.model} (Anthropic native)")
+        # ``effective_key`` may be a callable Entra ID bearer
+        # provider for Azure Foundry anthropic_messages mode.
+        # The Anthropic adapter installs an httpx event hook
+        # that mints a fresh JWT per request — we never
+        # invoke or inspect the callable in the banner.
+        from agent.azure_identity_adapter import is_token_provider
+
+        if is_token_provider(effective_key):
+            print("🔑 Using credentials: Microsoft Entra ID")
+        elif isinstance(effective_key, str) and len(effective_key) > 12:
+            print("🔑 Using API credentials from env")
+
+
+def _init_bedrock_client(agent, base_url: Optional[str]) -> None:
+    """AWS Bedrock — uses boto3 directly, no OpenAI client needed."""
+    agent._bedrock_region = _bedrock_region(base_url)
+    # Guardrail config — read from config.yaml at init time.
+    agent._bedrock_guardrail_config = None
+    try:
+        from janus_cli.config import load_config as _load_br_cfg
+        _gr = _load_br_cfg().get("bedrock", {}).get("guardrail", {})
+        if _gr.get("guardrail_identifier") and _gr.get("guardrail_version"):
+            agent._bedrock_guardrail_config = {
+                "guardrailIdentifier": _gr["guardrail_identifier"],
+                "guardrailVersion": _gr["guardrail_version"],
+            }
+            if _gr.get("stream_processing_mode"):
+                agent._bedrock_guardrail_config["streamProcessingMode"] = _gr["stream_processing_mode"]
+            if _gr.get("trace"):
+                agent._bedrock_guardrail_config["trace"] = _gr["trace"]
+    except Exception:
+        pass
+    agent.client = None
+    agent._client_kwargs = {}
+    if not agent.quiet_mode:
+        _gr_label = " + Guardrails" if agent._bedrock_guardrail_config else ""
+        print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock, {agent._bedrock_region}{_gr_label})")
+
+
+def _endpoint_headers(agent, base_url: str, api_key: Any) -> Optional[dict]:
+    """The request headers this endpoint expects, if it expects any."""
+    if base_url_host_matches(base_url, "openrouter.ai"):
+        from agent.auxiliary_client import build_or_headers
+        return build_or_headers()
+    if base_url_host_matches(base_url, "integrate.api.nvidia.com"):
+        from agent.auxiliary_client import build_nvidia_nim_headers
+        return build_nvidia_nim_headers(base_url)
+    if base_url_host_matches(base_url, "api.routermint.com"):
+        return _ra()._routermint_headers()
+    if base_url_host_matches(base_url, "api.githubcopilot.com"):
+        from janus_cli.models import copilot_default_headers
+
+        return copilot_default_headers()
+    if base_url_host_matches(base_url, "api.kimi.com"):
+        return {
+            "User-Agent": "claude-code/0.1.0",
+        }
+    if base_url_host_matches(base_url, "portal.qwen.ai"):
+        return _ra()._qwen_portal_headers()
+    if base_url_host_matches(base_url, "chatgpt.com"):
+        from agent.auxiliary_client import _codex_cloudflare_headers
+        return _codex_cloudflare_headers(api_key)
+    # Fall back to profile.default_headers for providers that
+    # declare custom headers (e.g. Kimi User-Agent on non-kimi.com
+    # endpoints).
+    try:
+        from providers import get_provider_profile as _gpf
+        _ph = _gpf(agent.provider)
+        if _ph and _ph.default_headers:
+            return dict(_ph.default_headers)
+    except Exception:
+        pass
+    return None
+
+
+def _given_client_kwargs(agent, base_url: str, api_key: Any, timeout: Optional[float]) -> dict:
+    """Explicit credentials from CLI/gateway — construct directly."""
+    # The runtime provider resolver already handled auth for us.
+    # Extract query params (e.g. Azure api-version) from base_url
+    # and pass via default_query to prevent loss during SDK URL
+    # joining (httpx drops query string when joining paths).
+    _parsed_url = urlparse(base_url)
+    if _parsed_url.query:
+        _clean_url = urlunparse(_parsed_url._replace(query=""))
+        _query_params = {
+            k: v[0] for k, v in parse_qs(_parsed_url.query).items()
+        }
+        client_kwargs = {
+            "api_key": api_key,
+            "base_url": _clean_url,
+            "default_query": _query_params,
+        }
+    else:
+        client_kwargs = {"api_key": api_key, "base_url": base_url}
+    if timeout is not None:
+        client_kwargs["timeout"] = timeout
+    if agent.provider == "copilot-acp":
+        client_kwargs["command"] = agent.acp_command
+        client_kwargs["args"] = agent.acp_args
+    headers = _endpoint_headers(agent, base_url, api_key)
+    if headers is not None:
+        client_kwargs["default_headers"] = headers
+    return client_kwargs
+
+
+def _client_kwargs_of(client: Any, timeout: Optional[float]) -> dict:
+    """How to build the same client as the one the provider router returned."""
+    client_kwargs = {
+        "api_key": client.api_key,
+        "base_url": str(client.base_url),
+    }
+    if timeout is not None:
+        client_kwargs["timeout"] = timeout
+    # Preserve provider-specific headers the router set.  The
+    # OpenAI SDK stores caller-provided default_headers in
+    # _custom_headers; older/mocked clients may expose
+    # _default_headers instead.
+    headers = getattr(client, "_custom_headers", None)
+    if not headers:
+        headers = getattr(client, "_default_headers", None)
+    if headers:
+        client_kwargs["default_headers"] = dict(headers)
+    return client_kwargs
+
+
+def _usable_fallbacks(fallback_model: Any) -> list:
+    """The fallback entries that name a provider and a model.
+
+    Supports both legacy single-dict ``fallback_model`` and new list
+    ``fallback_providers`` format.
+    """
+    if isinstance(fallback_model, list):
+        return [
+            f for f in fallback_model
+            if isinstance(f, dict) and f.get("provider") and f.get("model")
+        ]
+    if isinstance(fallback_model, dict) and fallback_model.get("provider") and fallback_model.get("model"):
+        return [fallback_model]
+    return []
+
+
+def _fallback_client_kwargs(agent, fallback_model: Any, timeout: Optional[float]) -> Optional[dict]:
+    """Init-time fallback (#17929): switch to the first fallback that has credentials."""
+    from agent.auxiliary_client import resolve_provider_client
+
+    for _fb in _usable_fallbacks(fallback_model):
+        # Same consent guard as the mid-turn chain
+        # (janus_cli/free_fallback.py).
+        if _fb.get("free_preset"):
+            from janus_cli.free_fallback import free_entry_allowed
+            if not free_entry_allowed(_fb):
+                logger.info(
+                    "Init fallback skip: free tier %s/%s may train on "
+                    "inputs and was not allowed",
+                    _fb.get("provider"), _fb.get("model"),
+                )
+                continue
+        _fb_explicit_key = (_fb.get("api_key") or "").strip() or None
+        if not _fb_explicit_key:
+            _fb_key_env = (_fb.get("key_env") or _fb.get("api_key_env") or "").strip()
+            if _fb_key_env:
+                _fb_explicit_key = os.getenv(_fb_key_env, "").strip() or None
+        _fb_client, _fb_model = resolve_provider_client(
+            _fb["provider"], model=_fb["model"], raw_codex=True,
+            explicit_base_url=_fb.get("base_url"),
+            explicit_api_key=_fb_explicit_key,
+        )
+        if _fb_client is not None:
+            agent.provider = _fb["provider"]
+            agent.model = _fb_model or _fb["model"]
+            agent._fallback_activated = True
+            client_kwargs = _client_kwargs_of(_fb_client, timeout)
+            if _fb.get("free_preset"):
+                from janus_cli.free_fallback import switch_warning
+                _free_note = switch_warning(_fb)
+                if _free_note:
+                    agent._emit_warning(_free_note)
+            return client_kwargs
+    return None
+
+
+def _routed_client_kwargs(agent, fallback_model: Any, timeout: Optional[float]) -> dict:
+    """No explicit creds — use the centralized provider router."""
+    from agent.auxiliary_client import resolve_provider_client
+    client, _ = resolve_provider_client(
+        agent.provider or "auto", model=agent.model, raw_codex=True)
+    if client is not None:
+        return _client_kwargs_of(client, timeout)
+
+    _explicit = (agent.provider or "").strip().lower()
+    if not _explicit or _explicit in {"auto", "openrouter", "custom"}:
+        # No provider configured — reject with a clear message.
+        raise RuntimeError(
+            "No LLM provider configured. Run `janus model` to "
+            "select a provider, or run `janus setup` for first-time "
+            "configuration."
+        )
+
+    client_kwargs = _fallback_client_kwargs(agent, fallback_model, timeout)
+    if client_kwargs is not None:
+        return client_kwargs
+
+    # When the user explicitly chose a non-OpenRouter provider
+    # but no credentials were found, fail fast with a clear
+    # message instead of silently routing through OpenRouter.
+    # Look up the actual env var name from the provider
+    # config — some providers use non-standard names
+    # (e.g. alibaba → DASHSCOPE_API_KEY, not ALIBABA_API_KEY).
+    _env_hint = f"{_explicit.upper()}_API_KEY"
+    try:
+        from janus_cli.auth import PROVIDER_REGISTRY
+        _pcfg = PROVIDER_REGISTRY.get(_explicit)
+        if _pcfg and _pcfg.api_key_env_vars:
+            _env_hint = _pcfg.api_key_env_vars[0]
+    except Exception:
+        pass
+    raise RuntimeError(
+        f"Provider '{_explicit}' is set in config.yaml but no API key "
+        f"was found. Set the {_env_hint} environment "
+        f"variable, or switch to a different provider with `janus model`."
+    )
+
+
+def _stream_tool_arguments(agent, client_kwargs: dict) -> None:
+    # Enable fine-grained tool streaming for Claude on OpenRouter.
+    # Without this, Anthropic buffers the entire tool call and goes
+    # silent for minutes while thinking — OpenRouter's upstream proxy
+    # times out during the silence.  The beta header makes Anthropic
+    # stream tool call arguments token-by-token, keeping the
+    # connection alive.
+    _effective_base = str(client_kwargs.get("base_url", "")).lower()
+    if base_url_host_matches(_effective_base, "openrouter.ai") and "claude" in (agent.model or "").lower():
+        headers = client_kwargs.get("default_headers") or {}
+        existing_beta = headers.get("x-anthropic-beta", "")
+        _FINE_GRAINED = "fine-grained-tool-streaming-2025-05-14"
+        if _FINE_GRAINED not in existing_beta:
+            if existing_beta:
+                headers["x-anthropic-beta"] = f"{existing_beta},{_FINE_GRAINED}"
+            else:
+                headers["x-anthropic-beta"] = _FINE_GRAINED
+            client_kwargs["default_headers"] = headers
+
+
+def _init_openai_client(
+    agent, base_url: Optional[str], api_key: Any, fallback_model: Any, timeout: Optional[float],
+) -> None:
+    if api_key and base_url:
+        client_kwargs = _given_client_kwargs(agent, base_url, api_key, timeout)
+    else:
+        client_kwargs = _routed_client_kwargs(agent, fallback_model, timeout)
+
+    agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
+    _stream_tool_arguments(agent, client_kwargs)
+
+    # User-configured request headers (model.default_headers in
+    # config.yaml) override provider/SDK defaults. Lets custom
+    # OpenAI-compatible endpoints behind a gateway/WAF that rejects the
+    # OpenAI SDK's identifying headers swap in a plain User-Agent. (#40033)
+    # client_kwargs is the same dict object as agent._client_kwargs, so
+    # this mutation is reflected in the client built just below.
+    agent._apply_user_default_headers()
+
+    agent.api_key = client_kwargs.get("api_key", "")
+    agent.base_url = client_kwargs.get("base_url", agent.base_url)
+    try:
+        agent.client = agent._create_openai_client(client_kwargs, reason="agent_init", shared=True)
+        if not agent.quiet_mode:
+            print(f"🤖 AI Agent initialized with model: {agent.model}")
+            if base_url:
+                print(f"🔗 Using custom base URL: {base_url}")
+            # ``api_key`` may be a callable Entra ID bearer
+            # provider (Azure Foundry). The OpenAI SDK mints a
+            # fresh JWT per request internally — the banner
+            # never invokes or inspects the callable.
+            from agent.azure_identity_adapter import is_token_provider
+
+            key_used = client_kwargs.get("api_key", "none")
+            if is_token_provider(key_used):
+                print("🔑 Using credentials: Microsoft Entra ID")
+            elif isinstance(key_used, str) and key_used and key_used != "dummy-key" and len(key_used) > 12:
+                print("🔑 Using API credentials from env")
+            else:
+                print("⚠️  Warning: API key appears invalid or missing")
+    except Exception as e:
+        raise RuntimeError(f"Failed to initialize OpenAI client: {e}")
+
+
+def _init_fallback_chain(agent, fallback_model: Any) -> None:
+    """Ordered list of backup providers tried when the primary is exhausted
+    (rate-limit, overload, connection failure)."""
+    agent._fallback_chain = _usable_fallbacks(fallback_model)
+    agent._fallback_index = 0
+    agent._fallback_activated = getattr(agent, "_fallback_activated", False)
+    # Legacy attribute kept for backward compat (tests, external callers)
+    agent._fallback_model = agent._fallback_chain[0] if agent._fallback_chain else None
+    if agent._fallback_chain and not agent.quiet_mode:
+        if len(agent._fallback_chain) == 1:
+            fb = agent._fallback_chain[0]
+            print(f"🔄 Fallback model: {fb['model']} ({fb['provider']})")
+        else:
+            print(f"🔄 Fallback chain ({len(agent._fallback_chain)} providers): " +
+                  " → ".join(f"{f['model']} ({f['provider']})" for f in agent._fallback_chain))
+
+
+def _init_client(agent, base_url: Optional[str], api_key: Any, fallback_model: Any) -> None:
+    """Initialize LLM client via centralized provider router.
+
+    The router handles auth resolution, base URL, headers, and
+    Codex/Anthropic wrapping for all known providers.
+    raw_codex=True because the main agent needs direct responses.stream()
+    access for Codex Responses API streaming.
+    """
+    agent._anthropic_client = None
+    agent._is_anthropic_oauth = False
+
+    # Resolve per-provider / per-model request timeout once up front so
+    # every client construction path below (Anthropic native, OpenAI-wire,
+    # router-based implicit auth) can apply it consistently.  Bedrock
+    # Claude uses its own timeout path and is not covered here.
+    timeout = get_provider_request_timeout(agent.provider, agent.model)
+
+    if agent.api_mode == "anthropic_messages":
+        if agent.provider == "bedrock":
+            _init_bedrock_anthropic_client(agent, base_url)
+        else:
+            _init_anthropic_client(agent, base_url, api_key, timeout)
+    elif agent.api_mode == "bedrock_converse":
+        _init_bedrock_client(agent, base_url)
+    else:
+        _init_openai_client(agent, base_url, api_key, fallback_model, timeout)
+
+    _init_fallback_chain(agent, fallback_model)
+
+
+def _init_tools(agent) -> None:
+    """Get available tools with filtering, and say which were loaded."""
+    agent.tools = _ra().get_tool_definitions(
+        enabled_toolsets=agent.enabled_toolsets,
+        disabled_toolsets=agent.disabled_toolsets,
+        quiet_mode=agent.quiet_mode,
+    )
+
+    # Show tool configuration and store valid tool names for validation
+    agent.valid_tool_names = set()
+    if agent.tools:
+        agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools}
+        tool_names = sorted(agent.valid_tool_names)
+        if not agent.quiet_mode:
+            print(f"🛠️  Loaded {len(agent.tools)} tools: {', '.join(tool_names)}")
+            # Show filtering info if applied
+            if agent.enabled_toolsets:
+                print(f"   ✅ Enabled toolsets: {', '.join(agent.enabled_toolsets)}")
+            if agent.disabled_toolsets:
+                print(f"   ❌ Disabled toolsets: {', '.join(agent.disabled_toolsets)}")
+    elif not agent.quiet_mode:
+        print("🛠️  No tools loaded (all tools filtered out or unavailable)")
+
+    # Kanban worker/orchestrator lifecycle guidance is session-static:
+    # the dispatcher decides at spawn time whether this process is a kanban
+    # worker (kanban_show tool is present iff JANUS_KANBAN_TASK is set).
+    # Resolving the ~835-token block once here avoids re-running the
+    # membership test + reference on every system-prompt rebuild
+    # (init + each context compression).
+    from agent.prompt_builder import KANBAN_GUIDANCE
+    agent._kanban_worker_guidance = (
+        KANBAN_GUIDANCE if "kanban_show" in agent.valid_tool_names else ""
+    )
+
+    # Check tool requirements
+    if agent.tools and not agent.quiet_mode:
+        requirements = _ra().check_toolset_requirements()
+        missing_reqs = [name for name, available in requirements.items() if not available]
+        if missing_reqs:
+            print(f"⚠️  Some tools may not work due to missing requirements: {missing_reqs}")
+
+
+def _print_options(agent) -> None:
+    if agent.quiet_mode:
+        return
+
+    # Show trajectory saving status
+    if agent.save_trajectories:
+        print("📝 Trajectory saving enabled")
+
+    # Show ephemeral system prompt status
+    if agent.ephemeral_system_prompt:
+        prompt_preview = agent.ephemeral_system_prompt[:60] + "..." if len(agent.ephemeral_system_prompt) > 60 else agent.ephemeral_system_prompt
+        print(f"🔒 Ephemeral system prompt: '{prompt_preview}' (not saved to trajectories)")
+
+    # Show prompt caching status
+    if agent._use_prompt_caching:
+        if agent._use_native_cache_layout and agent.provider == "anthropic":
+            source = "native Anthropic"
+        elif agent._use_native_cache_layout:
+            source = "Anthropic-compatible endpoint"
+        else:
+            source = "Claude via OpenRouter"
+        print(f"💾 Prompt caching: ENABLED ({source}, {agent._cache_ttl} TTL)")
+
+
+def _init_session(agent, session_id: Optional[str], session_db: Any, parent_session_id: Optional[str]) -> None:
+    """Session logging setup - auto-save conversation trajectories for debugging."""
+    agent.session_start = datetime.now()
+    if session_id:
+        # Use provided session ID (e.g., from CLI)
+        agent.session_id = session_id
+    else:
+        # Generate a new session ID
+        timestamp_str = agent.session_start.strftime("%Y%m%d_%H%M%S")
+        short_uuid = uuid.uuid4().hex[:6]
+        agent.session_id = f"{timestamp_str}_{short_uuid}"
+
+    # Expose session ID to tools (terminal, execute_code) so agents can
+    # reference their own session for --resume commands, cross-session
+    # coordination, and logging. Keep the ContextVar and os.environ
+    # fallback synchronized because different tool paths still read both.
+    try:
+        from gateway.session_context import set_current_session_id
+
+        set_current_session_id(agent.session_id)
+    except Exception:
+        os.environ["JANUS_SESSION_ID"] = agent.session_id
+
+    # Session logs go into ~/.janus/sessions/ alongside gateway sessions
+    janus_home = get_janus_home()
+    agent.logs_dir = janus_home / "sessions"
+    agent.logs_dir.mkdir(parents=True, exist_ok=True)
+    # Per-session JSON snapshot writer (~/.janus/sessions/session_{sid}.json)
+    # is opt-in via sessions.write_json_snapshots (default False).  state.db
+    # is canonical — the snapshot is only useful for external tooling that
+    # reads the JSON files directly.  See run_agent._save_session_log.
+    agent._session_json_enabled = False
+    try:
+        from janus_cli.config import load_config as _load_sess_cfg
+        _sess_cfg = (_load_sess_cfg().get("sessions") or {})
+        agent._session_json_enabled = bool(_sess_cfg.get("write_json_snapshots", False))
+    except Exception:
+        pass
+    # logs_dir is retained unconditionally for request_dump_*.json (debug
+    # breadcrumb path written by agent_runtime_helpers.dump_api_request_debug).
+
+    # SQLite session store (optional -- provided by CLI or gateway)
+    agent._session_db = session_db
+    agent._parent_session_id = parent_session_id
+    agent._session_init_model_config = {
+        "max_iterations": agent.max_iterations,
+        "reasoning_config": agent.reasoning_config,
+        "max_tokens": agent.max_tokens,
+    }
+
+
+def _load_settings(agent) -> dict:
+    """Load config once for memory, skills, and compression sections."""
+    try:
+        from janus_cli.config import load_config
+        cfg = load_config()
+    except Exception:
+        cfg = {}
+    try:
+        agent._tool_guardrails = ToolCallGuardrailController(
+            ToolCallGuardrailConfig.from_mapping(
+                cfg.get("tool_loop_guardrails", {})
+            )
+        )
+    except Exception as _tlg_err:
+        _ra().logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
+    return cfg
+
+
+def _init_memory(agent, mem_config: Any) -> None:
+    """Persistent memory (MEMORY.md + USER.md) -- loaded from disk."""
+    try:
+        agent._memory_enabled = mem_config.get("memory_enabled", False)
+        agent._user_profile_enabled = mem_config.get("user_profile_enabled", False)
+        agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10))
+        if agent._memory_enabled or agent._user_profile_enabled:
+            from tools.memory_tool import MemoryStore
+            agent._memory_store = MemoryStore(
+                memory_char_limit=mem_config.get("memory_char_limit", 2200),
+                user_char_limit=mem_config.get("user_char_limit", 1375),
+            )
+            agent._memory_store.load_from_disk()
+    except Exception:
+        pass  # Memory is optional -- don't break agent init
+
+
+def _memory_provider_kwargs(agent) -> dict:
+    """What a memory provider is told about this session, user and chat."""
+    _init_kwargs = {
+        "session_id": agent.session_id,
+        "platform": agent.platform or "cli",
+        "janus_home": str(get_janus_home()),
+        "agent_context": "primary",
+    }
+    # Thread session title for memory provider scoping
+    # (e.g. honcho uses this to derive chat-scoped session keys)
+    if agent._session_db:
+        try:
+            _st = agent._session_db.get_session_title(agent.session_id)
+            if _st:
+                _init_kwargs["session_title"] = _st
+        except Exception:
+            pass
+    # Thread gateway user identity for per-user memory scoping
+    if agent._user_id:
+        _init_kwargs["user_id"] = agent._user_id
+    if agent._user_id_alt:
+        _init_kwargs["user_id_alt"] = agent._user_id_alt
+    if agent._user_name:
+        _init_kwargs["user_name"] = agent._user_name
+    if agent._chat_id:
+        _init_kwargs["chat_id"] = agent._chat_id
+    if agent._chat_name:
+        _init_kwargs["chat_name"] = agent._chat_name
+    if agent._chat_type:
+        _init_kwargs["chat_type"] = agent._chat_type
+    if agent._thread_id:
+        _init_kwargs["thread_id"] = agent._thread_id
+    # Thread gateway session key for stable per-chat Honcho session isolation
+    if agent._gateway_session_key:
+        _init_kwargs["gateway_session_key"] = agent._gateway_session_key
+    # Profile identity for per-profile provider scoping
+    try:
+        from janus_cli.profiles import get_active_profile_name
+        _profile = get_active_profile_name()
+        _init_kwargs["agent_identity"] = _profile
+        _init_kwargs["agent_workspace"] = "janus"
+    except Exception:
+        pass
+    return _init_kwargs
+
+
+def _init_memory_provider(agent, mem_config: Any) -> None:
+    """Memory provider plugin (external — one at a time, alongside built-in).
+
+    Reads memory.provider from config to select which plugin to activate.
+    """
+    try:
+        _mem_provider_name = mem_config.get("provider", "") if mem_config else ""
+
+        if _mem_provider_name and _mem_provider_name.strip():
+            from agent.memory_manager import MemoryManager as _MemoryManager
+            from plugins.memory import load_memory_provider as _load_mem
+            agent._memory_manager = _MemoryManager()
+            _mp = _load_mem(_mem_provider_name)
+            if _mp and _mp.is_available():
+                agent._memory_manager.add_provider(_mp)
+            if agent._memory_manager.providers:
+                agent._memory_manager.initialize_all(**_memory_provider_kwargs(agent))
+                _ra().logger.info("Memory provider '%s' activated", _mem_provider_name)
+            else:
+                _ra().logger.debug("Memory provider '%s' not found or not available", _mem_provider_name)
+                agent._memory_manager = None
+    except Exception as _mpe:
+        _ra().logger.warning("Memory provider plugin init failed: %s", _mpe)
+        agent._memory_manager = None
+
+
+def _has_toolset(agent, name: str) -> bool:
+    """Whether tools of this toolset may be added to the agent.
+
+    Respect the platform's enabled_toolsets configuration (#5544):
+      enabled_toolsets is None    → no filter, inject (backward compat)
+      name in enabled_toolsets    → user opted in, inject
+      otherwise (incl. [])        → user excluded it, skip injection
+
+    Without this gate, `platform_toolsets: telegram: []` still leaks memory
+    provider tools (fact_store, etc.) into the tool surface — a 10x latency
+    penalty on local models and a frequent trigger of tool-call loops.
+    """
+    return agent.tools is not None and (agent.enabled_toolsets is None or name in agent.enabled_toolsets)
+
+
+def _add_tools(agent, schemas: list) -> set:
+    """Add plugin tool schemas to the tool surface; returns the names added.
+
+    Skip tools whose names already exist (plugins may register the
+    same tools via ctx.register_tool(), which lands in agent.tools
+    through _ra().get_tool_definitions()).  Duplicate function names cause
+    400 errors on providers that enforce unique names (e.g. Xiaomi
+    MiMo).
+    """
+    _existing_tool_names = {
+        t.get("function", {}).get("name")
+        for t in agent.tools
+        if isinstance(t, dict)
+    }
+    added = set()
+    for _schema in schemas:
+        _tname = _schema.get("name", "")
+        if _tname and _tname in _existing_tool_names:
+            continue  # already registered via plugin path
+        _wrapped = {"type": "function", "function": _schema}
+        agent.tools.append(_wrapped)
+        if _tname:
+            agent.valid_tool_names.add(_tname)
+            _existing_tool_names.add(_tname)
+            added.add(_tname)
+    return added
+
+
+def _init_agent_settings(agent, cfg: dict) -> None:
+    """Read the ``skills`` and ``agent`` sections of the config."""
+    # Skills config: nudge interval for skill creation reminders
+    agent._skill_nudge_interval = 10
+    try:
+        skills_config = cfg.get("skills", {})
+        agent._skill_nudge_interval = int(skills_config.get("creation_nudge_interval", 10))
+    except Exception:
+        pass
+
+    # Tool-use enforcement config: "auto" (default — matches hardcoded
+    # model list), true (always), false (never), or list of substrings.
+    _agent_section = cfg.get("agent", {})
+    if not isinstance(_agent_section, dict):
+        _agent_section = {}
+    agent._tool_use_enforcement = _agent_section.get("tool_use_enforcement", "auto")
+
+    # Universal task-completion guidance toggle.  Default True.  Surfaced
+    # as a separate flag from tool_use_enforcement because the guidance
+    # applies to ALL models, not just the model families enforcement
+    # targets.
+    agent._task_completion_guidance = bool(_agent_section.get("task_completion_guidance", True))
+
+    # Local Python toolchain probe toggle.  Default True.  When False,
+    # the probe is skipped entirely (no subprocess calls, no system-prompt
+    # line).  Useful for users on exotic setups where the probe heuristics
+    # are noisy.
+    agent._environment_probe = bool(_agent_section.get("environment_probe", True))
+
+    # App-level API retry count (wraps each model API call).  Default 3,
+    # overridable via agent.api_max_retries in config.yaml.  See #11616.
+    try:
+        _raw_api_retries = _agent_section.get("api_max_retries", 3)
+        _api_retries = int(_raw_api_retries)
+        _api_retries = max(_api_retries, 1)  # 1 = no retry (single attempt)
+    except (TypeError, ValueError):
+        _api_retries = 3
+    agent._api_max_retries = _api_retries
+
+    # Outage recovery: after retries and fallbacks are exhausted on a
+    # 503/529/5xx/timeout, wait and rerun the retry block up to N times
+    # instead of ending the turn.  0 (default) = end the turn as before.
+    try:
+        agent._auto_recovery_cycles = max(int(_agent_section.get("auto_recovery_cycles", 0)), 0)
+    except (TypeError, ValueError):
+        agent._auto_recovery_cycles = 0
+
+
+@dataclass
+class _Compression:
+    """The ``compression`` section of the config, parsed."""
+
+    threshold: float
+    auto_threshold: float
+    enabled: bool
+    target_ratio: float
+    protect_last_n: int
+    protect_first_n: int
+    abort_on_summary_failure: bool
+
+
+def _is_true(value: Any) -> bool:
+    return str(value).lower() in {"true", "1", "yes"}
+
+
+def _model_compression_threshold(agent, threshold: float, autoraise: bool) -> float:
+    """The compaction threshold for this model; ``threshold`` unless it has its own.
+
+    Codex gpt-5.5 raises to 85% (the Codex backend caps the window at 272K, so
+    the default 50% would compact at ~136K — half the usable context). Gated by
+    an opt-out config flag so the user can fall back to the global threshold;
+    when the override fires we stash a one-time notification (replayed on the
+    first turn) that tells the user what changed and how to revert.
+    """
+    agent._compression_threshold_autoraised = None
+    try:
+        from agent.auxiliary_client import (
+            _compression_threshold_for_model as _cthresh_fn,
+            _is_codex_gpt55 as _is_codex_gpt55_fn,
+        )
+        _model_cthresh = _cthresh_fn(
+            agent.model,
+            agent.provider,
+            allow_codex_gpt55_autoraise=autoraise,
+        )
+        if _model_cthresh is None:
+            return threshold
+        # Notify only for the Codex gpt-5.5 autoraise (the Arcee Trinity
+        # override is a long-standing silent default). Skip the notice when
+        # the user's global threshold already meets/exceeds the raised
+        # value, since nothing actually changed for them.
+        if (
+            _is_codex_gpt55_fn(agent.model, agent.provider)
+            and _model_cthresh > threshold + 1e-9
+        ):
+            agent._compression_threshold_autoraised = {
+                "from": threshold,
+                "to": _model_cthresh,
+            }
+        return _model_cthresh
+    except Exception:
+        return threshold
+
+
+def _read_compression(agent, cfg: dict) -> _Compression:
+    section = cfg.get("compression", {})
+    if not isinstance(section, dict):
+        section = {}
+    threshold = float(section.get("threshold", 0.50))
+    # NF11: optional proactive compaction trigger.  0.0 (default) keeps the
+    # legacy behavior — the compressor only fires on the next preflight or
+    # the post-error recovery path.  > 0 enables an additional preflight
+    # that fires when prompt tokens cross ``auto_threshold * context_length``,
+    # which is the recommended way to guarantee compaction well before any
+    # provider-side limit is hit and to keep idle sessions from growing
+    # unboundedly.  Clamp to [0.0, 1.0] so a typo doesn't make the proactive
+    # trigger fire on every turn.
+    auto_threshold = max(
+        0.0, min(float(section.get("auto_threshold", 0.0)), 1.0)
+    )
+    threshold = _model_compression_threshold(
+        agent, threshold, _is_true(section.get("codex_gpt55_autoraise", True))
+    )
+    return _Compression(
+        threshold=threshold,
+        auto_threshold=auto_threshold,
+        enabled=_is_true(section.get("enabled", True)),
+        target_ratio=float(section.get("target_ratio", 0.20)),
+        protect_last_n=int(section.get("protect_last_n", 20)),
+        # protect_first_n is the number of non-system messages to protect at
+        # the head, in addition to the system prompt (which is always
+        # implicitly protected by the compressor).  Floor at 0 — a value of
+        # 0 means "preserve only the system prompt + summary + tail", which
+        # is a legitimate (and common) configuration for long-running
+        # rolling-compaction sessions.
+        protect_first_n=max(0, int(section.get("protect_first_n", 3))),
+        abort_on_summary_failure=_is_true(section.get("abort_on_summary_failure", False)),
+    )
+
+
+def _summary_model_context_length(cfg: dict) -> Optional[int]:
+    """Read optional explicit context_length override for the auxiliary
+    compression model. Custom endpoints often cannot report this via
+    /models, so the startup feasibility check needs the config hint.
+    """
+    try:
+        _aux_cfg = cfg_get(cfg, "auxiliary", "compression", default={})
+    except Exception:
+        _aux_cfg = {}
+    if not isinstance(_aux_cfg, dict):
+        return None
+    try:
+        return int(_aux_cfg.get("context_length"))
+    except (TypeError, ValueError):
+        return None
+
+
+def _apply_configured_max_tokens(agent, model_cfg: Any) -> None:
+    """Read explicit model output-token override from config when the
+    caller did not pass one directly."""
+    if agent.max_tokens is not None or not isinstance(model_cfg, dict):
+        return
+    _config_max_tokens = model_cfg.get("max_tokens")
+    if _config_max_tokens is None:
+        return
+    try:
+        if isinstance(_config_max_tokens, bool):
+            raise ValueError
+        _parsed_max_tokens = int(_config_max_tokens)
+        if _parsed_max_tokens <= 0:
+            raise ValueError
+        agent.max_tokens = _parsed_max_tokens
+    except (TypeError, ValueError):
+        _ra().logger.warning(
+            "Invalid model.max_tokens in config.yaml: %r — "
+            "must be a positive integer (e.g. 4096). "
+            "Falling back to provider default.",
+            _config_max_tokens,
+        )
+        print(
+            f"\n⚠ Invalid model.max_tokens in config.yaml: {_config_max_tokens!r}\n"
+            f"  Must be a positive integer (e.g. 4096).\n"
+            f"  Falling back to provider default.\n",
+            file=sys.stderr,
+        )
+
+
+def _configured_context_length(model_cfg: Any) -> Optional[int]:
+    """Read explicit context_length override from model config."""
+    if not isinstance(model_cfg, dict):
+        return None
+    _config_context_length = model_cfg.get("context_length")
+    if _config_context_length is None:
+        return None
+    try:
+        return int(_config_context_length)
+    except (TypeError, ValueError):
+        _ra().logger.warning(
+            "Invalid model.context_length in config.yaml: %r — "
+            "must be a plain integer (e.g. 256000, not '256K'). "
+            "Falling back to auto-detection.",
+            _config_context_length,
+        )
+        print(
+            f"\n⚠ Invalid model.context_length in config.yaml: {_config_context_length!r}\n"
+            f"  Must be a plain integer (e.g. 256000, not '256K').\n"
+            f"  Falling back to auto-detected context window.\n",
+            file=sys.stderr,
+        )
+        return None
+
+
+def _read_custom_providers(cfg: dict) -> list:
+    try:
+        from janus_cli.config import get_compatible_custom_providers
+        return get_compatible_custom_providers(cfg)
+    except Exception:
+        custom_providers = cfg.get("custom_providers")
+        return custom_providers if isinstance(custom_providers, list) else []
+
+
+def _warn_about_custom_context_length(agent) -> None:
+    """Surface a clear warning if the user set a context_length but it
+    wasn't a valid positive int — the helper silently skips those.
+    """
+    _target = agent.base_url.rstrip("/") if agent.base_url else ""
+    for _cp_entry in agent._custom_providers:
+        if not isinstance(_cp_entry, dict):
+            continue
+        _cp_url = (_cp_entry.get("base_url") or "").rstrip("/")
+        if not _target or _cp_url != _target:
+            continue
+        _cp_models = _cp_entry.get("models", {})
+        _cp_model_cfg = _cp_models.get(agent.model, {}) if isinstance(_cp_models, dict) else None
+        _cp_ctx = _cp_model_cfg.get("context_length") if isinstance(_cp_model_cfg, dict) else None
+        if _cp_ctx is not None:
+            try:
+                _parsed = int(_cp_ctx)
+                if _parsed <= 0:
+                    raise ValueError
+            except (TypeError, ValueError):
+                _ra().logger.warning(
+                    "Invalid context_length for model %r in "
+                    "custom_providers: %r — must be a positive "
+                    "integer (e.g. 256000, not '256K'). "
+                    "Falling back to auto-detection.",
+                    agent.model, _cp_ctx,
+                )
+                print(
+                    f"\n⚠ Invalid context_length for model {agent.model!r} in custom_providers: {_cp_ctx!r}\n"
+                    f"  Must be a positive integer (e.g. 256000, not '256K').\n"
+                    f"  Falling back to auto-detected context window.\n",
+                    file=sys.stderr,
+                )
+        return
+
+
+def _custom_provider_context_length(agent) -> Optional[int]:
+    """Check custom_providers per-model context_length."""
+    try:
+        from janus_cli.config import get_custom_provider_context_length
+        _cp_ctx_resolved = get_custom_provider_context_length(
+            model=agent.model,
+            base_url=agent.base_url,
+            custom_providers=agent._custom_providers,
+        )
+        if _cp_ctx_resolved:
+            return int(_cp_ctx_resolved)
+    except Exception:
+        pass
+    _warn_about_custom_context_length(agent)
+    return None
+
+
+def _init_context_length(agent, cfg: dict) -> None:
+    """Work out the configured context window, and tell LM Studio about it."""
+    context_length = _configured_context_length(cfg.get("model", {}))
+
+    # Store for reuse by _check_compression_model_feasibility (auxiliary
+    # compression model context-length detection needs the same list).
+    agent._custom_providers = _read_custom_providers(cfg)
+    _merge_custom_provider_extra_body(agent, agent._custom_providers)
+    if context_length is None and agent._custom_providers:
+        context_length = _custom_provider_context_length(agent)
+
+    # Persist for reuse on switch_model / fallback activation. Must come
+    # AFTER the custom_providers branch so per-model overrides aren't lost.
+    agent._config_context_length = context_length
+    agent._ensure_lmstudio_runtime_loaded(context_length)
+
+
+def _load_context_engine(cfg: dict) -> Any:
+    """Select context engine: config-driven (like memory providers).
+
+    1. Check config.yaml context.engine setting
+    2. Check plugins/context_engine/<name>/ directory (repo-shipped)
+    3. Check general plugin system (user-installed plugins)
+    4. Fall back to built-in ContextCompressor
+
+    Returns None for the built-in one.
+    """
+    _engine_name = "compressor"  # default
+    try:
+        _ctx_cfg = cfg.get("context", {}) if isinstance(cfg, dict) else {}
+        _engine_name = _ctx_cfg.get("engine", "compressor") or "compressor"
+    except Exception:
+        pass
+    if _engine_name == "compressor":
+        return None  # use built-in, don't auto-activate plugins
+
+    _selected_engine = None
+    # Try loading from plugins/context_engine/<name>/
+    try:
+        from plugins.context_engine import load_context_engine
+        _selected_engine = load_context_engine(_engine_name)
+    except Exception as _ce_load_err:
+        _ra().logger.debug("Context engine load from plugins/context_engine/: %s", _ce_load_err)
+
+    # Try general plugin system as fallback
+    if _selected_engine is None:
+        try:
+            from janus_cli.plugins import get_plugin_context_engine
+            _candidate = get_plugin_context_engine()
+            if _candidate and _candidate.name == _engine_name:
+                _selected_engine = _candidate
+        except Exception:
+            pass
+
+    if _selected_engine is None:
+        _ra().logger.warning(
+            "Context engine '%s' not found — falling back to built-in compressor",
+            _engine_name,
+        )
+    return _selected_engine
+
+
+def _init_context_engine(agent, cfg: dict, compression: _Compression) -> None:
+    """Initialize context compressor for automatic context management.
+
+    Compresses conversation when approaching model's context limit.
+    """
+    _selected_engine = _load_context_engine(cfg)
+    if _selected_engine is not None:
+        agent.context_compressor = _selected_engine
+        # Resolve context_length for plugin engines — mirrors switch_model() path
+        from agent.model_metadata import get_model_context_length
+        _plugin_ctx_len = get_model_context_length(
+            agent.model,
+            base_url=agent.base_url,
+            api_key=getattr(agent, "api_key", ""),
+            config_context_length=agent._config_context_length,
+            provider=agent.provider,
+            custom_providers=agent._custom_providers,
+        )
+        agent.context_compressor.update_model(
+            model=agent.model,
+            context_length=_plugin_ctx_len,
+            base_url=agent.base_url,
+            api_key=getattr(agent, "api_key", ""),
+            provider=agent.provider,
+            api_mode=agent.api_mode,
+        )
+        if not agent.quiet_mode:
+            _ra().logger.info("Using context engine: %s", _selected_engine.name)
+    else:
+        agent.context_compressor = ContextCompressor(
+            model=agent.model,
+            threshold_percent=compression.threshold,
+            protect_first_n=compression.protect_first_n,
+            protect_last_n=compression.protect_last_n,
+            summary_target_ratio=compression.target_ratio,
+            summary_model_override=None,
+            quiet_mode=agent.quiet_mode,
+            base_url=agent.base_url,
+            api_key=getattr(agent, "api_key", ""),
+            config_context_length=agent._config_context_length,
+            provider=agent.provider,
+            api_mode=agent.api_mode,
+            abort_on_summary_failure=compression.abort_on_summary_failure,
+            auto_threshold_percent=compression.auto_threshold,
+        )
+    agent.compression_enabled = compression.enabled
+
+    # Reject models whose context window is below the minimum required
+    # for reliable tool-calling workflows (64K tokens).
+    _ctx = getattr(agent.context_compressor, "context_length", 0)
+    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH:
+        raise ValueError(
+            f"Model {agent.model} has a context window of {_ctx:,} tokens, "
+            f"which is below the minimum {MINIMUM_CONTEXT_LENGTH:,} required "
+            f"by Janus Agent.  Choose a model with at least "
+            f"{MINIMUM_CONTEXT_LENGTH // 1000}K context, or set "
+            f"model.context_length in config.yaml to override."
+        )
+
+
+def _start_context_engine(agent) -> None:
+    """Offer the context engine's tools (e.g. lcm_grep) and tell it the session started."""
+    agent._context_engine_tool_names: set = set()
+    if not agent.context_compressor:
+        return
+    if _has_toolset(agent, "context_engine"):
+        agent._context_engine_tool_names = _add_tools(agent, agent.context_compressor.get_tool_schemas())
+
+    try:
+        agent.context_compressor.on_session_start(
+            agent.session_id,
+            janus_home=str(get_janus_home()),
+            platform=agent.platform or "cli",
+            model=agent.model,
+            context_length=getattr(agent.context_compressor, "context_length", 0),
+            conversation_id=getattr(agent, "_gateway_session_key", None),
+        )
+    except Exception as _ce_err:
+        _ra().logger.debug("Context engine on_session_start: %s", _ce_err)
+
+
+def _init_ollama_num_ctx(agent, model_cfg: Any) -> None:
+    """Ollama defaults to 2048 context regardless of the model's capabilities.
+    When running against an Ollama server, detect the model's max context
+    and pass num_ctx on every chat request so the full window is used.
+    User override: set model.ollama_num_ctx in config.yaml to cap VRAM use.
+    If model.context_length is set, it caps num_ctx so the user's VRAM
+    budget is respected even when GGUF metadata advertises a larger window.
+    """
+    agent._ollama_num_ctx: int | None = None
+    _ollama_num_ctx_override = None
+    if isinstance(model_cfg, dict):
+        _ollama_num_ctx_override = model_cfg.get("ollama_num_ctx")
+    if _ollama_num_ctx_override is not None:
+        try:
+            agent._ollama_num_ctx = int(_ollama_num_ctx_override)
+        except (TypeError, ValueError):
+            _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _ollama_num_ctx_override)
+    if agent._ollama_num_ctx is None and agent.base_url and is_local_endpoint(agent.base_url):
+        try:
+            # ``agent.api_key`` may be a callable (Entra token provider).
+            # Ollama detection makes a manual HTTP request and expects a
+            # string — Azure Foundry isn't a local endpoint so this branch
+            # never fires for Entra, but guard defensively.
+            _key_for_ollama = agent.api_key if isinstance(agent.api_key, str) else ""
+            _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key_for_ollama or "")
+            if _detected and _detected > 0:
+                agent._ollama_num_ctx = _detected
+        except Exception as exc:
+            _ra().logger.debug("Ollama num_ctx detection failed: %s", exc)
+    # Cap auto-detected ollama_num_ctx to the user's explicit context_length.
+    # Without this, GGUF metadata can advertise 256K+ which Ollama honours
+    # by allocating that much VRAM — blowing up small GPUs even though the
+    # user explicitly set a smaller context_length in config.yaml.
+    if (
+        agent._ollama_num_ctx
+        and agent._config_context_length
+        and _ollama_num_ctx_override is None  # don't override explicit ollama_num_ctx
+        and agent._ollama_num_ctx > agent._config_context_length
+    ):
+        _ra().logger.info(
+            "Ollama num_ctx capped: %d -> %d (model.context_length override)",
+            agent._ollama_num_ctx, agent._config_context_length,
+        )
+        agent._ollama_num_ctx = agent._config_context_length
+    if agent._ollama_num_ctx and not agent.quiet_mode:
+        _ra().logger.info(
+            "Ollama num_ctx: will request %d tokens (model max from /api/show)",
+            agent._ollama_num_ctx,
+        )
+
+
+def _print_context_limit(agent, compression: _Compression) -> None:
+    if compression.enabled:
+        _auto_part = ""
+        if compression.auto_threshold > 0.0:
+            _auto_part = (
+                f", auto at {int(compression.auto_threshold*100)}% "
+                f"= {agent.context_compressor.auto_threshold_tokens:,}"
+            )
+        print(
+            f"📊 Context limit: {agent.context_compressor.context_length:,} tokens "
+            f"(compress at {int(compression.threshold*100)}% "
+            f"= {agent.context_compressor.threshold_tokens:,}{_auto_part})"
+        )
+    else:
+        print(f"📊 Context limit: {agent.context_compressor.context_length:,} tokens (auto-compression disabled)")
+    # One-time notice when the Codex gpt-5.5 autoraise kicked in, with the
+    # exact opt-back-out command. Printed inline at startup for CLI users;
+    # gateway users get the same text replayed via _compression_warning on
+    # turn 1 (set below, after the warning slot is initialized).
+    _autoraise = getattr(agent, "_compression_threshold_autoraised", None)
+    if _autoraise and compression.enabled:
+        print(_build_codex_gpt55_autoraise_notice(_autoraise))
+
+
+def _init_compression_warning(agent, compression: _Compression) -> None:
+    # Check immediately so CLI users see the warning at startup.
+    # Gateway status_callback is not yet wired, so any warning is stored
+    # in _compression_warning and replayed in the first run_conversation().
+    agent._compression_warning = None
+    # Gateway parity for the Codex gpt-5.5 autoraise notice: the startup print
+    # above only reaches the CLI, so stash the same text here to be replayed
+    # through status_callback on the first turn (Telegram/Discord/Slack/etc.).
+    _autoraise = getattr(agent, "_compression_threshold_autoraised", None)
+    if _autoraise and compression.enabled:
+        agent._compression_warning = _build_codex_gpt55_autoraise_notice(_autoraise)
+    # Lazy feasibility check: deferred to the first turn that approaches the
+    # compression threshold. Running it eagerly here costs ~400ms cold (network
+    # probe of the auxiliary provider chain + /models lookup) on every agent
+    # init, including short ``chat -q`` runs that never reach the threshold.
+    # ``ensure_compression_feasibility_checked`` (called from
+    # ``run_conversation``'s preflight) runs it at most once per agent.
+    agent._compression_feasibility_checked = False
+
+
+def _snapshot_primary_runtime(agent) -> None:
+    """Snapshot primary runtime for per-turn restoration.
+
+    When fallback activates during a turn, the next turn restores these
+    values so the preferred model gets a fresh attempt each time.  Uses a
+    single dict so new state fields are easy to add without N individual
+    attributes.
+    """
+    _cc = agent.context_compressor
+    agent._primary_runtime = {
+        "model": agent.model,
+        "provider": agent.provider,
+        "base_url": agent.base_url,
+        "api_mode": agent.api_mode,
+        "api_key": getattr(agent, "api_key", ""),
+        "client_kwargs": dict(agent._client_kwargs),
+        "use_prompt_caching": agent._use_prompt_caching,
+        "use_native_cache_layout": agent._use_native_cache_layout,
+        # Context engine state that _try_activate_fallback() overwrites.
+        # Use getattr for model/base_url/api_key/provider since plugin
+        # engines may not have these (they're ContextCompressor-specific).
+        "compressor_model": getattr(_cc, "model", agent.model),
+        "compressor_base_url": getattr(_cc, "base_url", agent.base_url),
+        "compressor_api_key": getattr(_cc, "api_key", ""),
+        "compressor_provider": getattr(_cc, "provider", agent.provider),
+        "compressor_context_length": _cc.context_length,
+        "compressor_threshold_tokens": _cc.threshold_tokens,
+    }
+    if agent.api_mode == "anthropic_messages":
+        agent._primary_runtime.update({
+            "anthropic_api_key": agent._anthropic_api_key,
+            "anthropic_base_url": agent._anthropic_base_url,
+            "is_anthropic_oauth": agent._is_anthropic_oauth,
+        })
+
+
+def _apply_config(agent, skip_memory: bool) -> None:
+    """Everything that depends on config.yaml: memory, limits and the context engine."""
+    cfg = _load_settings(agent)
+    mem_config = cfg.get("memory", {})
+    agent._memory_store = None
+    agent._memory_enabled = False
+    agent._user_profile_enabled = False
+    agent._memory_nudge_interval = 10
+    agent._turns_since_memory = 0
+    agent._iters_since_skill = 0
+    agent._memory_manager = None
+    if not skip_memory:
+        _init_memory(agent, mem_config)
+        _init_memory_provider(agent, mem_config)
+    if agent._memory_manager and _has_toolset(agent, "memory"):
+        _add_tools(agent, agent._memory_manager.get_all_tool_schemas())
+
+    _init_agent_settings(agent, cfg)
+    compression = _read_compression(agent, cfg)
+    # Cache only the derived auxiliary compression context override that is
+    # needed later by the startup feasibility check.  Avoid exposing a
+    # broad pseudo-public config object on the agent instance.
+    agent._aux_compression_context_length_config = _summary_model_context_length(cfg)
+    model_cfg = cfg.get("model", {})
+    _apply_configured_max_tokens(agent, model_cfg)
+    agent._session_init_model_config["max_tokens"] = agent.max_tokens
+    _init_context_length(agent, cfg)
+    _init_context_engine(agent, cfg, compression)
+    _start_context_engine(agent)
+    _init_ollama_num_ctx(agent, model_cfg)
+    if not agent.quiet_mode:
+        _print_context_limit(agent, compression)
+    _init_compression_warning(agent, compression)
 
 
 def init_agent(
@@ -293,128 +1855,18 @@ def init_agent(
     agent._chat_type = chat_type
     agent._thread_id = thread_id
     agent._gateway_session_key = gateway_session_key  # Stable per-chat key (e.g. agent:main:telegram:dm:123)
-    # Pluggable print function — CLI replaces this with _cprint so that
-    # raw ANSI status lines are routed through prompt_toolkit's renderer
-    # instead of going directly to stdout where patch_stdout's StdoutProxy
-    # would mangle the escape sequences.  None = use builtins.print.
-    agent._print_fn = None
-    agent.background_review_callback = None  # Optional sync callback for gateway delivery
     agent.skip_context_files = skip_context_files
     agent.load_soul_identity = load_soul_identity
     agent.pass_session_id = pass_session_id
     agent._credential_pool = credential_pool
     agent.log_prefix_chars = log_prefix_chars
     agent.log_prefix = f"{log_prefix} " if log_prefix else ""
-    # Store effective base URL for feature detection (prompt caching, reasoning, etc.)
-    agent.base_url = base_url or ""
-    provider_name = provider.strip().lower() if isinstance(provider, str) and provider.strip() else None
-    agent.provider = provider_name or ""
     agent.acp_command = acp_command or command
     agent.acp_args = list(acp_args or args or [])
-    if api_mode in {"chat_completions", "codex_responses", "anthropic_messages", "bedrock_converse", "codex_app_server"}:
-        agent.api_mode = api_mode
-    elif agent.provider == "openai-codex":
-        agent.api_mode = "codex_responses"
-    elif agent.provider in {"xai", "xai-oauth"}:
-        agent.api_mode = "codex_responses"
-    elif (provider_name is None) and (
-        agent._base_url_hostname == "chatgpt.com"
-        and "/backend-api/codex" in agent._base_url_lower
-    ):
-        agent.api_mode = "codex_responses"
-        agent.provider = "openai-codex"
-    elif (provider_name is None) and agent._base_url_hostname == "api.x.ai":
-        agent.api_mode = "codex_responses"
-        agent.provider = "xai"
-    elif agent.provider == "anthropic" or (provider_name is None and agent._base_url_hostname == "api.anthropic.com"):
-        agent.api_mode = "anthropic_messages"
-        agent.provider = "anthropic"
-    elif agent._base_url_lower.rstrip("/").endswith("/anthropic"):
-        # Third-party Anthropic-compatible endpoints (e.g. MiniMax, DashScope)
-        # use a URL convention ending in /anthropic. Auto-detect these so the
-        # Anthropic Messages API adapter is used instead of chat completions.
-        agent.api_mode = "anthropic_messages"
-    elif agent.provider == "bedrock" or (
-        agent._base_url_hostname.startswith("bedrock-runtime.")
-        and base_url_host_matches(agent._base_url_lower, "amazonaws.com")
-    ):
-        # AWS Bedrock — auto-detect from provider name or base URL
-        # (bedrock-runtime.<region>.amazonaws.com).
-        agent.api_mode = "bedrock_converse"
-    else:
-        agent.api_mode = "chat_completions"
-
-    # Eagerly warm the transport cache so import errors surface at init,
-    # not mid-conversation.  Also validates the api_mode is registered.
-    try:
-        agent._get_transport()
-    except Exception:
-        pass  # Non-fatal — transport may not exist for all modes yet
-
-    try:
-        from janus_cli.model_normalize import (
-            _AGGREGATOR_PROVIDERS,
-            normalize_model_for_provider,
-        )
-
-        if agent.provider not in _AGGREGATOR_PROVIDERS:
-            agent.model = normalize_model_for_provider(agent.model, agent.provider)
-    except Exception:
-        pass
-
-    # GPT-5.x models usually require the Responses API path, but some
-    # providers have exceptions (for example Copilot's gpt-5-mini still
-    # uses chat completions). Also auto-upgrade for direct OpenAI URLs
-    # (api.openai.com) since all newer tool-calling models prefer
-    # Responses there. ACP runtimes are excluded: CopilotACPClient
-    # handles its own routing and does not implement the Responses API
-    # surface.
-    # When api_mode was explicitly provided, respect it — the user
-    # knows what their endpoint supports (#10473).
-    # Exception: Azure OpenAI serves gpt-5.x on /chat/completions and
-    # does NOT support the Responses API — skip the upgrade for Azure
-    # (openai.azure.com), even though it looks OpenAI-compatible.
-    if (
-        api_mode is None
-        and agent.api_mode == "chat_completions"
-        and agent.provider != "copilot-acp"
-        and not str(agent.base_url or "").lower().startswith("acp://copilot")
-        and not str(agent.base_url or "").lower().startswith("acp+tcp://")
-        and not agent._is_azure_openai_url()
-        and (
-            agent._is_direct_openai_url()
-            or agent._provider_model_requires_responses_api(
-                agent.model,
-                provider=agent.provider,
-            )
-        )
-    ):
-        agent.api_mode = "codex_responses"
-        # Invalidate the eager-warmed transport cache — api_mode changed
-        # from chat_completions to codex_responses after the warm at __init__.
-        if hasattr(agent, "_transport_cache"):
-            agent._transport_cache.clear()
-
-    # Pre-warm OpenRouter model metadata cache in a background thread.
-    # fetch_model_metadata() is cached for 1 hour; this avoids a blocking
-    # HTTP request on the first API response when pricing is estimated.
-    # Use a process-level Event so this thread is only spawned once — a new
-    # AIAgent is created for every gateway request, so without the guard
-    # each message leaks one OS thread and the process eventually exhausts
-    # the system thread limit (RuntimeError: can't start new thread).
-    if (agent.provider == "openrouter" or agent._is_openrouter_url()) and \
-            not _ra()._openrouter_prewarm_done.is_set():
-        _ra()._openrouter_prewarm_done.set()
-        threading.Thread(
-            target=fetch_model_metadata,
-            daemon=True,
-            name="openrouter-prewarm",
-        ).start()
 
     agent.tool_progress_callback = tool_progress_callback
     agent.tool_start_callback = tool_start_callback
     agent.tool_complete_callback = tool_complete_callback
-    agent.suppress_status_output = False
     agent.thinking_callback = thinking_callback
     agent.reasoning_callback = reasoning_callback
     agent.clarify_callback = clarify_callback
@@ -426,45 +1878,6 @@ def init_agent(
     agent.notice_clear_callback = notice_clear_callback
     agent.tool_gen_callback = tool_gen_callback
 
-    
-    # Tool execution state — allows _vprint during tool execution
-    # even when stream consumers are registered (no tokens streaming then)
-    agent._executing_tools = False
-    agent._tool_guardrails = ToolCallGuardrailController()
-    agent._tool_guardrail_halt_decision: ToolGuardrailDecision | None = None
-
-    # Interrupt mechanism for breaking out of tool loops
-    agent._interrupt_requested = False
-    agent._interrupt_message = None  # Optional message that triggered interrupt
-    agent._execution_thread_id: int | None = None  # Set at run_conversation() start
-    agent._interrupt_thread_signal_pending = False
-    agent._client_lock = threading.RLock()
-
-    # /steer mechanism — inject a user note into the next tool result
-    # without interrupting the agent. Unlike interrupt(), steer() does
-    # NOT set _interrupt_requested; it waits for the current tool batch
-    # to finish naturally, then the drain hook appends the text to the
-    # last tool result's content so the model sees it on its next
-    # iteration. Message-role alternation is preserved (we modify an
-    # existing tool message rather than inserting a new user turn).
-    agent._pending_steer: Optional[str] = None
-    agent._pending_steer_lock = threading.Lock()
-
-    # Concurrent-tool worker thread tracking.  `_execute_tool_calls_concurrent`
-    # runs each tool on its own ThreadPoolExecutor worker — those worker
-    # threads have tids distinct from `_execution_thread_id`, so
-    # `_set_interrupt(True, _execution_thread_id)` alone does NOT cause
-    # `is_interrupted()` inside the worker to return True.  Track the
-    # workers here so `interrupt()` / `clear_interrupt()` can fan out to
-    # their tids explicitly.
-    agent._tool_worker_threads: set[int] = set()
-    agent._tool_worker_threads_lock = threading.Lock()
-    
-    # Subagent delegation state
-    agent._delegate_depth = 0        # 0 = top-level agent, incremented for children
-    agent._active_children = []      # Running child AIAgents (for interrupt propagation)
-    agent._active_children_lock = threading.Lock()
-    
     # Store OpenRouter provider preferences
     agent.providers_allowed = providers_allowed
     agent.providers_ignored = providers_ignored
@@ -473,584 +1886,25 @@ def init_agent(
     agent.provider_require_parameters = provider_require_parameters
     agent.provider_data_collection = provider_data_collection
     agent.openrouter_min_coding_score = openrouter_min_coding_score
-
     # Store toolset filtering options
     agent.enabled_toolsets = enabled_toolsets
     agent.disabled_toolsets = disabled_toolsets
-    
     # Model response configuration
     agent.max_tokens = max_tokens  # None = use model default
     agent.reasoning_config = reasoning_config  # None = use default (medium for OpenRouter)
     agent.service_tier = service_tier
     agent.request_overrides = dict(request_overrides or {})
     agent.prefill_messages = prefill_messages or []  # Prefilled conversation turns
-    agent._force_ascii_payload = False
-    
-    # Anthropic prompt caching: auto-enabled for Claude models on native
-    # Anthropic, OpenRouter, and third-party gateways that speak the
-    # Anthropic protocol (``api_mode == 'anthropic_messages'``). Reduces
-    # input costs by ~75% on multi-turn conversations. Uses system_and_3
-    # strategy (4 breakpoints). See ``_anthropic_prompt_cache_policy``
-    # for the layout-vs-transport decision.
-    agent._use_prompt_caching, agent._use_native_cache_layout = (
-        agent._anthropic_prompt_cache_policy()
-    )
-    # Anthropic supports "5m" (default) and "1h" cache TTL tiers. Read from
-    # config.yaml under prompt_caching.cache_ttl; unknown values keep "5m".
-    # 1h tier costs 2x on write vs 1.25x for 5m, but amortizes across long
-    # sessions with >5-minute pauses between turns (#14971).
-    agent._cache_ttl = "5m"
-    try:
-        from janus_cli.config import load_config as _load_pc_cfg
 
-        _pc_cfg = _load_pc_cfg().get("prompt_caching", {}) or {}
-        _ttl = _pc_cfg.get("cache_ttl", "5m")
-        if _ttl in {"5m", "1h"}:
-            agent._cache_ttl = _ttl
-    except Exception:
-        pass
+    _init_state(agent)
+    _init_route(agent, base_url, provider, api_mode)
+    _init_prompt_caching(agent)
+    _init_logging(agent)
+    _init_client(agent, base_url, api_key, fallback_model)
+    _init_tools(agent)
+    _print_options(agent)
+    _init_session(agent, session_id, session_db, parent_session_id)
 
-    # Activity tracking — updated on each API call, tool execution, and
-    # stream chunk.  Used by the gateway timeout handler to report what the
-    # agent was doing when it was killed, and by the "still working"
-    # notifications to show progress.
-    agent._last_activity_ts: float = time.time()
-    agent._last_activity_desc: str = "initializing"
-    agent._current_tool: str | None = None
-    agent._api_call_count: int = 0
-
-    # Rate limit tracking — updated from x-ratelimit-* response headers
-    # after each API call.  Accessed by /usage slash command.
-    agent._rate_limit_state: Optional["RateLimitState"] = None
-
-    # OpenRouter response cache hit counter — incremented when
-    # X-OpenRouter-Cache-Status: HIT is seen in streaming response headers.
-    agent._or_cache_hits: int = 0
-
-    # Centralized logging — agent.log (INFO+) and errors.log (WARNING+)
-    # both live under ~/.janus/logs/.  Idempotent, so gateway mode
-    # (which creates a new AIAgent per message) won't duplicate handlers.
-    from janus_logging import setup_logging, setup_verbose_logging
-    setup_logging(janus_home=_ra()._janus_home)
-
-    if agent.verbose_logging:
-        setup_verbose_logging()
-        _ra().logger.info("Verbose logging enabled (third-party library logs suppressed)")
-    elif agent.quiet_mode:
-        # In quiet mode (CLI default), keep console output clean —
-        # but DO NOT raise per-logger levels. Doing so prevents the
-        # root logger's file handlers (agent.log, errors.log) from
-        # ever seeing the records, because Python checks
-        # logger.isEnabledFor() before handler propagation. We rely
-        # on the fact that janus_logging.setup_logging() does not
-        # install a console StreamHandler in quiet mode — so INFO
-        # records flow to the file handlers but never reach a
-        # console. Any future noise reduction belongs at the
-        # handler level inside janus_logging.py, not here.
-        pass
-    
-    # Internal stream callback (set during streaming TTS).
-    # Initialized here so _vprint can reference it before run_conversation.
-    agent._stream_callback = None
-    # Deferred paragraph break flag — set after tool iterations so a
-    # single "\n\n" is prepended to the next real text delta.
-    agent._stream_needs_break = False
-    # Stateful scrubber for <memory-context> spans split across stream
-    # deltas (#5719).  sanitize_context() alone can't survive chunk
-    # boundaries because the block regex needs both tags in one string.
-    agent._stream_context_scrubber = StreamingContextScrubber()
-    # Stateful scrubber for reasoning/thinking tags in streamed deltas
-    # (#17924).  Replaces the per-delta _strip_think_blocks regex that
-    # destroyed downstream state (e.g. MiniMax-M2.7 streaming
-    # '<think>' as delta1 and 'Let me check' as delta2 — the regex
-    # erased delta1, so downstream state machines never learned a
-    # block was open and leaked delta2 as content).
-    agent._stream_think_scrubber = StreamingThinkScrubber()
-    # Visible assistant text already delivered through live token callbacks
-    # during the current model response. Used to avoid re-sending the same
-    # commentary when the provider later returns it as a completed interim
-    # assistant message.
-    agent._current_streamed_assistant_text = ""
-
-    # Cache anthropic image-to-text fallbacks per image payload/URL so a
-    # single tool loop does not repeatedly re-run auxiliary vision on the
-    # same image history.
-    agent._anthropic_image_fallback_cache: Dict[str, str] = {}
-
-    # Initialize LLM client via centralized provider router.
-    # The router handles auth resolution, base URL, headers, and
-    # Codex/Anthropic wrapping for all known providers.
-    # raw_codex=True because the main agent needs direct responses.stream()
-    # access for Codex Responses API streaming.
-    agent._anthropic_client = None
-    agent._is_anthropic_oauth = False
-
-    # Resolve per-provider / per-model request timeout once up front so
-    # every client construction path below (Anthropic native, OpenAI-wire,
-    # router-based implicit auth) can apply it consistently.  Bedrock
-    # Claude uses its own timeout path and is not covered here.
-    _provider_timeout = get_provider_request_timeout(agent.provider, agent.model)
-
-    if agent.api_mode == "anthropic_messages":
-        from agent.anthropic_adapter import build_anthropic_client, resolve_anthropic_token
-        # Bedrock + Claude → use AnthropicBedrock SDK for full feature parity
-        # (prompt caching, thinking budgets, adaptive thinking).
-        _is_bedrock_anthropic = agent.provider == "bedrock"
-        if _is_bedrock_anthropic:
-            from agent.anthropic_adapter import build_anthropic_bedrock_client
-            _region_match = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url or "")
-            _br_region = _region_match.group(1) if _region_match else "us-east-1"
-            agent._bedrock_region = _br_region
-            agent._anthropic_client = build_anthropic_bedrock_client(_br_region)
-            agent._anthropic_api_key = "aws-sdk"
-            agent._anthropic_base_url = base_url
-            agent._is_anthropic_oauth = False
-            agent.api_key = "aws-sdk"
-            agent.client = None
-            agent._client_kwargs = {}
-            if not agent.quiet_mode:
-                print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock + AnthropicBedrock SDK, {_br_region})")
-        else:
-            # Only fall back to ANTHROPIC_TOKEN when the provider is actually Anthropic.
-            # Other anthropic_messages providers (MiniMax, Alibaba, etc.) must use their own API key.
-            # Falling back would send Anthropic credentials to third-party endpoints (Fixes #1739, #minimax-401).
-            _is_native_anthropic = agent.provider == "anthropic"
-            effective_key = (api_key or resolve_anthropic_token() or "") if _is_native_anthropic else (api_key or "")
-
-            # MiniMax OAuth issues short-lived (~15-min) access tokens. The
-            # Anthropic SDK caches ``api_key`` as a static string at client
-            # construction time, so a session that resolves the bearer once
-            # at startup will keep sending the same token until MiniMax
-            # returns 401 mid-session. Swap the static string for a callable
-            # token provider — ``build_anthropic_client`` recognizes the
-            # callable and installs an httpx event hook that mints a fresh
-            # bearer per outbound request (re-reading auth.json so a refresh
-            # persisted by another process is visible immediately).
-            # The cached refresh path is a no-op when the token still has
-            # ``MINIMAX_OAUTH_REFRESH_SKEW_SECONDS`` of life left, so steady-
-            # state cost is one file read + one timestamp compare per request.
-            if agent.provider == "minimax-oauth" and isinstance(effective_key, str) and effective_key:
-                try:
-                    from janus_cli.auth import build_minimax_oauth_token_provider
-                    effective_key = build_minimax_oauth_token_provider()
-                except Exception as _mm_exc:  # noqa: BLE001 — never block startup on this
-                    import logging as _logging
-                    _logging.getLogger(__name__).warning(
-                        "MiniMax OAuth: failed to install per-request token provider "
-                        "(%s); falling back to static bearer that will expire ~15min in.",
-                        _mm_exc,
-                    )
-
-            agent.api_key = effective_key
-            agent._anthropic_api_key = effective_key
-            agent._anthropic_base_url = base_url
-            # Only mark the session as OAuth-authenticated when the token
-            # genuinely belongs to native Anthropic.  Third-party providers
-            # (MiniMax, Kimi, GLM, LiteLLM proxies) that accept the
-            # Anthropic protocol must never trip OAuth code paths — doing
-            # so injects Claude-Code identity headers and system prompts
-            # that cause 401/403 on their endpoints.  Guards #1739 and
-            # the third-party identity-injection bug.
-            from agent.anthropic_adapter import _is_oauth_token as _is_oat
-            agent._is_anthropic_oauth = _is_oat(effective_key) if (_is_native_anthropic and isinstance(effective_key, str)) else False
-            agent._anthropic_client = build_anthropic_client(effective_key, base_url, timeout=_provider_timeout)
-            # No OpenAI client needed for Anthropic mode
-            agent.client = None
-            agent._client_kwargs = {}
-            if not agent.quiet_mode:
-                print(f"🤖 AI Agent initialized with model: {agent.model} (Anthropic native)")
-                # ``effective_key`` may be a callable Entra ID bearer
-                # provider for Azure Foundry anthropic_messages mode.
-                # The Anthropic adapter installs an httpx event hook
-                # that mints a fresh JWT per request — we never
-                # invoke or inspect the callable in the banner.
-                from agent.azure_identity_adapter import is_token_provider
-
-                if is_token_provider(effective_key):
-                    print("🔑 Using credentials: Microsoft Entra ID")
-                elif isinstance(effective_key, str) and len(effective_key) > 12:
-                    print("🔑 Using API credentials from env")
-    elif agent.api_mode == "bedrock_converse":
-        # AWS Bedrock — uses boto3 directly, no OpenAI client needed.
-        # Region is extracted from the base_url or defaults to us-east-1.
-        _region_match = re.search(r"bedrock-runtime\.([a-z0-9-]+)\.", base_url or "")
-        agent._bedrock_region = _region_match.group(1) if _region_match else "us-east-1"
-        # Guardrail config — read from config.yaml at init time.
-        agent._bedrock_guardrail_config = None
-        try:
-            from janus_cli.config import load_config as _load_br_cfg
-            _gr = _load_br_cfg().get("bedrock", {}).get("guardrail", {})
-            if _gr.get("guardrail_identifier") and _gr.get("guardrail_version"):
-                agent._bedrock_guardrail_config = {
-                    "guardrailIdentifier": _gr["guardrail_identifier"],
-                    "guardrailVersion": _gr["guardrail_version"],
-                }
-                if _gr.get("stream_processing_mode"):
-                    agent._bedrock_guardrail_config["streamProcessingMode"] = _gr["stream_processing_mode"]
-                if _gr.get("trace"):
-                    agent._bedrock_guardrail_config["trace"] = _gr["trace"]
-        except Exception:
-            pass
-        agent.client = None
-        agent._client_kwargs = {}
-        if not agent.quiet_mode:
-            _gr_label = " + Guardrails" if agent._bedrock_guardrail_config else ""
-            print(f"🤖 AI Agent initialized with model: {agent.model} (AWS Bedrock, {agent._bedrock_region}{_gr_label})")
-    else:
-        if api_key and base_url:
-            # Explicit credentials from CLI/gateway — construct directly.
-            # The runtime provider resolver already handled auth for us.
-            # Extract query params (e.g. Azure api-version) from base_url
-            # and pass via default_query to prevent loss during SDK URL
-            # joining (httpx drops query string when joining paths).
-            _parsed_url = urlparse(base_url)
-            if _parsed_url.query:
-                _clean_url = urlunparse(_parsed_url._replace(query=""))
-                _query_params = {
-                    k: v[0] for k, v in parse_qs(_parsed_url.query).items()
-                }
-                client_kwargs = {
-                    "api_key": api_key,
-                    "base_url": _clean_url,
-                    "default_query": _query_params,
-                }
-            else:
-                client_kwargs = {"api_key": api_key, "base_url": base_url}
-            if _provider_timeout is not None:
-                client_kwargs["timeout"] = _provider_timeout
-            if agent.provider == "copilot-acp":
-                client_kwargs["command"] = agent.acp_command
-                client_kwargs["args"] = agent.acp_args
-            effective_base = base_url
-            if base_url_host_matches(effective_base, "openrouter.ai"):
-                from agent.auxiliary_client import build_or_headers
-                client_kwargs["default_headers"] = build_or_headers()
-            elif base_url_host_matches(effective_base, "integrate.api.nvidia.com"):
-                from agent.auxiliary_client import build_nvidia_nim_headers
-                client_kwargs["default_headers"] = build_nvidia_nim_headers(effective_base)
-            elif base_url_host_matches(effective_base, "api.routermint.com"):
-                client_kwargs["default_headers"] = _ra()._routermint_headers()
-            elif base_url_host_matches(effective_base, "api.githubcopilot.com"):
-                from janus_cli.models import copilot_default_headers
-
-                client_kwargs["default_headers"] = copilot_default_headers()
-            elif base_url_host_matches(effective_base, "api.kimi.com"):
-                client_kwargs["default_headers"] = {
-                    "User-Agent": "claude-code/0.1.0",
-                }
-            elif base_url_host_matches(effective_base, "portal.qwen.ai"):
-                client_kwargs["default_headers"] = _ra()._qwen_portal_headers()
-            elif base_url_host_matches(effective_base, "chatgpt.com"):
-                from agent.auxiliary_client import _codex_cloudflare_headers
-                client_kwargs["default_headers"] = _codex_cloudflare_headers(api_key)
-            elif "default_headers" not in client_kwargs:
-                # Fall back to profile.default_headers for providers that
-                # declare custom headers (e.g. Kimi User-Agent on non-kimi.com
-                # endpoints).
-                try:
-                    from providers import get_provider_profile as _gpf
-                    _ph = _gpf(agent.provider)
-                    if _ph and _ph.default_headers:
-                        client_kwargs["default_headers"] = dict(_ph.default_headers)
-                except Exception:
-                    pass
-        else:
-            # No explicit creds — use the centralized provider router
-            from agent.auxiliary_client import resolve_provider_client
-            _routed_client, _ = resolve_provider_client(
-                agent.provider or "auto", model=agent.model, raw_codex=True)
-            if _routed_client is not None:
-                client_kwargs = {
-                    "api_key": _routed_client.api_key,
-                    "base_url": str(_routed_client.base_url),
-                }
-                if _provider_timeout is not None:
-                    client_kwargs["timeout"] = _provider_timeout
-                # Preserve provider-specific headers the router set.  The
-                # OpenAI SDK stores caller-provided default_headers in
-                # _custom_headers; older/mocked clients may expose
-                # _default_headers instead.
-                _routed_headers = getattr(_routed_client, "_custom_headers", None)
-                if not _routed_headers:
-                    _routed_headers = getattr(_routed_client, "_default_headers", None)
-                if _routed_headers:
-                    client_kwargs["default_headers"] = dict(_routed_headers)
-            else:
-                # When the user explicitly chose a non-OpenRouter provider
-                # but no credentials were found, fail fast with a clear
-                # message instead of silently routing through OpenRouter.
-                _explicit = (agent.provider or "").strip().lower()
-                if _explicit and _explicit not in {"auto", "openrouter", "custom"}:
-                    # Look up the actual env var name from the provider
-                    # config — some providers use non-standard names
-                    # (e.g. alibaba → DASHSCOPE_API_KEY, not ALIBABA_API_KEY).
-                    _env_hint = f"{_explicit.upper()}_API_KEY"
-                    try:
-                        from janus_cli.auth import PROVIDER_REGISTRY
-                        _pcfg = PROVIDER_REGISTRY.get(_explicit)
-                        if _pcfg and _pcfg.api_key_env_vars:
-                            _env_hint = _pcfg.api_key_env_vars[0]
-                    except Exception:
-                        pass
-                    # --- Init-time fallback (#17929) ---
-                    _fb_entries = []
-                    if isinstance(fallback_model, list):
-                        _fb_entries = [
-                            f for f in fallback_model
-                            if isinstance(f, dict) and f.get("provider") and f.get("model")
-                        ]
-                    elif isinstance(fallback_model, dict) and fallback_model.get("provider") and fallback_model.get("model"):
-                        _fb_entries = [fallback_model]
-                    _fb_resolved = False
-                    for _fb in _fb_entries:
-                        # Same consent guard as the mid-turn chain
-                        # (janus_cli/free_fallback.py).
-                        if _fb.get("free_preset"):
-                            from janus_cli.free_fallback import free_entry_allowed
-                            if not free_entry_allowed(_fb):
-                                logger.info(
-                                    "Init fallback skip: free tier %s/%s may train on "
-                                    "inputs and was not allowed",
-                                    _fb.get("provider"), _fb.get("model"),
-                                )
-                                continue
-                        _fb_explicit_key = (_fb.get("api_key") or "").strip() or None
-                        if not _fb_explicit_key:
-                            _fb_key_env = (_fb.get("key_env") or _fb.get("api_key_env") or "").strip()
-                            if _fb_key_env:
-                                _fb_explicit_key = os.getenv(_fb_key_env, "").strip() or None
-                        _fb_client, _fb_model = resolve_provider_client(
-                            _fb["provider"], model=_fb["model"], raw_codex=True,
-                            explicit_base_url=_fb.get("base_url"),
-                            explicit_api_key=_fb_explicit_key,
-                        )
-                        if _fb_client is not None:
-                            agent.provider = _fb["provider"]
-                            agent.model = _fb_model or _fb["model"]
-                            agent._fallback_activated = True
-                            client_kwargs = {
-                                "api_key": _fb_client.api_key,
-                                "base_url": str(_fb_client.base_url),
-                            }
-                            if _provider_timeout is not None:
-                                client_kwargs["timeout"] = _provider_timeout
-                            _fb_headers = getattr(_fb_client, "_custom_headers", None)
-                            if not _fb_headers:
-                                _fb_headers = getattr(_fb_client, "_default_headers", None)
-                            if _fb_headers:
-                                client_kwargs["default_headers"] = dict(_fb_headers)
-                            _fb_resolved = True
-                            if _fb.get("free_preset"):
-                                from janus_cli.free_fallback import switch_warning
-                                _free_note = switch_warning(_fb)
-                                if _free_note:
-                                    agent._emit_warning(_free_note)
-                            break
-                    if not _fb_resolved:
-                        raise RuntimeError(
-                            f"Provider '{_explicit}' is set in config.yaml but no API key "
-                            f"was found. Set the {_env_hint} environment "
-                            f"variable, or switch to a different provider with `janus model`."
-                        )
-                if not getattr(agent, "_fallback_activated", False):
-                    # No provider configured — reject with a clear message.
-                    raise RuntimeError(
-                        "No LLM provider configured. Run `janus model` to "
-                        "select a provider, or run `janus setup` for first-time "
-                        "configuration."
-                    )
-        
-        agent._client_kwargs = client_kwargs  # stored for rebuilding after interrupt
-
-        # Enable fine-grained tool streaming for Claude on OpenRouter.
-        # Without this, Anthropic buffers the entire tool call and goes
-        # silent for minutes while thinking — OpenRouter's upstream proxy
-        # times out during the silence.  The beta header makes Anthropic
-        # stream tool call arguments token-by-token, keeping the
-        # connection alive.
-        _effective_base = str(client_kwargs.get("base_url", "")).lower()
-        if base_url_host_matches(_effective_base, "openrouter.ai") and "claude" in (agent.model or "").lower():
-            headers = client_kwargs.get("default_headers") or {}
-            existing_beta = headers.get("x-anthropic-beta", "")
-            _FINE_GRAINED = "fine-grained-tool-streaming-2025-05-14"
-            if _FINE_GRAINED not in existing_beta:
-                if existing_beta:
-                    headers["x-anthropic-beta"] = f"{existing_beta},{_FINE_GRAINED}"
-                else:
-                    headers["x-anthropic-beta"] = _FINE_GRAINED
-                client_kwargs["default_headers"] = headers
-
-        # User-configured request headers (model.default_headers in
-        # config.yaml) override provider/SDK defaults. Lets custom
-        # OpenAI-compatible endpoints behind a gateway/WAF that rejects the
-        # OpenAI SDK's identifying headers swap in a plain User-Agent. (#40033)
-        # client_kwargs is the same dict object as agent._client_kwargs, so
-        # this mutation is reflected in the client built just below.
-        agent._apply_user_default_headers()
-
-        agent.api_key = client_kwargs.get("api_key", "")
-        agent.base_url = client_kwargs.get("base_url", agent.base_url)
-        try:
-            agent.client = agent._create_openai_client(client_kwargs, reason="agent_init", shared=True)
-            if not agent.quiet_mode:
-                print(f"🤖 AI Agent initialized with model: {agent.model}")
-                if base_url:
-                    print(f"🔗 Using custom base URL: {base_url}")
-                # ``api_key`` may be a callable Entra ID bearer
-                # provider (Azure Foundry). The OpenAI SDK mints a
-                # fresh JWT per request internally — the banner
-                # never invokes or inspects the callable.
-                from agent.azure_identity_adapter import is_token_provider
-
-                key_used = client_kwargs.get("api_key", "none")
-                if is_token_provider(key_used):
-                    print("🔑 Using credentials: Microsoft Entra ID")
-                elif isinstance(key_used, str) and key_used and key_used != "dummy-key" and len(key_used) > 12:
-                    print("🔑 Using API credentials from env")
-                else:
-                    print("⚠️  Warning: API key appears invalid or missing")
-        except Exception as e:
-            raise RuntimeError(f"Failed to initialize OpenAI client: {e}")
-    
-    # Provider fallback chain — ordered list of backup providers tried
-    # when the primary is exhausted (rate-limit, overload, connection
-    # failure).  Supports both legacy single-dict ``fallback_model`` and
-    # new list ``fallback_providers`` format.
-    if isinstance(fallback_model, list):
-        agent._fallback_chain = [
-            f for f in fallback_model
-            if isinstance(f, dict) and f.get("provider") and f.get("model")
-        ]
-    elif isinstance(fallback_model, dict) and fallback_model.get("provider") and fallback_model.get("model"):
-        agent._fallback_chain = [fallback_model]
-    else:
-        agent._fallback_chain = []
-    agent._fallback_index = 0
-    agent._fallback_activated = getattr(agent, "_fallback_activated", False)
-    # Legacy attribute kept for backward compat (tests, external callers)
-    agent._fallback_model = agent._fallback_chain[0] if agent._fallback_chain else None
-    if agent._fallback_chain and not agent.quiet_mode:
-        if len(agent._fallback_chain) == 1:
-            fb = agent._fallback_chain[0]
-            print(f"🔄 Fallback model: {fb['model']} ({fb['provider']})")
-        else:
-            print(f"🔄 Fallback chain ({len(agent._fallback_chain)} providers): " +
-                  " → ".join(f"{f['model']} ({f['provider']})" for f in agent._fallback_chain))
-
-    # Get available tools with filtering
-    agent.tools = _ra().get_tool_definitions(
-        enabled_toolsets=enabled_toolsets,
-        disabled_toolsets=disabled_toolsets,
-        quiet_mode=agent.quiet_mode,
-    )
-    
-    # Show tool configuration and store valid tool names for validation
-    agent.valid_tool_names = set()
-    if agent.tools:
-        agent.valid_tool_names = {tool["function"]["name"] for tool in agent.tools}
-        tool_names = sorted(agent.valid_tool_names)
-        if not agent.quiet_mode:
-            print(f"🛠️  Loaded {len(agent.tools)} tools: {', '.join(tool_names)}")
-            # Show filtering info if applied
-            if enabled_toolsets:
-                print(f"   ✅ Enabled toolsets: {', '.join(enabled_toolsets)}")
-            if disabled_toolsets:
-                print(f"   ❌ Disabled toolsets: {', '.join(disabled_toolsets)}")
-    elif not agent.quiet_mode:
-        print("🛠️  No tools loaded (all tools filtered out or unavailable)")
-
-    # Kanban worker/orchestrator lifecycle guidance is session-static:
-    # the dispatcher decides at spawn time whether this process is a kanban
-    # worker (kanban_show tool is present iff JANUS_KANBAN_TASK is set).
-    # Resolving the ~835-token block once here avoids re-running the
-    # membership test + reference on every system-prompt rebuild
-    # (init + each context compression).
-    from agent.prompt_builder import KANBAN_GUIDANCE
-    agent._kanban_worker_guidance = (
-        KANBAN_GUIDANCE if "kanban_show" in agent.valid_tool_names else ""
-    )
-
-    # Check tool requirements
-    if agent.tools and not agent.quiet_mode:
-        requirements = _ra().check_toolset_requirements()
-        missing_reqs = [name for name, available in requirements.items() if not available]
-        if missing_reqs:
-            print(f"⚠️  Some tools may not work due to missing requirements: {missing_reqs}")
-    
-    # Show trajectory saving status
-    if agent.save_trajectories and not agent.quiet_mode:
-        print("📝 Trajectory saving enabled")
-    
-    # Show ephemeral system prompt status
-    if agent.ephemeral_system_prompt and not agent.quiet_mode:
-        prompt_preview = agent.ephemeral_system_prompt[:60] + "..." if len(agent.ephemeral_system_prompt) > 60 else agent.ephemeral_system_prompt
-        print(f"🔒 Ephemeral system prompt: '{prompt_preview}' (not saved to trajectories)")
-    
-    # Show prompt caching status
-    if agent._use_prompt_caching and not agent.quiet_mode:
-        if agent._use_native_cache_layout and agent.provider == "anthropic":
-            source = "native Anthropic"
-        elif agent._use_native_cache_layout:
-            source = "Anthropic-compatible endpoint"
-        else:
-            source = "Claude via OpenRouter"
-        print(f"💾 Prompt caching: ENABLED ({source}, {agent._cache_ttl} TTL)")
-    
-    # Session logging setup - auto-save conversation trajectories for debugging
-    agent.session_start = datetime.now()
-    if session_id:
-        # Use provided session ID (e.g., from CLI)
-        agent.session_id = session_id
-    else:
-        # Generate a new session ID
-        timestamp_str = agent.session_start.strftime("%Y%m%d_%H%M%S")
-        short_uuid = uuid.uuid4().hex[:6]
-        agent.session_id = f"{timestamp_str}_{short_uuid}"
-
-    # Expose session ID to tools (terminal, execute_code) so agents can
-    # reference their own session for --resume commands, cross-session
-    # coordination, and logging. Keep the ContextVar and os.environ
-    # fallback synchronized because different tool paths still read both.
-    try:
-        from gateway.session_context import set_current_session_id
-
-        set_current_session_id(agent.session_id)
-    except Exception:
-        os.environ["JANUS_SESSION_ID"] = agent.session_id
-
-    # Session logs go into ~/.janus/sessions/ alongside gateway sessions
-    janus_home = get_janus_home()
-    agent.logs_dir = janus_home / "sessions"
-    agent.logs_dir.mkdir(parents=True, exist_ok=True)
-    # Per-session JSON snapshot writer (~/.janus/sessions/session_{sid}.json)
-    # is opt-in via sessions.write_json_snapshots (default False).  state.db
-    # is canonical — the snapshot is only useful for external tooling that
-    # reads the JSON files directly.  See run_agent._save_session_log.
-    agent._session_json_enabled = False
-    try:
-        from janus_cli.config import load_config as _load_sess_cfg
-        _sess_cfg = (_load_sess_cfg().get("sessions") or {})
-        agent._session_json_enabled = bool(_sess_cfg.get("write_json_snapshots", False))
-    except Exception:
-        pass
-    # logs_dir is retained unconditionally for request_dump_*.json (debug
-    # breadcrumb path written by agent_runtime_helpers.dump_api_request_debug).
-    
-    # Track conversation messages for session logging
-    agent._session_messages: List[Dict[str, Any]] = []
-    # Responses encrypted reasoning replay state.  Some OpenAI-compatible
-    # routes accept GPT-5 Responses requests but later reject replayed
-    # encrypted reasoning blobs (HTTP 400 ``invalid_encrypted_content``).
-    # When that happens we disable replay for the rest of the session and
-    # fall back to stateless continuity.  See
-    # agent/conversation_loop.py's invalid_encrypted_content retry branch.
-    agent._codex_reasoning_replay_enabled = True
-    agent._memory_write_origin = "assistant_tool"
-    agent._memory_write_context = "foreground"
-    
-    # Cached system prompt -- built once per session, only rebuilt on compression
-    agent._cached_system_prompt: Optional[str] = None
-    
     # Filesystem checkpoint manager (transparent — not a tool)
     from tools.checkpoint_manager import CheckpointManager
     agent._checkpoint_mgr = CheckpointManager(
@@ -1059,713 +1913,9 @@ def init_agent(
         max_total_size_mb=checkpoint_max_total_size_mb,
         max_file_size_mb=checkpoint_max_file_size_mb,
     )
-    
-    # SQLite session store (optional -- provided by CLI or gateway)
-    agent._session_db = session_db
-    agent._parent_session_id = parent_session_id
-    agent._last_flushed_db_idx = 0  # tracks DB-write cursor to prevent duplicate writes
-    # Background delegation children set this so `janus delegations attach
-    # --follow` sees tool iterations as they happen, not just at turn exit.
-    agent._flush_db_each_iteration = False
-    # Per-child USD ceiling set from a delegation profile's budget_usd;
-    # the loop's cost gate uses the tighter of it and budget.session_cost_usd.
-    agent._session_cost_limit_usd_override = None
-    agent._session_db_created = False  # DB row deferred to run_conversation()
-    agent._session_init_model_config = {
-        "max_iterations": agent.max_iterations,
-        "reasoning_config": reasoning_config,
-        "max_tokens": max_tokens,
-    }
-    
-    # In-memory todo list for task planning (one per agent/session)
-    from tools.todo_tool import TodoStore
-    agent._todo_store = TodoStore()
-    
-    # Load config once for memory, skills, and compression sections
-    try:
-        from janus_cli.config import load_config as _load_agent_config
-        _agent_cfg = _load_agent_config()
-    except Exception:
-        _agent_cfg = {}
-    try:
-        agent._tool_guardrails = ToolCallGuardrailController(
-            ToolCallGuardrailConfig.from_mapping(
-                _agent_cfg.get("tool_loop_guardrails", {})
-            )
-        )
-    except Exception as _tlg_err:
-        _ra().logger.warning("Tool loop guardrail config ignored: %s", _tlg_err)
-    # Cache only the derived auxiliary compression context override that is
-    # needed later by the startup feasibility check.  Avoid exposing a
-    # broad pseudo-public config object on the agent instance.
-    agent._aux_compression_context_length_config = None
 
-    # Persistent memory (MEMORY.md + USER.md) -- loaded from disk
-    agent._memory_store = None
-    agent._memory_enabled = False
-    agent._user_profile_enabled = False
-    agent._memory_nudge_interval = 10
-    agent._turns_since_memory = 0
-    agent._iters_since_skill = 0
-    if not skip_memory:
-        try:
-            mem_config = _agent_cfg.get("memory", {})
-            agent._memory_enabled = mem_config.get("memory_enabled", False)
-            agent._user_profile_enabled = mem_config.get("user_profile_enabled", False)
-            agent._memory_nudge_interval = int(mem_config.get("nudge_interval", 10))
-            if agent._memory_enabled or agent._user_profile_enabled:
-                from tools.memory_tool import MemoryStore
-                agent._memory_store = MemoryStore(
-                    memory_char_limit=mem_config.get("memory_char_limit", 2200),
-                    user_char_limit=mem_config.get("user_char_limit", 1375),
-                )
-                agent._memory_store.load_from_disk()
-        except Exception:
-            pass  # Memory is optional -- don't break agent init
-    
-
-
-    # Memory provider plugin (external — one at a time, alongside built-in)
-    # Reads memory.provider from config to select which plugin to activate.
-    agent._memory_manager = None
-    if not skip_memory:
-        try:
-            _mem_provider_name = mem_config.get("provider", "") if mem_config else ""
-
-            if _mem_provider_name and _mem_provider_name.strip():
-                from agent.memory_manager import MemoryManager as _MemoryManager
-                from plugins.memory import load_memory_provider as _load_mem
-                agent._memory_manager = _MemoryManager()
-                _mp = _load_mem(_mem_provider_name)
-                if _mp and _mp.is_available():
-                    agent._memory_manager.add_provider(_mp)
-                if agent._memory_manager.providers:
-                    _init_kwargs = {
-                        "session_id": agent.session_id,
-                        "platform": platform or "cli",
-                        "janus_home": str(get_janus_home()),
-                        "agent_context": "primary",
-                    }
-                    # Thread session title for memory provider scoping
-                    # (e.g. honcho uses this to derive chat-scoped session keys)
-                    if agent._session_db:
-                        try:
-                            _st = agent._session_db.get_session_title(agent.session_id)
-                            if _st:
-                                _init_kwargs["session_title"] = _st
-                        except Exception:
-                            pass
-                    # Thread gateway user identity for per-user memory scoping
-                    if agent._user_id:
-                        _init_kwargs["user_id"] = agent._user_id
-                    if agent._user_id_alt:
-                        _init_kwargs["user_id_alt"] = agent._user_id_alt
-                    if agent._user_name:
-                        _init_kwargs["user_name"] = agent._user_name
-                    if agent._chat_id:
-                        _init_kwargs["chat_id"] = agent._chat_id
-                    if agent._chat_name:
-                        _init_kwargs["chat_name"] = agent._chat_name
-                    if agent._chat_type:
-                        _init_kwargs["chat_type"] = agent._chat_type
-                    if agent._thread_id:
-                        _init_kwargs["thread_id"] = agent._thread_id
-                    # Thread gateway session key for stable per-chat Honcho session isolation
-                    if agent._gateway_session_key:
-                        _init_kwargs["gateway_session_key"] = agent._gateway_session_key
-                    # Profile identity for per-profile provider scoping
-                    try:
-                        from janus_cli.profiles import get_active_profile_name
-                        _profile = get_active_profile_name()
-                        _init_kwargs["agent_identity"] = _profile
-                        _init_kwargs["agent_workspace"] = "janus"
-                    except Exception:
-                        pass
-                    agent._memory_manager.initialize_all(**_init_kwargs)
-                    _ra().logger.info("Memory provider '%s' activated", _mem_provider_name)
-                else:
-                    _ra().logger.debug("Memory provider '%s' not found or not available", _mem_provider_name)
-                    agent._memory_manager = None
-        except Exception as _mpe:
-            _ra().logger.warning("Memory provider plugin init failed: %s", _mpe)
-            agent._memory_manager = None
-
-    # Inject memory provider tool schemas into the tool surface.
-    # Skip tools whose names already exist (plugins may register the
-    # same tools via ctx.register_tool(), which lands in agent.tools
-    # through _ra().get_tool_definitions()).  Duplicate function names cause
-    # 400 errors on providers that enforce unique names (e.g. Xiaomi
-    # MiMo).
-    #
-    # Respect the platform's enabled_toolsets configuration (#5544):
-    #   enabled_toolsets is None        → no filter, inject (backward compat)
-    #   "memory" in enabled_toolsets    → user opted in, inject
-    #   otherwise (incl. [])            → user excluded memory, skip injection
-    #
-    # Without this gate, `platform_toolsets: telegram: []` still leaks memory
-    # provider tools (fact_store, etc.) into the tool surface — a 10x latency
-    # penalty on local models and a frequent trigger of tool-call loops.
-    if agent._memory_manager and agent.tools is not None and (
-        agent.enabled_toolsets is None or "memory" in agent.enabled_toolsets
-    ):
-        _existing_tool_names = {
-            t.get("function", {}).get("name")
-            for t in agent.tools
-            if isinstance(t, dict)
-        }
-        for _schema in agent._memory_manager.get_all_tool_schemas():
-            _tname = _schema.get("name", "")
-            if _tname and _tname in _existing_tool_names:
-                continue  # already registered via plugin path
-            _wrapped = {"type": "function", "function": _schema}
-            agent.tools.append(_wrapped)
-            if _tname:
-                agent.valid_tool_names.add(_tname)
-                _existing_tool_names.add(_tname)
-
-    # Skills config: nudge interval for skill creation reminders
-    agent._skill_nudge_interval = 10
-    try:
-        skills_config = _agent_cfg.get("skills", {})
-        agent._skill_nudge_interval = int(skills_config.get("creation_nudge_interval", 10))
-    except Exception:
-        pass
-
-    # Tool-use enforcement config: "auto" (default — matches hardcoded
-    # model list), true (always), false (never), or list of substrings.
-    _agent_section = _agent_cfg.get("agent", {})
-    if not isinstance(_agent_section, dict):
-        _agent_section = {}
-    agent._tool_use_enforcement = _agent_section.get("tool_use_enforcement", "auto")
-
-    # Universal task-completion guidance toggle.  Default True.  Surfaced
-    # as a separate flag from tool_use_enforcement because the guidance
-    # applies to ALL models, not just the model families enforcement
-    # targets.
-    agent._task_completion_guidance = bool(_agent_section.get("task_completion_guidance", True))
-
-    # Local Python toolchain probe toggle.  Default True.  When False,
-    # the probe is skipped entirely (no subprocess calls, no system-prompt
-    # line).  Useful for users on exotic setups where the probe heuristics
-    # are noisy.
-    agent._environment_probe = bool(_agent_section.get("environment_probe", True))
-
-    # App-level API retry count (wraps each model API call).  Default 3,
-    # overridable via agent.api_max_retries in config.yaml.  See #11616.
-    try:
-        _raw_api_retries = _agent_section.get("api_max_retries", 3)
-        _api_retries = int(_raw_api_retries)
-        _api_retries = max(_api_retries, 1)  # 1 = no retry (single attempt)
-    except (TypeError, ValueError):
-        _api_retries = 3
-    agent._api_max_retries = _api_retries
-
-    # Outage recovery: after retries and fallbacks are exhausted on a
-    # 503/529/5xx/timeout, wait and rerun the retry block up to N times
-    # instead of ending the turn.  0 (default) = end the turn as before.
-    try:
-        agent._auto_recovery_cycles = max(int(_agent_section.get("auto_recovery_cycles", 0)), 0)
-    except (TypeError, ValueError):
-        agent._auto_recovery_cycles = 0
-
-    # Initialize context compressor for automatic context management
-    # Compresses conversation when approaching model's context limit
-    # Configuration via config.yaml (compression section)
-    _compression_cfg = _agent_cfg.get("compression", {})
-    if not isinstance(_compression_cfg, dict):
-        _compression_cfg = {}
-    compression_threshold = float(_compression_cfg.get("threshold", 0.50))
-    # NF11: optional proactive compaction trigger.  0.0 (default) keeps the
-    # legacy behavior — the compressor only fires on the next preflight or
-    # the post-error recovery path.  > 0 enables an additional preflight
-    # that fires when prompt tokens cross ``auto_threshold * context_length``,
-    # which is the recommended way to guarantee compaction well before any
-    # provider-side limit is hit and to keep idle sessions from growing
-    # unboundedly.  Clamp to [0.0, 1.0] so a typo doesn't make the proactive
-    # trigger fire on every turn.
-    compression_auto_threshold = max(
-        0.0, min(float(_compression_cfg.get("auto_threshold", 0.0)), 1.0)
-    )
-    # Per-model/route compaction-threshold override. Codex gpt-5.5 raises to
-    # 85% (the Codex backend caps the window at 272K, so the default 50% would
-    # compact at ~136K — half the usable context). Gated by an opt-out config
-    # flag so the user can fall back to the global threshold; when the override
-    # fires we stash a one-time notification (replayed on the first turn) that
-    # tells the user what changed and how to revert.
-    _codex_gpt55_autoraise = str(
-        _compression_cfg.get("codex_gpt55_autoraise", True)
-    ).lower() in {"true", "1", "yes"}
-    agent._compression_threshold_autoraised = None
-    try:
-        from agent.auxiliary_client import (
-            _compression_threshold_for_model as _cthresh_fn,
-            _is_codex_gpt55 as _is_codex_gpt55_fn,
-        )
-        _model_cthresh = _cthresh_fn(
-            agent.model,
-            agent.provider,
-            allow_codex_gpt55_autoraise=_codex_gpt55_autoraise,
-        )
-        if _model_cthresh is not None:
-            _prev_threshold = compression_threshold
-            compression_threshold = _model_cthresh
-            # Notify only for the Codex gpt-5.5 autoraise (the Arcee Trinity
-            # override is a long-standing silent default). Skip the notice when
-            # the user's global threshold already meets/exceeds the raised
-            # value, since nothing actually changed for them.
-            if (
-                _is_codex_gpt55_fn(agent.model, agent.provider)
-                and _model_cthresh > _prev_threshold + 1e-9
-            ):
-                agent._compression_threshold_autoraised = {
-                    "from": _prev_threshold,
-                    "to": _model_cthresh,
-                }
-    except Exception:
-        pass
-    compression_enabled = str(_compression_cfg.get("enabled", True)).lower() in {"true", "1", "yes"}
-    compression_target_ratio = float(_compression_cfg.get("target_ratio", 0.20))
-    compression_protect_last = int(_compression_cfg.get("protect_last_n", 20))
-    # protect_first_n is the number of non-system messages to protect at
-    # the head, in addition to the system prompt (which is always
-    # implicitly protected by the compressor).  Floor at 0 — a value of
-    # 0 means "preserve only the system prompt + summary + tail", which
-    # is a legitimate (and common) configuration for long-running
-    # rolling-compaction sessions.
-    compression_protect_first = max(
-        0, int(_compression_cfg.get("protect_first_n", 3))
-    )
-    compression_abort_on_summary_failure = str(
-        _compression_cfg.get("abort_on_summary_failure", False)
-    ).lower() in {"true", "1", "yes"}
-
-    # Read optional explicit context_length override for the auxiliary
-    # compression model. Custom endpoints often cannot report this via
-    # /models, so the startup feasibility check needs the config hint.
-    try:
-        _aux_cfg = cfg_get(_agent_cfg, "auxiliary", "compression", default={})
-    except Exception:
-        _aux_cfg = {}
-    if isinstance(_aux_cfg, dict):
-        _aux_context_config = _aux_cfg.get("context_length")
-    else:
-        _aux_context_config = None
-    if _aux_context_config is not None:
-        try:
-            _aux_context_config = int(_aux_context_config)
-        except (TypeError, ValueError):
-            _aux_context_config = None
-    agent._aux_compression_context_length_config = _aux_context_config
-
-    # Read explicit model output-token override from config when the
-    # caller did not pass one directly.
-    _model_cfg = _agent_cfg.get("model", {})
-    if agent.max_tokens is None and isinstance(_model_cfg, dict):
-        _config_max_tokens = _model_cfg.get("max_tokens")
-        if _config_max_tokens is not None:
-            try:
-                if isinstance(_config_max_tokens, bool):
-                    raise ValueError
-                _parsed_max_tokens = int(_config_max_tokens)
-                if _parsed_max_tokens <= 0:
-                    raise ValueError
-                agent.max_tokens = _parsed_max_tokens
-            except (TypeError, ValueError):
-                _ra().logger.warning(
-                    "Invalid model.max_tokens in config.yaml: %r — "
-                    "must be a positive integer (e.g. 4096). "
-                    "Falling back to provider default.",
-                    _config_max_tokens,
-                )
-                print(
-                    f"\n⚠ Invalid model.max_tokens in config.yaml: {_config_max_tokens!r}\n"
-                    f"  Must be a positive integer (e.g. 4096).\n"
-                    f"  Falling back to provider default.\n",
-                    file=sys.stderr,
-                )
-    agent._session_init_model_config["max_tokens"] = agent.max_tokens
-
-    # Read explicit context_length override from model config
-    if isinstance(_model_cfg, dict):
-        _config_context_length = _model_cfg.get("context_length")
-    else:
-        _config_context_length = None
-    if _config_context_length is not None:
-        try:
-            _config_context_length = int(_config_context_length)
-        except (TypeError, ValueError):
-            _ra().logger.warning(
-                "Invalid model.context_length in config.yaml: %r — "
-                "must be a plain integer (e.g. 256000, not '256K'). "
-                "Falling back to auto-detection.",
-                _config_context_length,
-            )
-            print(
-                f"\n⚠ Invalid model.context_length in config.yaml: {_config_context_length!r}\n"
-                f"  Must be a plain integer (e.g. 256000, not '256K').\n"
-                f"  Falling back to auto-detected context window.\n",
-                file=sys.stderr,
-            )
-            _config_context_length = None
-
-    # Resolve custom_providers list once for reuse below (startup
-    # context-length override and plugin context-engine init).
-    try:
-        from janus_cli.config import get_compatible_custom_providers
-        _custom_providers = get_compatible_custom_providers(_agent_cfg)
-    except Exception:
-        _custom_providers = _agent_cfg.get("custom_providers")
-        if not isinstance(_custom_providers, list):
-            _custom_providers = []
-
-    # Store for reuse by _check_compression_model_feasibility (auxiliary
-    # compression model context-length detection needs the same list).
-    agent._custom_providers = _custom_providers
-    _merge_custom_provider_extra_body(agent, _custom_providers)
-
-    # Check custom_providers per-model context_length
-    if _config_context_length is None and _custom_providers:
-        try:
-            from janus_cli.config import get_custom_provider_context_length
-            _cp_ctx_resolved = get_custom_provider_context_length(
-                model=agent.model,
-                base_url=agent.base_url,
-                custom_providers=_custom_providers,
-            )
-            if _cp_ctx_resolved:
-                _config_context_length = int(_cp_ctx_resolved)
-        except Exception:
-            _cp_ctx_resolved = None
-
-        # Surface a clear warning if the user set a context_length but it
-        # wasn't a valid positive int — the helper silently skips those.
-        if _config_context_length is None:
-            _target = agent.base_url.rstrip("/") if agent.base_url else ""
-            for _cp_entry in _custom_providers:
-                if not isinstance(_cp_entry, dict):
-                    continue
-                _cp_url = (_cp_entry.get("base_url") or "").rstrip("/")
-                if _target and _cp_url == _target:
-                    _cp_models = _cp_entry.get("models", {})
-                    if isinstance(_cp_models, dict):
-                        _cp_model_cfg = _cp_models.get(agent.model, {})
-                        if isinstance(_cp_model_cfg, dict):
-                            _cp_ctx = _cp_model_cfg.get("context_length")
-                            if _cp_ctx is not None:
-                                try:
-                                    _parsed = int(_cp_ctx)
-                                    if _parsed <= 0:
-                                        raise ValueError
-                                except (TypeError, ValueError):
-                                    _ra().logger.warning(
-                                        "Invalid context_length for model %r in "
-                                        "custom_providers: %r — must be a positive "
-                                        "integer (e.g. 256000, not '256K'). "
-                                        "Falling back to auto-detection.",
-                                        agent.model, _cp_ctx,
-                                    )
-                                    print(
-                                        f"\n⚠ Invalid context_length for model {agent.model!r} in custom_providers: {_cp_ctx!r}\n"
-                                        f"  Must be a positive integer (e.g. 256000, not '256K').\n"
-                                        f"  Falling back to auto-detected context window.\n",
-                                        file=sys.stderr,
-                                    )
-                    break
-
-    # Persist for reuse on switch_model / fallback activation. Must come
-    # AFTER the custom_providers branch so per-model overrides aren't lost.
-    agent._config_context_length = _config_context_length
-
-    agent._ensure_lmstudio_runtime_loaded(_config_context_length)
-
-
-
-    # Select context engine: config-driven (like memory providers).
-    # 1. Check config.yaml context.engine setting
-    # 2. Check plugins/context_engine/<name>/ directory (repo-shipped)
-    # 3. Check general plugin system (user-installed plugins)
-    # 4. Fall back to built-in ContextCompressor
-    _selected_engine = None
-    _engine_name = "compressor"  # default
-    try:
-        _ctx_cfg = _agent_cfg.get("context", {}) if isinstance(_agent_cfg, dict) else {}
-        _engine_name = _ctx_cfg.get("engine", "compressor") or "compressor"
-    except Exception:
-        pass
-
-    if _engine_name != "compressor":
-        # Try loading from plugins/context_engine/<name>/
-        try:
-            from plugins.context_engine import load_context_engine
-            _selected_engine = load_context_engine(_engine_name)
-        except Exception as _ce_load_err:
-            _ra().logger.debug("Context engine load from plugins/context_engine/: %s", _ce_load_err)
-
-        # Try general plugin system as fallback
-        if _selected_engine is None:
-            try:
-                from janus_cli.plugins import get_plugin_context_engine
-                _candidate = get_plugin_context_engine()
-                if _candidate and _candidate.name == _engine_name:
-                    _selected_engine = _candidate
-            except Exception:
-                pass
-
-        if _selected_engine is None:
-            _ra().logger.warning(
-                "Context engine '%s' not found — falling back to built-in compressor",
-                _engine_name,
-            )
-    # else: config says "compressor" — use built-in, don't auto-activate plugins
-
-    if _selected_engine is not None:
-        agent.context_compressor = _selected_engine
-        # Resolve context_length for plugin engines — mirrors switch_model() path
-        from agent.model_metadata import get_model_context_length
-        _plugin_ctx_len = get_model_context_length(
-            agent.model,
-            base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""),
-            config_context_length=_config_context_length,
-            provider=agent.provider,
-            custom_providers=_custom_providers,
-        )
-        agent.context_compressor.update_model(
-            model=agent.model,
-            context_length=_plugin_ctx_len,
-            base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""),
-            provider=agent.provider,
-            api_mode=agent.api_mode,
-        )
-        if not agent.quiet_mode:
-            _ra().logger.info("Using context engine: %s", _selected_engine.name)
-    else:
-        agent.context_compressor = ContextCompressor(
-            model=agent.model,
-            threshold_percent=compression_threshold,
-            protect_first_n=compression_protect_first,
-            protect_last_n=compression_protect_last,
-            summary_target_ratio=compression_target_ratio,
-            summary_model_override=None,
-            quiet_mode=agent.quiet_mode,
-            base_url=agent.base_url,
-            api_key=getattr(agent, "api_key", ""),
-            config_context_length=_config_context_length,
-            provider=agent.provider,
-            api_mode=agent.api_mode,
-            abort_on_summary_failure=compression_abort_on_summary_failure,
-            auto_threshold_percent=compression_auto_threshold,
-        )
-    agent.compression_enabled = compression_enabled
-
-    # Reject models whose context window is below the minimum required
-    # for reliable tool-calling workflows (64K tokens).
-    _ctx = getattr(agent.context_compressor, "context_length", 0)
-    if _ctx and _ctx < MINIMUM_CONTEXT_LENGTH:
-        raise ValueError(
-            f"Model {agent.model} has a context window of {_ctx:,} tokens, "
-            f"which is below the minimum {MINIMUM_CONTEXT_LENGTH:,} required "
-            f"by Janus Agent.  Choose a model with at least "
-            f"{MINIMUM_CONTEXT_LENGTH // 1000}K context, or set "
-            f"model.context_length in config.yaml to override."
-        )
-
-    # Inject context engine tool schemas (e.g. lcm_grep, lcm_describe, lcm_expand).
-    # Skip names that are already present — the _ra().get_tool_definitions()
-    # quiet_mode cache returned a shared list pre-#17335, so a stray
-    # mutation here would poison subsequent agent inits in the same
-    # Gateway process and trip provider-side 'duplicate tool name'
-    # errors. Even with the cache fix, dedup is the right defense
-    # against plugin paths that may register the same schemas via
-    # ctx.register_tool(). Mirrors the memory tools dedup above.
-    #
-    # Respect the platform's enabled_toolsets configuration (#5544):
-    # context engine tools follow the same gating pattern as memory
-    # provider tools — without the gate, `platform_toolsets: telegram: []`
-    # would still leak lcm_* tools into the tool surface and incur the
-    # same local-model latency penalty.
-    agent._context_engine_tool_names: set = set()
-    if (
-        hasattr(agent, "context_compressor")
-        and agent.context_compressor
-        and agent.tools is not None
-        and (
-            agent.enabled_toolsets is None
-            or "context_engine" in agent.enabled_toolsets
-        )
-    ):
-        _existing_tool_names = {
-            t.get("function", {}).get("name")
-            for t in agent.tools
-            if isinstance(t, dict)
-        }
-        for _schema in agent.context_compressor.get_tool_schemas():
-            _tname = _schema.get("name", "")
-            if _tname and _tname in _existing_tool_names:
-                continue  # already registered via plugin/cache path
-            _wrapped = {"type": "function", "function": _schema}
-            agent.tools.append(_wrapped)
-            if _tname:
-                agent.valid_tool_names.add(_tname)
-                agent._context_engine_tool_names.add(_tname)
-                _existing_tool_names.add(_tname)
-
-    # Notify context engine of session start
-    if hasattr(agent, "context_compressor") and agent.context_compressor:
-        try:
-            agent.context_compressor.on_session_start(
-                agent.session_id,
-                janus_home=str(get_janus_home()),
-                platform=agent.platform or "cli",
-                model=agent.model,
-                context_length=getattr(agent.context_compressor, "context_length", 0),
-                conversation_id=getattr(agent, "_gateway_session_key", None),
-            )
-        except Exception as _ce_err:
-            _ra().logger.debug("Context engine on_session_start: %s", _ce_err)
-
-    agent._subdirectory_hints = SubdirectoryHintTracker(
-        working_dir=os.getenv("TERMINAL_CWD") or None,
-    )
-    agent._user_turn_count = 0
-
-    # Cumulative token usage for the session
-    agent.session_prompt_tokens = 0
-    agent.session_completion_tokens = 0
-    agent.session_total_tokens = 0
-    agent.session_api_calls = 0
-    agent.session_input_tokens = 0
-    agent.session_output_tokens = 0
-    agent.session_cache_read_tokens = 0
-    agent.session_cache_write_tokens = 0
-    agent.session_reasoning_tokens = 0
-    agent.session_estimated_cost_usd = 0.0
-    agent.session_cost_status = "unknown"
-    agent.session_cost_source = "none"
-    agent.session_cost_unpriced_calls = 0
-    
-    # ── Ollama num_ctx injection ──
-    # Ollama defaults to 2048 context regardless of the model's capabilities.
-    # When running against an Ollama server, detect the model's max context
-    # and pass num_ctx on every chat request so the full window is used.
-    # User override: set model.ollama_num_ctx in config.yaml to cap VRAM use.
-    # If model.context_length is set, it caps num_ctx so the user's VRAM
-    # budget is respected even when GGUF metadata advertises a larger window.
-    agent._ollama_num_ctx: int | None = None
-    _ollama_num_ctx_override = None
-    if isinstance(_model_cfg, dict):
-        _ollama_num_ctx_override = _model_cfg.get("ollama_num_ctx")
-    if _ollama_num_ctx_override is not None:
-        try:
-            agent._ollama_num_ctx = int(_ollama_num_ctx_override)
-        except (TypeError, ValueError):
-            _ra().logger.debug("Invalid ollama_num_ctx config value: %r", _ollama_num_ctx_override)
-    if agent._ollama_num_ctx is None and agent.base_url and is_local_endpoint(agent.base_url):
-        try:
-            # ``agent.api_key`` may be a callable (Entra token provider).
-            # Ollama detection makes a manual HTTP request and expects a
-            # string — Azure Foundry isn't a local endpoint so this branch
-            # never fires for Entra, but guard defensively.
-            _key_for_ollama = agent.api_key if isinstance(agent.api_key, str) else ""
-            _detected = query_ollama_num_ctx(agent.model, agent.base_url, api_key=_key_for_ollama or "")
-            if _detected and _detected > 0:
-                agent._ollama_num_ctx = _detected
-        except Exception as exc:
-            _ra().logger.debug("Ollama num_ctx detection failed: %s", exc)
-    # Cap auto-detected ollama_num_ctx to the user's explicit context_length.
-    # Without this, GGUF metadata can advertise 256K+ which Ollama honours
-    # by allocating that much VRAM — blowing up small GPUs even though the
-    # user explicitly set a smaller context_length in config.yaml.
-    if (
-        agent._ollama_num_ctx
-        and _config_context_length
-        and _ollama_num_ctx_override is None  # don't override explicit ollama_num_ctx
-        and agent._ollama_num_ctx > _config_context_length
-    ):
-        _ra().logger.info(
-            "Ollama num_ctx capped: %d -> %d (model.context_length override)",
-            agent._ollama_num_ctx, _config_context_length,
-        )
-        agent._ollama_num_ctx = _config_context_length
-    if agent._ollama_num_ctx and not agent.quiet_mode:
-        _ra().logger.info(
-            "Ollama num_ctx: will request %d tokens (model max from /api/show)",
-            agent._ollama_num_ctx,
-        )
-
-    if not agent.quiet_mode:
-        if compression_enabled:
-            _auto_part = ""
-            if compression_auto_threshold > 0.0:
-                _auto_part = (
-                    f", auto at {int(compression_auto_threshold*100)}% "
-                    f"= {agent.context_compressor.auto_threshold_tokens:,}"
-                )
-            print(
-                f"📊 Context limit: {agent.context_compressor.context_length:,} tokens "
-                f"(compress at {int(compression_threshold*100)}% "
-                f"= {agent.context_compressor.threshold_tokens:,}{_auto_part})"
-            )
-        else:
-            print(f"📊 Context limit: {agent.context_compressor.context_length:,} tokens (auto-compression disabled)")
-        # One-time notice when the Codex gpt-5.5 autoraise kicked in, with the
-        # exact opt-back-out command. Printed inline at startup for CLI users;
-        # gateway users get the same text replayed via _compression_warning on
-        # turn 1 (set below, after the warning slot is initialized).
-        _autoraise = getattr(agent, "_compression_threshold_autoraised", None)
-        if _autoraise and compression_enabled:
-            print(_build_codex_gpt55_autoraise_notice(_autoraise))
-
-    # Check immediately so CLI users see the warning at startup.
-    # Gateway status_callback is not yet wired, so any warning is stored
-    # in _compression_warning and replayed in the first run_conversation().
-    agent._compression_warning = None
-    # Gateway parity for the Codex gpt-5.5 autoraise notice: the startup print
-    # above only reaches the CLI, so stash the same text here to be replayed
-    # through status_callback on the first turn (Telegram/Discord/Slack/etc.).
-    _autoraise = getattr(agent, "_compression_threshold_autoraised", None)
-    if _autoraise and compression_enabled:
-        agent._compression_warning = _build_codex_gpt55_autoraise_notice(_autoraise)
-    # Lazy feasibility check: deferred to the first turn that approaches the
-    # compression threshold. Running it eagerly here costs ~400ms cold (network
-    # probe of the auxiliary provider chain + /models lookup) on every agent
-    # init, including short ``chat -q`` runs that never reach the threshold.
-    # ``ensure_compression_feasibility_checked`` (called from
-    # ``run_conversation``'s preflight) runs it at most once per agent.
-    agent._compression_feasibility_checked = False
-
-    # Snapshot primary runtime for per-turn restoration.  When fallback
-    # activates during a turn, the next turn restores these values so the
-    # preferred model gets a fresh attempt each time.  Uses a single dict
-    # so new state fields are easy to add without N individual attributes.
-    _cc = agent.context_compressor
-    agent._primary_runtime = {
-        "model": agent.model,
-        "provider": agent.provider,
-        "base_url": agent.base_url,
-        "api_mode": agent.api_mode,
-        "api_key": getattr(agent, "api_key", ""),
-        "client_kwargs": dict(agent._client_kwargs),
-        "use_prompt_caching": agent._use_prompt_caching,
-        "use_native_cache_layout": agent._use_native_cache_layout,
-        # Context engine state that _try_activate_fallback() overwrites.
-        # Use getattr for model/base_url/api_key/provider since plugin
-        # engines may not have these (they're ContextCompressor-specific).
-        "compressor_model": getattr(_cc, "model", agent.model),
-        "compressor_base_url": getattr(_cc, "base_url", agent.base_url),
-        "compressor_api_key": getattr(_cc, "api_key", ""),
-        "compressor_provider": getattr(_cc, "provider", agent.provider),
-        "compressor_context_length": _cc.context_length,
-        "compressor_threshold_tokens": _cc.threshold_tokens,
-    }
-    if agent.api_mode == "anthropic_messages":
-        agent._primary_runtime.update({
-            "anthropic_api_key": agent._anthropic_api_key,
-            "anthropic_base_url": agent._anthropic_base_url,
-            "is_anthropic_oauth": agent._is_anthropic_oauth,
-        })
-
+    _apply_config(agent, skip_memory)
+    _snapshot_primary_runtime(agent)
 
 
 __all__ = ["init_agent"]
