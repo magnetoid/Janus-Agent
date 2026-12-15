@@ -43,6 +43,7 @@ import logging
 import os
 import threading
 import time
+from dataclasses import dataclass
 from pathlib import Path  # noqa: F401 — used by test mocks
 from types import SimpleNamespace
 from typing import Any, Dict, List, Optional, Tuple, TYPE_CHECKING
@@ -3022,6 +3023,549 @@ def _normalize_resolved_model(model_name: Optional[str], provider: str) -> Optio
         return model_name
 
 
+# What the router below returns: the client and the model to ask for.
+_Resolved = Tuple[Optional[Any], Optional[str]]
+
+
+@dataclass
+class _ClientRequest:
+    """One :func:`resolve_provider_client` call, with its names normalised."""
+
+    provider: str
+    # As the caller wrote it, before aliases were resolved.
+    original_provider: str
+    model: Optional[str]
+    async_mode: bool
+    raw_codex: bool
+    explicit_base_url: Optional[str]
+    explicit_api_key: Optional[str]
+    api_mode: Optional[str]
+    main_runtime: Optional[Dict[str, Any]]
+    is_vision: bool
+
+    def main_model(self) -> Optional[str]:
+        """The model the running agent uses, when the caller passed it."""
+        return self.main_runtime.get("model") if self.main_runtime else None
+
+    def normalized(self, model: Optional[str]) -> Optional[str]:
+        return _normalize_resolved_model(model, self.provider)
+
+    def finish(self, client: Any, model: Optional[str]) -> _Resolved:
+        """The answer, with the client in the form the caller asked for."""
+        if self.async_mode:
+            return _to_async_client(client, model, is_vision=self.is_vision)
+        return client, model
+
+
+def _needs_codex_wrap(req: _ClientRequest, client: Any, base_url: str, model: Optional[str]) -> bool:
+    """Decide if a plain OpenAI client should be wrapped for Responses API.
+
+    Returns True when api_mode is explicitly "codex_responses", or when
+    auto-detection (api.openai.com + codex-family model) suggests it.
+    Already-wrapped clients (CodexAuxiliaryClient) are skipped.
+    """
+    if isinstance(client, CodexAuxiliaryClient) or req.raw_codex:
+        return False
+    if req.api_mode:
+        return req.api_mode == "codex_responses"
+    # Auto-detect: api.openai.com + codex model name pattern
+    return base_url_hostname(base_url) == "api.openai.com" and "codex" in (model or "").lower()
+
+
+def _wrap_for_endpoint(
+    req: _ClientRequest, client: Any, model: Optional[str], base_url: str = "", api_key: str = "",
+) -> Any:
+    """Wrap a plain OpenAI client in the correct transport adapter.
+
+    Handles two cases:
+    - ``CodexAuxiliaryClient`` when the endpoint needs the Responses API
+      (explicit ``api_mode=codex_responses`` or api.openai.com + codex
+      model name).
+    - ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic
+      Messages (explicit ``api_mode=anthropic_messages``, any ``/anthropic``
+      suffix, ``api.kimi.com/coding``, or ``api.anthropic.com``).
+
+    Clients that are already specialized wrappers pass through unchanged.
+    """
+    if _needs_codex_wrap(req, client, base_url, model):
+        logger.debug(
+            "resolve_provider_client: wrapping client in CodexAuxiliaryClient "
+            "(api_mode=%s, model=%s, base_url=%s)",
+            req.api_mode or "auto-detected", model,
+            base_url[:60] if base_url else "")
+        return CodexAuxiliaryClient(client, model)
+    # Anthropic-wire endpoints: rewrap plain OpenAI clients so
+    # chat.completions.create() is translated to /v1/messages.
+    return _maybe_wrap_anthropic(client, model, api_key, base_url, req.api_mode)
+
+
+def _endpoint_headers(req: _ClientRequest, base_url: str) -> Optional[dict]:
+    """The headers an endpoint expects, with the user's own on top."""
+    headers: dict = {}
+    if base_url_host_matches(base_url, "api.kimi.com"):
+        headers["User-Agent"] = "claude-code/0.1.0"
+    elif base_url_host_matches(base_url, "api.githubcopilot.com"):
+        from janus_cli.copilot_auth import copilot_request_headers
+
+        headers.update(copilot_request_headers(is_agent_turn=True, is_vision=req.is_vision))
+    elif base_url_host_matches(base_url, "integrate.api.nvidia.com"):
+        headers.update(build_nvidia_nim_headers(base_url))
+    else:
+        # Fall back to profile.default_headers for providers that declare
+        # client-level attribution headers on their profile (e.g. GMI
+        # User-Agent for traffic identification).
+        try:
+            from providers import get_provider_profile
+            profile = get_provider_profile(req.provider)
+            if profile and profile.default_headers:
+                headers.update(profile.default_headers)
+        except Exception:
+            pass
+    return _apply_user_default_headers(headers)
+
+
+def _plain_client(api_key: str, base_url: str, headers: Optional[dict]) -> Any:
+    """An OpenAI client; query parameters in the URL go along with every request."""
+    clean_base, query = _extract_url_query_params(base_url)
+    extra: Dict[str, Any] = {}
+    if query:
+        extra["default_query"] = query
+    if headers:
+        extra["default_headers"] = headers
+    return OpenAI(api_key=api_key, base_url=clean_base, **extra)
+
+
+def _resolve_auto_request(req: _ClientRequest) -> _Resolved:
+    """Auto: try all providers in priority order."""
+    client, resolved = _resolve_auto(main_runtime=req.main_runtime)
+    if client is None:
+        return None, None
+    model = req.model
+    # When auto-detection lands on a non-OpenRouter provider (e.g. a
+    # local server), an OpenRouter-formatted model override like
+    # "google/gemini-3-flash-preview" won't work.  Drop it and use
+    # the provider's own default model instead.
+    if model and "/" in model and resolved and "/" not in resolved:
+        logger.debug(
+            "Dropping OpenRouter-format model %r for non-OpenRouter "
+            "auxiliary provider (using %r instead)", model, resolved)
+        model = None
+    return req.finish(client, model or resolved)
+
+
+def _resolve_openrouter(req: _ClientRequest) -> _Resolved:
+    client, default = _try_openrouter(explicit_api_key=req.explicit_api_key)
+    if client is None:
+        logger.warning(
+            "resolve_provider_client: openrouter requested but %s",
+            _describe_openrouter_unavailable(),
+        )
+        return None, None
+    return req.finish(client, req.normalized(req.model or default))
+
+
+def _resolve_openai_codex(req: _ClientRequest) -> _Resolved:
+    """OpenAI Codex (OAuth → Responses API)."""
+    if not req.model:
+        logger.warning(
+            "resolve_provider_client: openai-codex requested without a "
+            "model; pass model explicitly (e.g. model.model in config.yaml "
+            "or auxiliary.<task>.model for per-task aux routing)."
+        )
+        return None, None
+    if req.raw_codex:
+        # Return the raw OpenAI client for callers that need direct
+        # access to responses.stream() (e.g., the main agent loop).
+        codex_token = _read_codex_access_token()
+        if not codex_token:
+            logger.warning("resolve_provider_client: openai-codex requested "
+                           "but no Codex OAuth token found (run: janus model)")
+            return None, None
+        final_model = req.normalized(req.model)
+        raw_client = OpenAI(
+            api_key=codex_token,
+            base_url=_CODEX_AUX_BASE_URL,
+            default_headers=_codex_cloudflare_headers(codex_token),
+        )
+        return raw_client, final_model
+    # Standard path: wrap in CodexAuxiliaryClient adapter
+    client, default = _build_codex_client(req.model)
+    if client is None:
+        logger.warning("resolve_provider_client: openai-codex requested "
+                       "but no Codex OAuth token found (run: janus model)")
+        return None, None
+    return req.finish(client, req.normalized(req.model or default))
+
+
+def _resolve_xai_oauth(req: _ClientRequest) -> _Resolved:
+    """xAI Grok OAuth (loopback PKCE → Responses API).
+
+    Without this branch, an xai-oauth main provider falls through to the
+    generic OAuth answer and gets ``(None, None)``, silently re-routing every
+    auxiliary task (compression, web extract, session search, curator, etc.)
+    to whatever Step-2 fallback the user has configured.  Users on xAI Grok
+    OAuth would then see surprise OpenRouter bills for side tasks they thought
+    were running on their xAI subscription.
+    """
+    client, default = _build_xai_oauth_aux_client(req.model)
+    if client is None:
+        logger.warning(
+            "resolve_provider_client: xai-oauth requested but no xAI "
+            "OAuth token found (run: janus model -> xAI Grok OAuth — SuperGrok / Premium+)"
+        )
+        return None, None
+    return req.finish(client, req.normalized(req.model or default))
+
+
+def _resolve_custom(req: _ClientRequest) -> _Resolved:
+    """Custom endpoint (OPENAI_BASE_URL + OPENAI_API_KEY)."""
+    if req.explicit_base_url:
+        custom_base = _to_openai_base_url(req.explicit_base_url).strip()
+        custom_key = (
+            (req.explicit_api_key or "").strip()
+            or os.getenv("OPENAI_API_KEY", "").strip()
+            or "no-key-required"  # local servers don't need auth
+        )
+        if not custom_base:
+            logger.warning(
+                "resolve_provider_client: explicit custom endpoint requested "
+                "but base_url is empty"
+            )
+            return None, None
+        final_model = req.normalized(req.model or req.main_model() or "gpt-4o-mini")
+        client = _plain_client(custom_key, custom_base, _endpoint_headers(req, custom_base))
+        return req.finish(_wrap_for_endpoint(req, client, final_model, custom_base, custom_key), final_model)
+
+    # Try custom first, then API-key providers (Codex excluded here:
+    # falling through to Codex with no model is a stale-constant trap).
+    for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
+        client, default = try_fn()
+        if client is not None:
+            final_model = req.normalized(req.model or default)
+            base_url = str(getattr(client, "base_url", "") or "")
+            # ``client.api_key`` may be a callable (Azure Foundry Entra
+            # bearer provider). Pass empty string for the wrapper-detection
+            # path — wrapping decisions are based on base_url + api_mode.
+            raw_key = getattr(client, "api_key", "")
+            api_key = "" if (callable(raw_key) and not isinstance(raw_key, str)) else str(raw_key or "")
+            return req.finish(_wrap_for_endpoint(req, client, final_model, base_url, api_key), final_model)
+    logger.warning("resolve_provider_client: custom/main requested "
+                   "but no endpoint credentials found")
+    return None, None
+
+
+def _named_custom_key(entry: dict, provider: str) -> str:
+    key = entry.get("api_key", "").strip()
+    key_env = (entry.get("key_env") or entry.get("api_key_env") or "").strip()
+    if not key and key_env:
+        key = os.getenv(key_env, "").strip()
+    key = key or "no-key-required"
+    if key == "no-key-required":
+        logger.warning(
+            "resolve_provider_client: named custom provider %r has no resolvable "
+            "api_key — request will be sent with placeholder no-key-required "
+            "and will 401 on auth-required endpoints",
+            entry.get("name") or provider,
+        )
+    return key
+
+
+def _resolve_named_custom(req: _ClientRequest) -> Optional[_Resolved]:
+    """Named custom providers (config.yaml providers dict / custom_providers list).
+
+    None when the user declared no provider of that name.
+    """
+    from janus_cli.runtime_provider import _get_named_custom_provider
+    # When the raw requested name is an alias (``kimi`` → ``kimi-coding``)
+    # and the user defined a ``custom_providers`` entry under that alias
+    # name, the custom entry is the intended target — the built-in alias
+    # rewriting would otherwise hijack the request.  Only preferred when
+    # the raw name is an alias (not a canonical provider name) so custom
+    # entries that coincidentally match a canonical provider (e.g. ``openrouter``)
+    # still defer to the built-in per `_get_named_custom_provider`'s guard.
+    entry = None
+    if req.original_provider and req.original_provider != req.provider:
+        entry = _get_named_custom_provider(req.original_provider)
+    if entry is None:
+        entry = _get_named_custom_provider(req.provider)
+    if not entry:
+        return None
+
+    custom_base = entry.get("base_url", "").strip()
+    custom_key = _named_custom_key(entry, req.provider)
+    if not custom_base:
+        logger.warning(
+            "resolve_provider_client: named custom provider %r has no base_url",
+            req.provider)
+        return None, None
+    # An explicit per-task api_mode override (from _resolve_task_provider_model)
+    # wins; otherwise fall back to what the provider entry declared.
+    api_mode = (req.api_mode or entry.get("api_mode") or "").strip()
+    final_model = req.normalized(
+        req.model or entry.get("model") or req.main_model() or _read_main_model() or "gpt-4o-mini"
+    )
+    logger.debug(
+        "resolve_provider_client: named custom provider %r (%s, api_mode=%s)",
+        req.provider, final_model, api_mode or "chat_completions")
+
+    # anthropic_messages: route through the Anthropic Messages API
+    # via AnthropicAuxiliaryClient. Mirrors the anonymous-custom
+    # branch in _try_custom_endpoint(). See #15033.
+    # It talks to the /anthropic surface directly, so the SDK sees the
+    # original URL; only the OpenAI-wire paths need the /v1 equivalent.
+    if api_mode == "anthropic_messages":
+        try:
+            from agent.anthropic_adapter import build_anthropic_client
+            real_client = build_anthropic_client(custom_key, custom_base)
+        except ImportError:
+            logger.warning(
+                "Named custom provider %r declares api_mode="
+                "anthropic_messages but the anthropic SDK is not "
+                "installed — falling back to OpenAI-wire.",
+                req.provider,
+            )
+            client = _plain_client(custom_key, _to_openai_base_url(custom_base), _apply_user_default_headers(None))
+            return req.finish(client, final_model)
+        sync_anthropic = AnthropicAuxiliaryClient(
+            real_client, final_model, custom_key, custom_base, is_oauth=False,
+        )
+        if req.async_mode:
+            return AsyncAnthropicAuxiliaryClient(sync_anthropic), final_model
+        return sync_anthropic, final_model
+
+    client = _plain_client(custom_key, _to_openai_base_url(custom_base), _apply_user_default_headers(None))
+    # codex_responses or inherited auto-detect. _wrap_for_endpoint reads the
+    # request's api_mode (the task-level override), so a codex_responses that
+    # only the provider entry declares is handled here.
+    if api_mode == "codex_responses" and not isinstance(client, CodexAuxiliaryClient):
+        client = CodexAuxiliaryClient(client, final_model)
+    else:
+        client = _wrap_for_endpoint(req, client, final_model, custom_base, custom_key)
+    return req.finish(client, final_model)
+
+
+def _resolve_azure_foundry(req: _ClientRequest) -> _Resolved:
+    """Azure Foundry (delegates to runtime resolver for auth_mode-aware routing).
+
+    The API-key path uses ``resolve_api_key_provider_credentials`` which only
+    knows about the static ``AZURE_FOUNDRY_API_KEY`` env var. That misses two
+    important cases for the ``azure-foundry`` provider:
+
+      1. ``model.auth_mode: entra_id`` — no static key exists; we need
+         a callable bearer-token provider from ``azure_identity_adapter``.
+      2. Non-default ``model.base_url`` (Foundry projects path) — the
+         env-var-only resolver doesn't apply config-yaml-driven URL
+         overrides.
+
+    Delegate to the same runtime resolver the main agent uses so
+    auxiliary tasks (title generation, compression, vision, embedding,
+    session search) inherit the user's full Azure config.
+    """
+    client, default_model = _try_azure_foundry(
+        model=req.model,
+        explicit_api_key=req.explicit_api_key,
+        explicit_base_url=req.explicit_base_url,
+        api_mode=req.api_mode,
+    )
+    if client is None:
+        logger.warning(
+            "resolve_provider_client: azure-foundry requested but "
+            "runtime resolution failed (run: janus doctor for "
+            "diagnostics)"
+        )
+        return None, None
+    return req.finish(client, req.normalized(req.model or default_model))
+
+
+def _resolve_anthropic(req: _ClientRequest) -> _Resolved:
+    client, default_model = _try_anthropic(explicit_api_key=req.explicit_api_key)
+    if client is None:
+        logger.warning("resolve_provider_client: anthropic requested but no Anthropic credentials found")
+        return None, None
+    return req.finish(client, req.normalized(req.model or default_model))
+
+
+def _resolve_direct_provider(req: _ClientRequest, pconfig: Any) -> _Resolved:
+    """A registered provider that authenticates with an API key."""
+    from janus_cli.auth import resolve_api_key_provider_credentials
+
+    provider = req.provider
+    creds = resolve_api_key_provider_credentials(provider)
+    api_key = str(creds.get("api_key", "")).strip()
+    # Honour an explicit api_key override (e.g. from a fallback_model entry
+    # or a custom_providers entry) so callers that pass an explicit
+    # credential can authenticate against endpoints where no built-in
+    # credential is registered for this provider alias.
+    if req.explicit_api_key:
+        api_key = req.explicit_api_key.strip() or api_key
+    if not api_key:
+        tried_sources = list(pconfig.api_key_env_vars)
+        if provider == "copilot":
+            tried_sources.append("gh auth token")
+        logger.debug("resolve_provider_client: provider %s has no API "
+                     "key configured (tried: %s)",
+                     provider, ", ".join(tried_sources))
+        return None, None
+
+    raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
+    base_url = _to_openai_base_url(raw_base_url)
+    # Honour an explicit base_url override from the caller — used when a
+    # fallback_model entry (or custom_providers lookup) routes through a
+    # built-in provider name but targets a user-specified endpoint.
+    if req.explicit_base_url:
+        base_url = _to_openai_base_url(req.explicit_base_url.strip().rstrip("/"))
+
+    final_model = req.normalized(req.model or _get_aux_model_for_provider(provider))
+
+    if provider == "gemini":
+        from agent.gemini_native_adapter import GeminiNativeClient, is_native_gemini_base_url
+
+        if is_native_gemini_base_url(base_url):
+            client = GeminiNativeClient(api_key=api_key, base_url=base_url)
+            logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
+            return req.finish(client, final_model)
+
+    headers = _endpoint_headers(req, base_url)
+    client: Any = OpenAI(api_key=api_key, base_url=base_url,
+                         **({"default_headers": headers} if headers else {}))
+
+    # Copilot GPT-5+ models (except gpt-5-mini) require the Responses
+    # API — they are not accessible via /chat/completions.  Wrap the
+    # plain client in CodexAuxiliaryClient so call_llm() transparently
+    # routes through responses.stream().
+    if provider == "copilot" and final_model and not req.raw_codex:
+        try:
+            from janus_cli.models import _should_use_copilot_responses_api
+            if _should_use_copilot_responses_api(final_model):
+                logger.debug(
+                    "resolve_provider_client: copilot model %s needs "
+                    "Responses API — wrapping with CodexAuxiliaryClient",
+                    final_model)
+                client = CodexAuxiliaryClient(client, final_model)
+        except ImportError:
+            pass
+
+    # Honor api_mode for any API-key provider (e.g. direct OpenAI with
+    # codex-family models).  The copilot-specific wrapping above handles
+    # copilot; this covers the general case (#6800).  Also rewraps
+    # Anthropic-wire endpoints (Kimi Coding Plan api.kimi.com/coding,
+    # /anthropic-suffixed gateways) so named providers like kimi-coding
+    # land on the right transport without needing per-provider branches.
+    client = _wrap_for_endpoint(req, client, final_model, raw_base_url, api_key)
+
+    logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
+    return req.finish(client, final_model)
+
+
+def _resolve_external_process(req: _ClientRequest) -> _Resolved:
+    """A provider that runs as a local program (copilot-acp)."""
+    from janus_cli.auth import resolve_external_process_provider_credentials
+
+    creds = resolve_external_process_provider_credentials(req.provider)
+    final_model = req.normalized(req.model or req.main_model() or _read_main_model())
+    if req.provider != "copilot-acp":
+        logger.warning("resolve_provider_client: external-process provider %s not "
+                       "directly supported", req.provider)
+        return None, None
+
+    api_key = str(creds.get("api_key", "")).strip()
+    base_url = str(creds.get("base_url", "")).strip()
+    command = str(creds.get("command", "")).strip() or None
+    args = list(creds.get("args") or [])
+    if not final_model:
+        logger.warning(
+            "resolve_provider_client: copilot-acp requested but no model "
+            "was provided or configured"
+        )
+        return None, None
+    if not api_key or not base_url:
+        logger.warning(
+            "resolve_provider_client: copilot-acp requested but external "
+            "process credentials are incomplete"
+        )
+        return None, None
+    from agent.copilot_acp_client import CopilotACPClient
+
+    client = CopilotACPClient(
+        api_key=api_key,
+        base_url=base_url,
+        command=command,
+        args=args,
+    )
+    logger.debug("resolve_provider_client: %s (%s)", req.provider, final_model)
+    return req.finish(client, final_model)
+
+
+def _resolve_bedrock(req: _ClientRequest) -> _Resolved:
+    """AWS SDK providers (Bedrock) — use the Anthropic Bedrock client via
+    boto3's credential chain (IAM roles, SSO, env vars, instance metadata)."""
+    try:
+        from agent.bedrock_adapter import has_aws_credentials, resolve_bedrock_region
+        from agent.anthropic_adapter import build_anthropic_bedrock_client
+    except ImportError:
+        logger.warning("resolve_provider_client: bedrock requested but "
+                       "boto3 or anthropic SDK not installed")
+        return None, None
+
+    if not has_aws_credentials():
+        logger.debug("resolve_provider_client: bedrock requested but "
+                     "no AWS credentials found")
+        return None, None
+
+    region = resolve_bedrock_region()
+    final_model = req.normalized(req.model or "anthropic.claude-haiku-4-5-20251001-v1:0")
+    try:
+        real_client = build_anthropic_bedrock_client(region)
+    except ImportError as exc:
+        logger.warning("resolve_provider_client: cannot create Bedrock "
+                       "client: %s", exc)
+        return None, None
+    client = AnthropicAuxiliaryClient(
+        real_client, final_model, api_key="aws-sdk",
+        base_url=f"https://bedrock-runtime.{region}.amazonaws.com",
+    )
+    logger.debug("resolve_provider_client: bedrock (%s, %s)", final_model, region)
+    return req.finish(client, final_model)
+
+
+def _resolve_registered(req: _ClientRequest) -> _Resolved:
+    """A provider from PROVIDER_REGISTRY, by how it authenticates."""
+    try:
+        from janus_cli.auth import PROVIDER_REGISTRY
+    except ImportError:
+        logger.debug("janus_cli.auth not available for provider %s", req.provider)
+        return None, None
+
+    pconfig = PROVIDER_REGISTRY.get(req.provider)
+    if pconfig is None:
+        logger.warning("resolve_provider_client: unknown provider %r", req.provider)
+        return None, None
+    if pconfig.auth_type == "api_key":
+        return _resolve_anthropic(req) if req.provider == "anthropic" else _resolve_direct_provider(req, pconfig)
+    if pconfig.auth_type == "external_process":
+        return _resolve_external_process(req)
+    if pconfig.auth_type == "aws_sdk":
+        return _resolve_bedrock(req)
+    if pconfig.auth_type in {"oauth_device_code", "oauth_external"}:
+        # openai-codex and xai-oauth never get here; they have their own route.
+        logger.warning("resolve_provider_client: OAuth provider %s not "
+                       "directly supported, try 'auto'", req.provider)
+        return None, None
+    logger.warning("resolve_provider_client: unhandled auth_type %s for %s",
+                   pconfig.auth_type, req.provider)
+    return None, None
+
+
+# Names that win over a custom provider the user gave the same name.
+_OWN_ROUTES = {
+    "auto": _resolve_auto_request,
+    "openrouter": _resolve_openrouter,
+    "openai-codex": _resolve_openai_codex,
+    "xai-oauth": _resolve_xai_oauth,
+    "custom": _resolve_custom,
+}
+
+
 def resolve_provider_client(
     provider: str,
     model: str = None,
@@ -3067,8 +3611,8 @@ def resolve_provider_client(
     # Preserve the original provider name before alias normalization so a
     # user-declared ``custom_providers`` entry whose name coincidentally
     # matches a built-in alias (e.g. user names their custom provider "kimi"
-    # which aliases to "kimi-coding") is still reachable via the named-custom
-    # branch below.
+    # which aliases to "kimi-coding") is still reachable via
+    # _resolve_named_custom.
     original_provider = (provider or "").strip().lower()
     # Normalise aliases
     provider = _normalize_aux_provider(provider)
@@ -3101,558 +3645,24 @@ def resolve_provider_client(
     if not model:
         model = _get_aux_model_for_provider(provider) or _read_main_model() or model
 
-    def _needs_codex_wrap(client_obj, base_url_str: str, model_str: str) -> bool:
-        """Decide if a plain OpenAI client should be wrapped for Responses API.
-
-        Returns True when api_mode is explicitly "codex_responses", or when
-        auto-detection (api.openai.com + codex-family model) suggests it.
-        Already-wrapped clients (CodexAuxiliaryClient) are skipped.
-        """
-        if isinstance(client_obj, CodexAuxiliaryClient):
-            return False
-        if raw_codex:
-            return False
-        if api_mode == "codex_responses":
-            return True
-        # Auto-detect: api.openai.com + codex model name pattern
-        if api_mode and api_mode != "codex_responses":
-            return False  # explicit non-codex mode
-        if base_url_hostname(base_url_str) == "api.openai.com":
-            model_lower = (model_str or "").lower()
-            if "codex" in model_lower:
-                return True
-        return False
-
-    def _wrap_if_needed(client_obj, final_model_str: str, base_url_str: str = "",
-                        api_key_str: str = ""):
-        """Wrap a plain OpenAI client in the correct transport adapter.
-
-        Handles two cases:
-        - ``CodexAuxiliaryClient`` when the endpoint needs the Responses API
-          (explicit ``api_mode=codex_responses`` or api.openai.com + codex
-          model name).
-        - ``AnthropicAuxiliaryClient`` when the endpoint speaks Anthropic
-          Messages (explicit ``api_mode=anthropic_messages``, any ``/anthropic``
-          suffix, ``api.kimi.com/coding``, or ``api.anthropic.com``).
-
-        Clients that are already specialized wrappers pass through unchanged.
-        """
-        if _needs_codex_wrap(client_obj, base_url_str, final_model_str):
-            logger.debug(
-                "resolve_provider_client: wrapping client in CodexAuxiliaryClient "
-                "(api_mode=%s, model=%s, base_url=%s)",
-                api_mode or "auto-detected", final_model_str,
-                base_url_str[:60] if base_url_str else "")
-            return CodexAuxiliaryClient(client_obj, final_model_str)
-        # Anthropic-wire endpoints: rewrap plain OpenAI clients so
-        # chat.completions.create() is translated to /v1/messages.
-        return _maybe_wrap_anthropic(
-            client_obj, final_model_str, api_key_str, base_url_str, api_mode,
-        )
-
-    # ── Auto: try all providers in priority order ────────────────────
-    if provider == "auto":
-        client, resolved = _resolve_auto(main_runtime=main_runtime)
-        if client is None:
-            return None, None
-        # When auto-detection lands on a non-OpenRouter provider (e.g. a
-        # local server), an OpenRouter-formatted model override like
-        # "google/gemini-3-flash-preview" won't work.  Drop it and use
-        # the provider's own default model instead.
-        if model and "/" in model and resolved and "/" not in resolved:
-            logger.debug(
-                "Dropping OpenRouter-format model %r for non-OpenRouter "
-                "auxiliary provider (using %r instead)", model, resolved)
-            model = None
-        final_model = model or resolved
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    # ── OpenRouter ───────────────────────────────────────────
-    if provider == "openrouter":
-        client, default = _try_openrouter(explicit_api_key=explicit_api_key)
-        if client is None:
-            logger.warning(
-                "resolve_provider_client: openrouter requested but %s",
-                _describe_openrouter_unavailable(),
-            )
-            return None, None
-        final_model = _normalize_resolved_model(model or default, provider)
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    # ── OpenAI Codex (OAuth → Responses API) ─────────────────────────
-    if provider == "openai-codex":
-        if not model:
-            logger.warning(
-                "resolve_provider_client: openai-codex requested without a "
-                "model; pass model explicitly (e.g. model.model in config.yaml "
-                "or auxiliary.<task>.model for per-task aux routing)."
-            )
-            return None, None
-        if raw_codex:
-            # Return the raw OpenAI client for callers that need direct
-            # access to responses.stream() (e.g., the main agent loop).
-            codex_token = _read_codex_access_token()
-            if not codex_token:
-                logger.warning("resolve_provider_client: openai-codex requested "
-                               "but no Codex OAuth token found (run: janus model)")
-                return None, None
-            final_model = _normalize_resolved_model(model, provider)
-            raw_client = OpenAI(
-                api_key=codex_token,
-                base_url=_CODEX_AUX_BASE_URL,
-                default_headers=_codex_cloudflare_headers(codex_token),
-            )
-            return (raw_client, final_model)
-        # Standard path: wrap in CodexAuxiliaryClient adapter
-        client, default = _build_codex_client(model)
-        if client is None:
-            logger.warning("resolve_provider_client: openai-codex requested "
-                           "but no Codex OAuth token found (run: janus model)")
-            return None, None
-        final_model = _normalize_resolved_model(model or default, provider)
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    # ── xAI Grok OAuth (loopback PKCE → Responses API) ───────────────
-    # Without this branch, an xai-oauth main provider falls through to the
-    # generic ``oauth_external`` arm below and returns ``(None, None)``,
-    # silently re-routing every auxiliary task (compression, web extract,
-    # session search, curator, etc.) to whatever Step-2 fallback the user
-    # has configured.  Users on xAI Grok OAuth would then see surprise
-    # OpenRouter bills for side tasks they thought were running on
-    # their xAI subscription.
-    if provider == "xai-oauth":
-        client, default = _build_xai_oauth_aux_client(model)
-        if client is None:
-            logger.warning(
-                "resolve_provider_client: xai-oauth requested but no xAI "
-                "OAuth token found (run: janus model -> xAI Grok OAuth — SuperGrok / Premium+)"
-            )
-            return None, None
-        final_model = _normalize_resolved_model(model or default, provider)
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    # ── Custom endpoint (OPENAI_BASE_URL + OPENAI_API_KEY) ───────────
-    if provider == "custom":
-        if explicit_base_url:
-            custom_base = _to_openai_base_url(explicit_base_url).strip()
-            custom_key = (
-                (explicit_api_key or "").strip()
-                or os.getenv("OPENAI_API_KEY", "").strip()
-                or "no-key-required"  # local servers don't need auth
-            )
-            if not custom_base:
-                logger.warning(
-                    "resolve_provider_client: explicit custom endpoint requested "
-                    "but base_url is empty"
-                )
-                return None, None
-            final_model = _normalize_resolved_model(
-                model or (main_runtime.get("model") if main_runtime else None) or "gpt-4o-mini",
-                provider,
-            )
-            extra = {}
-            _clean_base, _dq = _extract_url_query_params(custom_base)
-            if _dq:
-                extra["default_query"] = _dq
-            if base_url_host_matches(custom_base, "api.kimi.com"):
-                extra["default_headers"] = {"User-Agent": "claude-code/0.1.0"}
-            elif base_url_host_matches(custom_base, "api.githubcopilot.com"):
-                from janus_cli.copilot_auth import copilot_request_headers
-                extra["default_headers"] = copilot_request_headers(
-                    is_agent_turn=True, is_vision=is_vision
-                )
-            elif base_url_host_matches(custom_base, "integrate.api.nvidia.com"):
-                extra["default_headers"] = build_nvidia_nim_headers(custom_base)
-            else:
-                # Fall back to profile.default_headers for providers that
-                # declare client-level attribution headers on their profile.
-                try:
-                    from providers import get_provider_profile as _gpf_custom
-                    _ph_custom = _gpf_custom(provider)
-                    if _ph_custom and _ph_custom.default_headers:
-                        extra["default_headers"] = dict(_ph_custom.default_headers)
-                except Exception:
-                    pass
-            _merged_custom = _apply_user_default_headers(extra.get("default_headers"))
-            if _merged_custom:
-                extra["default_headers"] = _merged_custom
-            client = OpenAI(api_key=custom_key, base_url=_clean_base, **extra)
-            client = _wrap_if_needed(client, final_model, custom_base, custom_key)
-            return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                    else (client, final_model))
-        # Try custom first, then API-key providers (Codex excluded here:
-        # falling through to Codex with no model is a stale-constant trap).
-        for try_fn in (_try_custom_endpoint, _resolve_api_key_provider):
-            client, default = try_fn()
-            if client is not None:
-                final_model = _normalize_resolved_model(model or default, provider)
-                _cbase = str(getattr(client, "base_url", "") or "")
-                # ``client.api_key`` may be a callable (Azure Foundry Entra
-                # bearer provider). Pass empty string for the wrapper-detection
-                # path — wrapping decisions are based on base_url + api_mode.
-                _raw_ckey = getattr(client, "api_key", "")
-                _ckey = "" if (callable(_raw_ckey) and not isinstance(_raw_ckey, str)) else str(_raw_ckey or "")
-                client = _wrap_if_needed(client, final_model, _cbase, _ckey)
-                return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                        else (client, final_model))
-        logger.warning("resolve_provider_client: custom/main requested "
-                       "but no endpoint credentials found")
-        return None, None
-
-    # ── Named custom providers (config.yaml providers dict / custom_providers list) ───
+    req = _ClientRequest(
+        provider=provider, original_provider=original_provider, model=model,
+        async_mode=async_mode, raw_codex=raw_codex,
+        explicit_base_url=explicit_base_url, explicit_api_key=explicit_api_key,
+        api_mode=api_mode, main_runtime=main_runtime, is_vision=is_vision,
+    )
+    own_route = _OWN_ROUTES.get(provider)
+    if own_route is not None:
+        return own_route(req)
     try:
-        from janus_cli.runtime_provider import _get_named_custom_provider
-        # When the raw requested name is an alias (``kimi`` → ``kimi-coding``)
-        # and the user defined a ``custom_providers`` entry under that alias
-        # name, the custom entry is the intended target — the built-in alias
-        # rewriting would otherwise hijack the request.  Only preferred when
-        # the raw name is an alias (not a canonical provider name) so custom
-        # entries that coincidentally match a canonical provider (e.g. ``openrouter``)
-        # still defer to the built-in per `_get_named_custom_provider`'s guard.
-        custom_entry = None
-        if original_provider and original_provider != provider:
-            custom_entry = _get_named_custom_provider(original_provider)
-        if custom_entry is None:
-            custom_entry = _get_named_custom_provider(provider)
-        if custom_entry:
-            custom_base = custom_entry.get("base_url", "").strip()
-            custom_key = custom_entry.get("api_key", "").strip()
-            custom_key_env = (custom_entry.get("key_env") or custom_entry.get("api_key_env") or "").strip()
-            if not custom_key and custom_key_env:
-                custom_key = os.getenv(custom_key_env, "").strip()
-            custom_key = custom_key or "no-key-required"
-            if custom_key == "no-key-required":
-                logger.warning(
-                    "resolve_provider_client: named custom provider %r has no resolvable "
-                    "api_key — request will be sent with placeholder no-key-required "
-                    "and will 401 on auth-required endpoints",
-                    custom_entry.get("name") or provider,
-                )
-            # An explicit per-task api_mode override (from _resolve_task_provider_model)
-            # wins; otherwise fall back to what the provider entry declared.
-            entry_api_mode = (api_mode or custom_entry.get("api_mode") or "").strip()
-            if custom_base:
-                final_model = _normalize_resolved_model(
-                    model
-                    or custom_entry.get("model")
-                    or (main_runtime.get("model") if main_runtime else None)
-                    or _read_main_model()
-                    or "gpt-4o-mini",
-                    provider,
-                )
-                # anthropic_messages talks to the /anthropic surface directly;
-                # OpenAI-wire paths (chat_completions / codex_responses) need the
-                # /v1 equivalent.  Rewrite only on the OpenAI-wire path so the
-                # Anthropic fallback SDK still sees the original URL.
-                if entry_api_mode == "anthropic_messages":
-                    openai_base = custom_base
-                    raw_base_for_wrap = custom_base
-                else:
-                    openai_base = _to_openai_base_url(custom_base)
-                    raw_base_for_wrap = custom_base
-                _clean_base2, _dq2 = _extract_url_query_params(openai_base)
-                _extra2 = {"default_query": _dq2} if _dq2 else {}
-                _headers2 = _apply_user_default_headers(_extra2.get("default_headers"))
-                if _headers2:
-                    _extra2["default_headers"] = _headers2
-                logger.debug(
-                    "resolve_provider_client: named custom provider %r (%s, api_mode=%s)",
-                    provider, final_model, entry_api_mode or "chat_completions")
-                # anthropic_messages: route through the Anthropic Messages API
-                # via AnthropicAuxiliaryClient. Mirrors the anonymous-custom
-                # branch in _try_custom_endpoint(). See #15033.
-                if entry_api_mode == "anthropic_messages":
-                    try:
-                        from agent.anthropic_adapter import build_anthropic_client
-                        real_client = build_anthropic_client(custom_key, custom_base)
-                    except ImportError:
-                        logger.warning(
-                            "Named custom provider %r declares api_mode="
-                            "anthropic_messages but the anthropic SDK is not "
-                            "installed — falling back to OpenAI-wire.",
-                            provider,
-                        )
-                        # Fallback went OpenAI-wire after all — redo the query
-                        # extraction against the rewritten /v1 URL.
-                        _fallback_base = _to_openai_base_url(custom_base)
-                        _fb_clean, _fb_dq = _extract_url_query_params(_fallback_base)
-                        _fb_extra = {"default_query": _fb_dq} if _fb_dq else {}
-                        _fb_headers = _apply_user_default_headers(_fb_extra.get("default_headers"))
-                        if _fb_headers:
-                            _fb_extra["default_headers"] = _fb_headers
-                        client = OpenAI(api_key=custom_key, base_url=_fb_clean, **_fb_extra)
-                        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                                else (client, final_model))
-                    sync_anthropic = AnthropicAuxiliaryClient(
-                        real_client, final_model, custom_key, custom_base, is_oauth=False,
-                    )
-                    if async_mode:
-                        return AsyncAnthropicAuxiliaryClient(sync_anthropic), final_model
-                    return sync_anthropic, final_model
-                client = OpenAI(api_key=custom_key, base_url=_clean_base2, **_extra2)
-                # codex_responses or inherited auto-detect (via _wrap_if_needed).
-                # _wrap_if_needed reads the closed-over `api_mode` (the task-level
-                # override). Named-provider entry api_mode=codex_responses also
-                # flows through here.
-                if entry_api_mode == "codex_responses" and not isinstance(
-                    client, CodexAuxiliaryClient
-                ):
-                    client = CodexAuxiliaryClient(client, final_model)
-                else:
-                    client = _wrap_if_needed(client, final_model, raw_base_for_wrap, custom_key)
-                return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                        else (client, final_model))
-            logger.warning(
-                "resolve_provider_client: named custom provider %r has no base_url",
-                provider)
-            return None, None
+        named = _resolve_named_custom(req)
     except ImportError:
-        pass
-
-    # ── Azure Foundry (delegates to runtime resolver for auth_mode-aware routing) ─
-    #
-    # The generic PROVIDER_REGISTRY path below uses
-    # ``resolve_api_key_provider_credentials`` which only knows about the
-    # static ``AZURE_FOUNDRY_API_KEY`` env var. That misses two important
-    # cases for the ``azure-foundry`` provider:
-    #
-    #   1. ``model.auth_mode: entra_id`` — no static key exists; we need
-    #      a callable bearer-token provider from ``azure_identity_adapter``.
-    #   2. Non-default ``model.base_url`` (Foundry projects path) — the
-    #      env-var-only resolver doesn't apply config-yaml-driven URL
-    #      overrides.
-    #
-    # Delegate to the same runtime resolver the main agent uses so
-    # auxiliary tasks (title generation, compression, vision, embedding,
-    # session search) inherit the user's full Azure config.
+        named = None
+    if named is not None:
+        return named
     if provider == "azure-foundry":
-        client, default_model = _try_azure_foundry(
-            model=model,
-            explicit_api_key=explicit_api_key,
-            explicit_base_url=explicit_base_url,
-            api_mode=api_mode,
-        )
-        if client is None:
-            logger.warning(
-                "resolve_provider_client: azure-foundry requested but "
-                "runtime resolution failed (run: janus doctor for "
-                "diagnostics)"
-            )
-            return None, None
-        final_model = _normalize_resolved_model(model or default_model, provider)
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    # ── API-key providers from PROVIDER_REGISTRY ─────────────────────
-    try:
-        from janus_cli.auth import (
-            PROVIDER_REGISTRY,
-            resolve_api_key_provider_credentials,
-            resolve_external_process_provider_credentials,
-        )
-    except ImportError:
-        logger.debug("janus_cli.auth not available for provider %s", provider)
-        return None, None
-
-    pconfig = PROVIDER_REGISTRY.get(provider)
-    if pconfig is None:
-        logger.warning("resolve_provider_client: unknown provider %r", provider)
-        return None, None
-
-    if pconfig.auth_type == "api_key":
-        if provider == "anthropic":
-            client, default_model = _try_anthropic(explicit_api_key=explicit_api_key)
-            if client is None:
-                logger.warning("resolve_provider_client: anthropic requested but no Anthropic credentials found")
-                return None, None
-            final_model = _normalize_resolved_model(model or default_model, provider)
-            return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode else (client, final_model))
-
-        creds = resolve_api_key_provider_credentials(provider)
-        api_key = str(creds.get("api_key", "")).strip()
-        # Honour an explicit api_key override (e.g. from a fallback_model entry
-        # or a custom_providers entry) so callers that pass an explicit
-        # credential can authenticate against endpoints where no built-in
-        # credential is registered for this provider alias.
-        if explicit_api_key:
-            api_key = explicit_api_key.strip() or api_key
-        if not api_key:
-            tried_sources = list(pconfig.api_key_env_vars)
-            if provider == "copilot":
-                tried_sources.append("gh auth token")
-            logger.debug("resolve_provider_client: provider %s has no API "
-                         "key configured (tried: %s)",
-                         provider, ", ".join(tried_sources))
-            return None, None
-
-        raw_base_url = str(creds.get("base_url", "")).strip().rstrip("/") or pconfig.inference_base_url
-        base_url = _to_openai_base_url(raw_base_url)
-        # Honour an explicit base_url override from the caller — used when a
-        # fallback_model entry (or custom_providers lookup) routes through a
-        # built-in provider name but targets a user-specified endpoint.
-        if explicit_base_url:
-            base_url = _to_openai_base_url(explicit_base_url.strip().rstrip("/"))
-
-        default_model = _get_aux_model_for_provider(provider)
-        final_model = _normalize_resolved_model(model or default_model, provider)
-
-        if provider == "gemini":
-            from agent.gemini_native_adapter import GeminiNativeClient, is_native_gemini_base_url
-
-            if is_native_gemini_base_url(base_url):
-                client = GeminiNativeClient(api_key=api_key, base_url=base_url)
-                logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
-                return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                        else (client, final_model))
-
-        # Provider-specific headers
-        headers = {}
-        if base_url_host_matches(base_url, "api.kimi.com"):
-            headers["User-Agent"] = "claude-code/0.1.0"
-        elif base_url_host_matches(base_url, "api.githubcopilot.com"):
-            from janus_cli.copilot_auth import copilot_request_headers
-
-            headers.update(copilot_request_headers(
-                is_agent_turn=True, is_vision=is_vision
-            ))
-        elif base_url_host_matches(base_url, "integrate.api.nvidia.com"):
-            headers.update(build_nvidia_nim_headers(base_url))
-        else:
-            # Fall back to profile.default_headers for providers that declare
-            # client-level attribution headers on their profile (e.g. GMI
-            # User-Agent for traffic identification).
-            try:
-                from providers import get_provider_profile as _gpf_main
-                _ph_main = _gpf_main(provider)
-                if _ph_main and _ph_main.default_headers:
-                    headers.update(_ph_main.default_headers)
-            except Exception:
-                pass
-        _merged_main = _apply_user_default_headers(headers)
-        if _merged_main:
-            headers = _merged_main
-        client = OpenAI(api_key=api_key, base_url=base_url,
-                        **({"default_headers": headers} if headers else {}))
-
-        # Copilot GPT-5+ models (except gpt-5-mini) require the Responses
-        # API — they are not accessible via /chat/completions.  Wrap the
-        # plain client in CodexAuxiliaryClient so call_llm() transparently
-        # routes through responses.stream().
-        if provider == "copilot" and final_model and not raw_codex:
-            try:
-                from janus_cli.models import _should_use_copilot_responses_api
-                if _should_use_copilot_responses_api(final_model):
-                    logger.debug(
-                        "resolve_provider_client: copilot model %s needs "
-                        "Responses API — wrapping with CodexAuxiliaryClient",
-                        final_model)
-                    client = CodexAuxiliaryClient(client, final_model)
-            except ImportError:
-                pass
-
-        # Honor api_mode for any API-key provider (e.g. direct OpenAI with
-        # codex-family models).  The copilot-specific wrapping above handles
-        # copilot; this covers the general case (#6800).  Also rewraps
-        # Anthropic-wire endpoints (Kimi Coding Plan api.kimi.com/coding,
-        # /anthropic-suffixed gateways) so named providers like kimi-coding
-        # land on the right transport without needing per-provider branches.
-        client = _wrap_if_needed(client, final_model, raw_base_url, api_key)
-
-        logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    if pconfig.auth_type == "external_process":
-        creds = resolve_external_process_provider_credentials(provider)
-        final_model = _normalize_resolved_model(
-            model
-            or (main_runtime.get("model") if main_runtime else None)
-            or _read_main_model(),
-            provider,
-        )
-        if provider == "copilot-acp":
-            api_key = str(creds.get("api_key", "")).strip()
-            base_url = str(creds.get("base_url", "")).strip()
-            command = str(creds.get("command", "")).strip() or None
-            args = list(creds.get("args") or [])
-            if not final_model:
-                logger.warning(
-                    "resolve_provider_client: copilot-acp requested but no model "
-                    "was provided or configured"
-                )
-                return None, None
-            if not api_key or not base_url:
-                logger.warning(
-                    "resolve_provider_client: copilot-acp requested but external "
-                    "process credentials are incomplete"
-                )
-                return None, None
-            from agent.copilot_acp_client import CopilotACPClient
-
-            client = CopilotACPClient(
-                api_key=api_key,
-                base_url=base_url,
-                command=command,
-                args=args,
-            )
-            logger.debug("resolve_provider_client: %s (%s)", provider, final_model)
-            return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                    else (client, final_model))
-        logger.warning("resolve_provider_client: external-process provider %s not "
-                       "directly supported", provider)
-        return None, None
-
-    elif pconfig.auth_type == "aws_sdk":
-        # AWS SDK providers (Bedrock) — use the Anthropic Bedrock client via
-        # boto3's credential chain (IAM roles, SSO, env vars, instance metadata).
-        try:
-            from agent.bedrock_adapter import has_aws_credentials, resolve_bedrock_region
-            from agent.anthropic_adapter import build_anthropic_bedrock_client
-        except ImportError:
-            logger.warning("resolve_provider_client: bedrock requested but "
-                           "boto3 or anthropic SDK not installed")
-            return None, None
-
-        if not has_aws_credentials():
-            logger.debug("resolve_provider_client: bedrock requested but "
-                         "no AWS credentials found")
-            return None, None
-
-        region = resolve_bedrock_region()
-        default_model = "anthropic.claude-haiku-4-5-20251001-v1:0"
-        final_model = _normalize_resolved_model(model or default_model, provider)
-        try:
-            real_client = build_anthropic_bedrock_client(region)
-        except ImportError as exc:
-            logger.warning("resolve_provider_client: cannot create Bedrock "
-                           "client: %s", exc)
-            return None, None
-        client = AnthropicAuxiliaryClient(
-            real_client, final_model, api_key="aws-sdk",
-            base_url=f"https://bedrock-runtime.{region}.amazonaws.com",
-        )
-        logger.debug("resolve_provider_client: bedrock (%s, %s)", final_model, region)
-        return (_to_async_client(client, final_model, is_vision=is_vision) if async_mode
-                else (client, final_model))
-
-    elif pconfig.auth_type in {"oauth_device_code", "oauth_external"}:
-        # OAuth providers — route through their specific try functions
-        if provider == "openai-codex":
-            return resolve_provider_client("openai-codex", model, async_mode)
-        if provider == "xai-oauth":
-            return resolve_provider_client("xai-oauth", model, async_mode)
-        # Other OAuth providers not directly supported
-        logger.warning("resolve_provider_client: OAuth provider %s not "
-                       "directly supported, try 'auto'", provider)
-        return None, None
-
-    logger.warning("resolve_provider_client: unhandled auth_type %s for %s",
-                   pconfig.auth_type, provider)
-    return None, None
+        return _resolve_azure_foundry(req)
+    return _resolve_registered(req)
 
 
 # ── Public API ──────────────────────────────────────────────────────────────
