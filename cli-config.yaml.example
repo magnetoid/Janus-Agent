@@ -650,6 +650,10 @@ agent:
   # Options: "xhigh" (max), "high", "medium", "low", "minimal", "none" (disable)
   reasoning_effort: "medium"
   
+  # ChatGPT login (openai-codex) only: think one step harder after a failed
+  # completion check (rest of the turn) or a repeated error (next step).
+  # reasoning_auto_raise: false
+  
   # Predefined personalities (use with /personality command)
   personalities:
     helpful: "You are a helpful, friendly AI assistant."

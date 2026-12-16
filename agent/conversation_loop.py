@@ -56,6 +56,7 @@ from agent.model_metadata import (
 )
 from agent.process_bootstrap import _install_safe_stdio
 from agent.prompt_caching import apply_anthropic_cache_control
+from agent.reasoning_raise import TURN, end_step, raise_effort
 from agent.retry_utils import jittered_backoff
 from agent.trajectory import has_incomplete_scratchpad
 from agent.usage_pricing import estimate_usage_cost, normalize_usage
@@ -3240,6 +3241,7 @@ def _reset_for_turn(agent, stream_callback, task_id) -> tuple:
     agent._unicode_sanitization_passes = 0
     agent._tool_guardrails.reset_for_turn()
     agent._tool_guardrail_halt_decision = None
+    agent._reasoning_raised = None
     # True until the server rejects an image_url content part with an error
     # like "Only 'text' content type is supported."  Set to False on first
     # rejection and kept False for the rest of the session so we never re-send
@@ -5111,6 +5113,7 @@ def _handle_reply(agent, turn: _Turn, call: _Call):
         agent._invalid_json_retries = 0
 
         _record_tool_call_message(agent, assistant_message, call.finish_reason, turn.messages)
+        end_step(agent)
         agent._execute_tool_calls(assistant_message, turn.messages, turn.task_id, turn.api_call_count)
 
         if agent._tool_guardrail_halt_decision is not None:
@@ -5241,6 +5244,7 @@ def _handle_reply(agent, turn: _Turn, call: _Call):
             turn.unsent_check = {"role": "user", "content": _check}
             turn.messages.append(turn.unsent_check)
             turn.completion_gate.send_back(final_msg, turn.final_response)
+            raise_effort(agent, TURN, "failed completion check")
             turn.final_response = None
             agent._session_messages = turn.messages
             return _AGAIN

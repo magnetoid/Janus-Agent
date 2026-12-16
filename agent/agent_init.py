@@ -163,6 +163,8 @@ def _init_state(agent) -> None:
     agent._executing_tools = False
     agent._tool_guardrails = ToolCallGuardrailController()
     agent._tool_guardrail_halt_decision: ToolGuardrailDecision | None = None
+    agent._reasoning_auto_raise = False  # agent.reasoning_auto_raise
+    agent._reasoning_raised: str | None = None  # see agent.reasoning_raise
 
     # Interrupt mechanism for breaking out of tool loops
     agent._interrupt_requested = False
@@ -1151,6 +1153,7 @@ def _init_agent_settings(agent, cfg: dict) -> None:
     if not isinstance(_agent_section, dict):
         _agent_section = {}
     agent._tool_use_enforcement = _agent_section.get("tool_use_enforcement", "auto")
+    agent._reasoning_auto_raise = _is_true(_agent_section.get("reasoning_auto_raise"))
 
     # Universal task-completion guidance toggle.  Default True.  Surfaced
     # as a separate flag from tool_use_enforcement because the guidance
