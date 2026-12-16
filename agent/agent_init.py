@@ -425,6 +425,7 @@ def _init_prompt_caching(agent) -> None:
     # 1h tier costs 2x on write vs 1.25x for 5m, but amortizes across long
     # sessions with >5-minute pauses between turns (#14971).
     agent._cache_ttl = "5m"
+    agent._codex_system_prompt_as_message = False
     try:
         from janus_cli.config import load_config as _load_pc_cfg
 
@@ -432,6 +433,7 @@ def _init_prompt_caching(agent) -> None:
         _ttl = _pc_cfg.get("cache_ttl", "5m")
         if _ttl in {"5m", "1h"}:
             agent._cache_ttl = _ttl
+        agent._codex_system_prompt_as_message = _is_true(_pc_cfg.get("codex_system_prompt"))
     except Exception:
         pass
 

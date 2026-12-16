@@ -436,6 +436,9 @@ compression:
 #
 prompt_caching:
   cache_ttl: "5m" # use "1h" for long sessions with pauses between turns
+  # ChatGPT login (openai-codex) only: send the system prompt as the first
+  # message, so the backend reports it as cached. Takes effect in new sessions.
+  codex_system_prompt: false
 
 # =============================================================================
 # Auxiliary Models (Advanced — Experimental)
