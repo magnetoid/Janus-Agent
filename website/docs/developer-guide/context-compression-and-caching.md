@@ -370,6 +370,17 @@ The CLI shows caching status at startup:
 💾 Prompt caching: ENABLED (Claude via OpenRouter, 5m TTL)
 ```
 
+### System Prompt Caching on the ChatGPT Login
+
+The ChatGPT login (`openai-codex`) caches the conversation by itself, but never reports the `instructions` field, where Janus puts the system prompt, as cached. With this setting Janus sends the system prompt as the first (`developer`) message instead, and the backend reports it as cached:
+
+```yaml
+prompt_caching:
+  codex_system_prompt: true   # default: false
+```
+
+It is off by default: whether this saves time or ChatGPT quota is not known, and the model may follow the prompt slightly differently. It applies to new sessions and has no effect on other providers.
+
 
 ## Context Pressure Warnings
 

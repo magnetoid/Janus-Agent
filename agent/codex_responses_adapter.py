@@ -699,7 +699,7 @@ def _preflight_codex_input_items(raw_items: Any) -> List[Dict[str, Any]]:
             continue
 
         role = item.get("role")
-        if role in {"user", "assistant"}:
+        if role in {"user", "assistant", "developer"}:
             content = item.get("content", "")
             if content is None:
                 content = ""

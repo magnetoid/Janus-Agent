@@ -1355,8 +1355,12 @@ DEFAULT_CONFIG = {
 
     # Anthropic prompt caching (Claude via OpenRouter or native Anthropic API).
     # cache_ttl must be "5m" or "1h" (Anthropic-supported tiers); other values are ignored.
+    # codex_system_prompt: ChatGPT login (openai-codex) only. Sends the system
+    # prompt as the first message instead of in the ``instructions`` field,
+    # which that backend never reports as cached.
     "prompt_caching": {
         "cache_ttl": "5m",
+        "codex_system_prompt": False,
     },
 
     # OpenRouter-specific settings.

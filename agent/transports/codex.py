@@ -10,6 +10,10 @@ from typing import Any, Dict, List, Optional
 from agent.transports.base import ProviderTransport
 from agent.transports.types import NormalizedResponse, ToolCall
 
+# Sent as ``instructions`` (the backend requires the field) when the system
+# prompt itself is the first input message.
+SYSTEM_PROMPT_POINTER = "Follow the instructions in the first developer message."
+
 
 class ResponsesApiTransport(ProviderTransport):
     """Transport for api_mode='codex_responses'.
@@ -80,6 +84,8 @@ class ResponsesApiTransport(ProviderTransport):
             base_url_hostname: str | None — hostname for backend detection
             is_github_responses: bool — Copilot/GitHub models backend
             is_codex_backend: bool — chatgpt.com/backend-api/codex
+            system_prompt_as_message: bool — codex backend only: send the
+                system prompt as the first input message (see below)
             is_xai_responses: bool — xAI/Grok backend
             github_reasoning_extra: dict | None — Copilot reasoning params
         """
@@ -96,6 +102,12 @@ class ResponsesApiTransport(ProviderTransport):
             if messages and messages[0].get("role") == "system":
                 instructions = str(messages[0].get("content") or "").strip()
                 payload_messages = messages[1:]
+        # The Codex backend never reports ``instructions`` as cached, but does
+        # report the same text as cached when it is the first input message.
+        first_message = ""
+        if params.get("system_prompt_as_message") and params.get("is_codex_backend"):
+            first_message = instructions
+            instructions = SYSTEM_PROMPT_POINTER if first_message else ""
         if not instructions:
             instructions = DEFAULT_AGENT_IDENTITY
 
@@ -147,6 +159,8 @@ class ResponsesApiTransport(ProviderTransport):
             ),
             "store": False,
         }
+        if first_message:
+            kwargs["input"].insert(0, {"role": "developer", "content": first_message})
         if response_tools:
             kwargs["tools"] = response_tools
             kwargs["tool_choice"] = "auto"
