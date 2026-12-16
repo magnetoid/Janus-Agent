@@ -1107,6 +1107,21 @@ You can also change the reasoning effort at runtime with the `/reasoning` comman
 /reasoning hide      # Hide model thinking
 ```
 
+### Think harder after trouble
+
+On the ChatGPT login (`openai-codex`), Janus can raise the effort by one step only when something went wrong:
+
+```yaml
+agent:
+  reasoning_effort: "low"
+  reasoning_auto_raise: true   # default: false
+```
+
+- A failed [completion check](/user-guide/features/checked-work) raises it for the rest of the turn.
+- A repeated error (the same call failing again, or one tool failing several times) raises it for the next step.
+
+`low` becomes `medium` and `medium` becomes `high`. It never goes past `high`, and `none` stays off. Other providers keep the configured level, because changing it there can lose the prompt cache.
+
 ## Tool-Use Enforcement
 
 Some models occasionally describe intended actions as text instead of making tool calls ("I would run the tests..." instead of actually calling the terminal). Tool-use enforcement injects system prompt guidance that steers the model back to actually calling tools.

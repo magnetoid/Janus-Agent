@@ -957,6 +957,11 @@ DEFAULT_CONFIG = {
         # turn, instead of ending the turn.  0 = end the turn (default).
         "auto_recovery_cycles": 0,
         "service_tier": "",
+        # ChatGPT login (openai-codex) only: think one step harder than
+        # reasoning_effort after trouble. A failed completion check raises it
+        # for the rest of the turn, a repeated error for the next step.
+        # Never past "high"; "none" stays off.
+        "reasoning_auto_raise": False,
         # Tool-use enforcement: injects system prompt guidance that tells the
         # model to actually call tools instead of describing intended actions.
         # Values: "auto" (default — applies to gpt/codex models), true/false
