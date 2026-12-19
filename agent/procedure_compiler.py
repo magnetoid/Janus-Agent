@@ -62,7 +62,8 @@ def _blocked_by_archive(target: str) -> Optional[str]:
             return f"proposal {rec.get('id')} is pending"
         if status == "rejected":
             try:
-                ts = datetime.fromisoformat(str(rec.get("ts")))
+                # updated_at is set when the status changes; ts is when it was proposed.
+                ts = datetime.fromisoformat(str(rec.get("updated_at") or rec.get("ts")))
                 ts = ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)
             except ValueError:
                 continue

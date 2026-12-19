@@ -1,5 +1,6 @@
 """The sleep step that compiles the gateway check into a proposal (phase 1)."""
 import json
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
 import pytest
@@ -161,3 +162,11 @@ def test_sleep_cycle_skips_compile_when_off():
     from tools.memory_tool import MemoryStore
     store = MemoryStore(); store.load_from_disk()
     assert sleep.run_sleep_cycle(store, llm_caller=_caller())["compiled"] is None
+
+
+def test_rejection_cooldown_counts_from_the_rejection(on):
+    first = _run()
+    old = (datetime.now(timezone.utc) - timedelta(days=40)).isoformat()
+    si._update(first["proposed"], ts=old)       # proposed long ago ...
+    si.reject(first["proposed"])                # ... rejected just now
+    assert "rejected" in _run()["rejected"]

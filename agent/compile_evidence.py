@@ -32,14 +32,28 @@ def _read_lines(path: Path) -> List[str]:
         return []
 
 
+def _line_stamp(line: str) -> Optional[str]:
+    """"YYYY-MM-DD HH:MM:SS" from a text log line or a JSON one (logging.format: json)."""
+    m = _TS.match(line)
+    if m:
+        return m.group(1)
+    if line.startswith("{"):
+        try:
+            m = _TS.match(str(json.loads(line).get("ts", "")))
+        except (ValueError, AttributeError):
+            return None
+        return m.group(1) if m else None
+    return None
+
+
 def _log_times(lines: List[str]) -> List[datetime]:
     """A timestamp for every line; lines without one inherit the previous line's."""
     out: List[datetime] = []
     last = datetime.min
     for ln in lines:
-        m = _TS.match(ln)
-        if m:
-            last = datetime.strptime(m.group(1), "%Y-%m-%d %H:%M:%S")
+        stamp = _line_stamp(ln)
+        if stamp:
+            last = datetime.strptime(stamp, "%Y-%m-%d %H:%M:%S")
         out.append(last)
     return out
 

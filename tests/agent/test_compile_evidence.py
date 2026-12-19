@@ -26,7 +26,7 @@ DIAG = [
 
 def _home(tmp_path, log=LOG, diag=DIAG):
     logs = tmp_path / "logs"
-    logs.mkdir()
+    logs.mkdir(parents=True)
     (logs / "gateway.log").write_text("\n".join(log) + "\n", encoding="utf-8")
     (logs / "gateway-exit-diag.log").write_text(
         "\n".join(json.dumps(d) for d in diag) + "\n", encoding="utf-8")
@@ -77,3 +77,18 @@ def test_missing_logs_give_no_snapshots(tmp_path):
 
 def test_cap_keeps_newest(tmp_path):
     assert len(gateway_snapshots(_home(tmp_path), max_snapshots=1)) == 1
+
+
+def _as_json(line):
+    ts, rest = line[:23], line[24:]
+    level, rest = rest.split(" ", 1)
+    logger, msg = rest.split(": ", 1)
+    return json.dumps({"ts": ts, "level": level, "logger": logger, "message": msg}, ensure_ascii=False)
+
+
+def test_json_log_format_gives_the_same_moments(tmp_path):
+    text = gateway_snapshots(_home(tmp_path / "t"))
+    js = gateway_snapshots(_home(tmp_path / "j", log=[_as_json(ln) for ln in LOG]))
+    assert [s["at"] for s in js] == [s["at"] for s in text]
+    assert all(_at(s).year == 2026 for s in js)
+    assert [len(s["log_lines"]) for s in js] == [len(s["log_lines"]) for s in text]
