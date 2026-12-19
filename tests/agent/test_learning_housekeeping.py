@@ -199,4 +199,8 @@ def test_an_unreadable_playbook_is_not_overwritten():
 
 
 def test_every_kind_self_improvement_accepts_is_one_something_reads():
-    assert self_improve.ALLOWED_KINDS == ("skill",)
+    # skill: promote() writes it as a draft the skill loader reads.
+    # tool: `janus self-improve show` reads its bundle and runs it once.
+    from janus_cli.main import _show_tool_proposal
+    readers = {"skill": self_improve.promote, "tool": _show_tool_proposal}
+    assert set(self_improve.ALLOWED_KINDS) == set(readers)

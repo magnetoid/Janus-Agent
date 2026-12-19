@@ -128,7 +128,7 @@ def session_with_messages(tmp_path, monkeypatch):
 def _mined(monkeypatch, result):
     seen = []
 
-    def mine(messages, existing_skill_names):
+    def mine(messages, existing_skill_names=None):
         seen.append(messages)
         return result
 
@@ -151,7 +151,7 @@ def test_mine_an_empty_session(skills, session_with_messages, monkeypatch, capsy
 
 @pytest.mark.parametrize("result, shown", [
     ({"error": "no model"}, ["Mining failed: no model"]),
-    ({"written": []}, ["No reusable procedures"]),
+    ({"written": []}, ["No new drafts or enrichment proposals"]),
     ({"written": ["report"], "flagged": [{"path": "bad", "issues": ["no steps", "no name"]}]},
      ["Drafted 1 skill(s)", "• report", "bad — failed verification: no steps; no name"]),
 ])

@@ -2125,6 +2125,13 @@ DEFAULT_CONFIG = {
             # fabricated evidence with extra steps.
             "min_eval_specs": 10,
         },
+        # Procedure compiler (phase 1): during sleep, turn the gateway check into a
+        # read-only Python tool with tests from real logs, checked in Docker, left
+        # as a proposal for `janus self-improve show`. Never applied in phase 1.
+        "compile": {
+            "enabled": False,
+            "sandbox": "docker",  # none = never run the tests, so never propose
+        },
         # Self-improvement governor (agent/self_improvement_governor.py): the
         # consumer of the continual-learning health metrics. It classifies the
         # loop as OK / CAUTION / FROZEN and gates autonomous skill promotion on

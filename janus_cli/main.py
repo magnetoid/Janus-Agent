@@ -16450,6 +16450,70 @@ def _register_delegations_command(subparsers):
     delegations_parser.set_defaults(func=cmd_delegations)
 
 
+def _show_tool_proposal(rec: dict, *, run: bool, timeout: int = 30) -> int:
+    """`janus self-improve show` for a compiled tool: its review, then one live run.
+
+    The live run re-checks the tool, lets Janus run the tool's declared
+    read-only commands and URLs, then runs the tool in a macOS sandbox with no
+    network, no file writes and no new processes (agent.compile_checks.live_run).
+    """
+    import json as _json
+
+    from agent.compile_checks import live_run
+    from janus_constants import get_janus_home
+
+    print(f"\n  {rec['id']}  [{rec['status']}]  kind=tool")
+    print(f"    target:    {rec['target']}")
+    bundle = Path(str(rec.get("content") or ""))
+    if not (bundle / "tool.py").is_file():
+        print(f"\n  bundle missing: {bundle}\n")
+        return 1
+    review = bundle / "REVIEW.md"
+    print("\n" + (review.read_text(encoding="utf-8") if review.is_file() else "(no REVIEW.md)"))
+    if not run:
+        return 0
+    print("  Running the proposed tool once on this Mac (sandboxed, read-only)…\n")
+    status, text = live_run(bundle, get_janus_home(), timeout=timeout)
+    if status == "ok":
+        try:
+            text = _json.dumps(_json.loads(text), indent=2, ensure_ascii=False)
+        except ValueError:
+            pass
+        print(text + "\n")
+    elif status == "timeout":
+        print(f"  timed out after {timeout} s\n")
+    elif status == "refused":
+        print(f"  refused: the tool fails the capability check: {text}\n")
+        return 1
+    else:
+        print(f"  {'not run' if status == 'unavailable' else 'failed'}: {text}\n")
+    return 0
+
+
+def _show_proposal(proposal_id: str, *, run: bool) -> int:
+    """`janus self-improve show <id>`: one proposal, with lineage and content."""
+    from agent import self_improve as si
+
+    rec = si.get(proposal_id)
+    if not rec:
+        print(f"\n  no such proposal: {proposal_id}\n")
+        return 1
+    if rec.get("kind") == "tool":
+        return _show_tool_proposal(rec, run=run)
+    print(f"\n  {rec['id']}  [{rec['status']}]  kind={rec['kind']}")
+    print(f"    target:    {rec['target']}")
+    print(f"    rationale: {rec.get('rationale') or '—'}")
+    print(f"    eval:      before={rec.get('score_before')} after={rec.get('score_after')} "
+          f"gate_ok={rec.get('gate_ok')}")
+    ok, reason = si.can_promote(proposal_id)
+    print(f"    promotable: {ok} ({reason})")
+    chain = si.lineage(proposal_id)
+    if len(chain) > 1:
+        print(f"    lineage:   {' → '.join(c['id'] for c in chain)}")
+    print(f"\n    --- proposed content ---\n{rec.get('content','')[:1200]}\n")
+    return 0
+
+
 def _register_self_improve_command(subparsers):
     """Add `janus self-improve` to the command line."""
     # =========================================================================
@@ -16470,6 +16534,8 @@ def _register_self_improve_command(subparsers):
     si_sub.add_parser("list", help="List proposals and their status")
     _si_show = si_sub.add_parser("show", help="Show one proposal (with lineage + diff)")
     _si_show.add_argument("id")
+    _si_show.add_argument("--no-run", action="store_true",
+                          help="For a compiled tool: show the review without running it")
     _si_ap = si_sub.add_parser("approve", help="Approve an evaluated proposal")
     _si_ap.add_argument("id")
     _si_pr = si_sub.add_parser("promote", help="Apply an approved+gated proposal")
@@ -16617,21 +16683,7 @@ def _register_self_improve_command(subparsers):
                 print(f"\n  {'✓ rolled back ' + pid if res.get('rolled_back') else '⚠ ' + str(res.get('reason'))}\n")
             return 0
         if sub == "show":
-            rec = si.get(args.id)
-            if not rec:
-                print(f"\n  no such proposal: {args.id}\n"); return 1
-            print(f"\n  {rec['id']}  [{rec['status']}]  kind={rec['kind']}")
-            print(f"    target:    {rec['target']}")
-            print(f"    rationale: {rec.get('rationale') or '—'}")
-            print(f"    eval:      before={rec.get('score_before')} after={rec.get('score_after')} "
-                  f"gate_ok={rec.get('gate_ok')}")
-            ok, reason = si.can_promote(args.id)
-            print(f"    promotable: {ok} ({reason})")
-            chain = si.lineage(args.id)
-            if len(chain) > 1:
-                print(f"    lineage:   {' → '.join(c['id'] for c in chain)}")
-            print(f"\n    --- proposed content ---\n{rec.get('content','')[:1200]}\n")
-            return 0
+            return _show_proposal(args.id, run=not getattr(args, "no_run", False))
         # list (default)
         rows = si.load_archive()
         if not rows:

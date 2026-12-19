@@ -315,3 +315,27 @@ def test_gate_passes_fail_closed_flag_to_regression_gate(monkeypatch):
     ok, _ = si.can_promote(a["id"])
     assert ok is True
     assert seen.get("fail_closed") is True
+
+
+# --- kind "tool": compiled-tool proposals (phase 1: recorded, never applied) --
+
+def test_tool_kind_targets_only_compiled_plugin_dirs():
+    assert si.resolve_target("plugins/compiled-gateway-health", kind="tool") is not None
+    assert si.resolve_target("plugins/other", kind="tool") is None
+    assert si.resolve_target("plugins/compiled-x/../../agent", kind="tool") is None
+    assert si.resolve_target("plugins/compiled-x/sub", kind="tool") is None
+    assert si.resolve_target("skills/.drafts/x", kind="tool") is None
+
+
+def test_skill_kind_cannot_target_plugins():
+    assert si.resolve_target("plugins/compiled-gateway-health") is None
+
+
+def test_tool_proposal_is_recorded_but_never_promotable():
+    rec = si.propose("tool", "plugins/compiled-gateway-health", "/b/1")
+    assert rec and rec["kind"] == "tool"
+    si.record_evaluation(rec["id"], score_before=0.5, score_after=0.9)
+    si.approve(rec["id"])
+    ok, reason = si.can_promote(rec["id"])
+    assert not ok and "phase 2" in reason
+    assert not si.promote(rec["id"]).get("promoted")
