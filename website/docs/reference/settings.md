@@ -144,6 +144,7 @@ Start with `janus learning enable`. These settings are for tuning.
 | `learning.lessons.recency_half_life_days` | `30` | How fast old lessons lose weight. |
 | `learning.governor.auto_promote` | `false` | Turns proven skill drafts into real skills without asking. |
 | `learning.governor.trial_drafts` | `false` | Lets the agent try skill drafts, so they can prove themselves. |
+| `learning.governor.scan_drafts` | `false` | Runs the skills security scanner on each draft first. A draft it flags, or one that touches keys, secrets or deleting, is not tried or made a real skill until a person reviews it. |
 | `learning.governor.caution_ratio` | `0.6` | How early the governor becomes cautious. |
 | `learning.governor.caution_extra_uses` | `2` | Extra uses a draft needs while it is cautious. |
 | `learning.governor.caution_success_floor` | `0.85` | Success rate a draft needs while it is cautious. |

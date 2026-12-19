@@ -935,6 +935,20 @@ def skill_view(
                         },
                         ensure_ascii=False,
                     )
+                from agent.draft_scan import refusal as _draft_refusal
+
+                _refused = _draft_refusal(_draft_md.parent)
+                if _refused:
+                    return json.dumps(
+                        {
+                            "success": False,
+                            "error": (
+                                f"Draft skill '{_draft_rest}' is not available "
+                                f"for trial ({_refused}). A person must review it first."
+                            ),
+                        },
+                        ensure_ascii=False,
+                    )
                 preresolved_draft = _draft_md
         # ── Qualified name dispatch (plugin skills) ──────────────────
         # Names containing ':' are routed to the plugin skill registry.

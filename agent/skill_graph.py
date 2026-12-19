@@ -430,6 +430,12 @@ def auto_promote_drafts(
                 continue
             name = (meta.get("name") or draft_dir.name).strip()
 
+            from agent.draft_scan import refusal as _scan_refusal
+            refused = _scan_refusal(draft_dir)
+            if refused:
+                summary["skipped"].append({"skill": name, "reason": refused})
+                continue
+
             # Shadow-trial lane: when trial_drafts is on, judge the draft on
             # its OWN accumulated draft:-aliased trajectory. Without the flag
             # drafts can't be viewed, so their trajectory is empty and the
