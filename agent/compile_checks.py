@@ -11,9 +11,10 @@ import ast
 import json
 import shutil
 import subprocess
+import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, FrozenSet, List, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Tuple
 
 
 @dataclass(frozen=True)
@@ -183,3 +184,72 @@ def scan_findings(bundle_dir: Path) -> List[str]:
     if result.verdict != "safe" and not out:
         out.append(f"security scan verdict: {result.verdict}")
     return out
+
+
+# ── running the cases in Docker ──────────────────────────────────────────────
+
+IMAGE = "python:3.11-slim"
+_OUTPUT_CAP = 1_000_000
+
+
+class SandboxUnavailable(Exception):
+    """Docker cannot run the tests here, so nothing may be proposed."""
+
+
+def _docker(args: List[str], timeout: int) -> subprocess.CompletedProcess:
+    return subprocess.run(["docker", *args], capture_output=True, text=True, timeout=timeout,
+                          check=False)
+
+
+def docker_probe() -> None:
+    """Raise SandboxUnavailable unless Docker answers and has the test image."""
+    if not shutil.which("docker"):
+        raise SandboxUnavailable("docker is not installed")
+    try:
+        if _docker(["info"], 5).returncode != 0:
+            raise SandboxUnavailable("docker is not running")
+        if _docker(["image", "inspect", IMAGE], 10).returncode != 0:
+            if _docker(["pull", IMAGE], 300).returncode != 0:
+                raise SandboxUnavailable(f"could not get the {IMAGE} image")
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        raise SandboxUnavailable(f"docker is not running ({type(exc).__name__})") from exc
+
+
+def docker_runner(bundle_dir: Path, mode: str = "cases", *args: str,
+                  timeout: int = 60) -> Tuple[int, str]:
+    """Run the bundle's harness in a locked-down container. (exit code, output)."""
+    docker_probe()
+    name = f"janus-compile-{uuid.uuid4().hex[:12]}"
+    cmd = ["run", "--rm", "--name", name, "--network", "none", "--read-only",
+           "--memory", "256m", "--pids-limit", "64", "--cap-drop", "ALL",
+           "--security-opt", "no-new-privileges", "-v", f"{Path(bundle_dir).resolve()}:/w:ro",
+           "-w", "/w", IMAGE, "python", "-I", "compile_harness.py", mode, *args]
+    try:
+        p = _docker(cmd, timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            _docker(["kill", name], 10)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+        return 124, "timed out"
+    if p.returncode == 0:
+        return 0, p.stdout[:_OUTPUT_CAP]
+    return p.returncode, (p.stdout[-1000:] + p.stderr[-1000:])
+
+
+def run_cases(bundle_dir: Path, runner: Callable[..., Tuple[int, str]] = docker_runner,
+              timeout: int = 60) -> Dict[str, Any]:
+    """The harness report for a bundle, or {"ok": False, "error": why}."""
+    rc, out = runner(bundle_dir, "cases")
+    if rc == 124:
+        return {"ok": False, "error": f"timed out after {timeout} s"}
+    if rc != 0:
+        last = (out.strip().splitlines() or ["no output"])[-1]
+        return {"ok": False, "error": f"harness failed (exit {rc}): {last[:300]}"}
+    try:
+        report = json.loads(out)
+    except ValueError:
+        return {"ok": False, "error": "harness output is not JSON"}
+    if not isinstance(report, dict):
+        return {"ok": False, "error": "harness output is not an object"}
+    return report
