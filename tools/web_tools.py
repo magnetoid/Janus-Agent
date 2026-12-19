@@ -995,6 +995,11 @@ async def web_extract_tool(
                     provider.extract, safe_urls, format=format
                 )
 
+        # web.extract_direct_fallback: fetch the pages the provider failed on
+        if results and _load_web_config().get("extract_direct_fallback"):
+            from tools.web_direct_fetch import fill_failed_pages
+            results = await fill_failed_pages(results)
+
         # Merge any SSRF-blocked results back in
         if ssrf_blocked:
             results = ssrf_blocked + results
@@ -1101,6 +1106,7 @@ async def web_extract_tool(
                 "title": sanitize_untrusted(r.get("title", "")),
                 "content": fence_untrusted(r.get("content", ""), source=r.get("url", "")),
                 "error": r.get("error"),
+                **({"note": r["note"]} if r.get("note") else {}),
                 **({  "blocked_by_policy": r["blocked_by_policy"]} if "blocked_by_policy" in r else {}),
             }
             for r in response.get("results", [])

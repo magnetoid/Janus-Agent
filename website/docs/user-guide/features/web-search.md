@@ -340,6 +340,13 @@ web:
   extract_backend: "firecrawl"  # used by web_extract
 ```
 
+To keep `web_extract` working when the extract provider fails for a page (no credits left, a rate limit, an outage), turn on the direct-fetch fallback. Janus then fetches that page itself and turns its HTML into text; pages that need JavaScript or block plain clients still fail:
+
+```yaml
+web:
+  extract_direct_fallback: true  # off by default
+```
+
 When per-capability keys are empty, both fall through to `web.backend`. When `web.backend` is also empty, the backend is auto-detected from whichever API key/URL is present.
 
 **Priority order (per capability):**
