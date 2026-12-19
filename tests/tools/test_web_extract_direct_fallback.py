@@ -178,3 +178,39 @@ def test_config_default_is_off():
     from janus_cli.config import DEFAULT_CONFIG
 
     assert DEFAULT_CONFIG["web"]["extract_direct_fallback"] is False
+
+
+class _CountingStream(httpx.AsyncByteStream):
+    """A redirect body far larger than the download cap, counting what is read."""
+
+    def __init__(self):
+        self.read = 0
+
+    async def __aiter__(self):
+        for _ in range(50):
+            self.read += 1
+            yield b"x" * 1_000_000
+
+
+def test_redirect_body_is_not_read():
+    body = _CountingStream()
+
+    def handler(request):
+        if request.url.path == "/old":
+            return httpx.Response(302, headers={"location": "/new"}, stream=body)
+        return html_page(request)
+
+    with serve(handler):
+        out = run(FakeProvider([failed("https://shop.example/old")]), ["https://shop.example/old"])
+    assert "Latest posts" in out["results"][0]["content"]
+    assert body.read <= 1
+
+
+def test_too_many_redirects_keep_the_error():
+    def handler(request):
+        n = int(request.url.path.strip("/") or 0)
+        return httpx.Response(302, headers={"location": f"/{n + 1}"})
+
+    with serve(handler):
+        out = run(FakeProvider([failed("https://shop.example/0")]), ["https://shop.example/0"])
+    assert CREDITS in out["results"][0]["error"]

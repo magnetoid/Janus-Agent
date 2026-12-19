@@ -27,6 +27,7 @@ logger = logging.getLogger(__name__)
 MAX_BYTES = 2_000_000  # read at most this much of a page
 MAX_CHARS = 100_000  # and return at most this much text
 TIMEOUT = 20.0
+MAX_REDIRECTS = 5
 _TEXT_TYPES = ("text/html", "application/xhtml+xml", "text/plain")
 _TITLE_RE = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
 _BLANK_RUN_RE = re.compile(r"\n[ \t]*\n(?:[ \t]*\n)+")
@@ -64,6 +65,21 @@ def _to_text(body: str, content_type: str) -> str:
     return body[:MAX_CHARS]
 
 
+async def _read_text(response: httpx.Response) -> tuple:
+    """``(content_type, text)`` of a text page, read up to MAX_BYTES."""
+    if response.status_code >= 400:
+        raise _Refused(f"HTTP {response.status_code}")
+    content_type = response.headers.get("content-type", "").lower()
+    if not content_type.startswith(_TEXT_TYPES):
+        raise _Refused(f"not a text page ({content_type or 'no content type'})")
+    raw = bytearray()
+    async for chunk in response.aiter_bytes():
+        raw.extend(chunk)
+        if len(raw) >= MAX_BYTES:
+            break
+    return content_type, bytes(raw[:MAX_BYTES]).decode(response.encoding or "utf-8", errors="replace")
+
+
 async def fetch_page(url: str) -> Dict[str, Any]:
     """The page's text as ``{url, title, content}``, or ``{url, error}``."""
     try:
@@ -73,27 +89,25 @@ async def fetch_page(url: str) -> Dict[str, Any]:
             raise _Refused("blocked by the website policy")
         async with httpx.AsyncClient(
             timeout=TIMEOUT,
-            follow_redirects=True,
-            max_redirects=5,
+            follow_redirects=False,
             headers=_HEADERS,
             transport=_TRANSPORT,
             event_hooks={"request": [_guard_request]},
         ) as client:
-            async with client.stream("GET", url) as response:
-                final_url = str(response.url)
-                if response.status_code >= 400:
-                    raise _Refused(f"HTTP {response.status_code}")
-                content_type = response.headers.get("content-type", "").lower()
-                if not content_type.startswith(_TEXT_TYPES):
-                    raise _Refused(f"not a text page ({content_type or 'no content type'})")
-                if check_website_access(final_url):
-                    raise _Refused("final address blocked by the website policy")
-                raw = bytearray()
-                async for chunk in response.aiter_bytes():
-                    raw.extend(chunk)
-                    if len(raw) >= MAX_BYTES:
-                        break
-                body = bytes(raw[:MAX_BYTES]).decode(response.encoding or "utf-8", errors="replace")
+            # Redirects are followed by hand: httpx reads a redirect's whole
+            # body before following it, which would escape MAX_BYTES.
+            target = url
+            for _ in range(MAX_REDIRECTS + 1):
+                async with client.stream("GET", target) as response:
+                    location = response.headers.get("location")
+                    if response.is_redirect and location:
+                        target = str(response.url.join(location))
+                        continue  # closed unread on leaving the block
+                    content_type, body = await _read_text(response)
+                    final_url = str(response.url)
+                    break
+            else:
+                raise _Refused(f"more than {MAX_REDIRECTS} redirects")
     except (_Refused, httpx.HTTPError, ValueError) as exc:
         logger.info("Direct fetch of %s failed: %s", url, exc)
         return {"url": url, "error": str(exc)}
