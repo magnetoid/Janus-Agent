@@ -14,6 +14,7 @@ scanner error refuses too, because promotion changes the agent.
 from __future__ import annotations
 
 import logging
+import os
 from pathlib import Path
 from typing import Dict, Optional, Tuple
 
@@ -34,11 +35,15 @@ def enabled() -> bool:
 
 
 def _fingerprint(draft_dir: Path) -> tuple:
+    # Every entry, not only regular files: a symlink (to a file or a folder)
+    # changes what the scanner reports, so its target is part of the key.
+    # lstat so a link is described by itself, not by what it points at.
     parts = []
     for p in draft_dir.rglob("*"):
-        if p.is_file():
-            st = p.stat()
-            parts.append((str(p.relative_to(draft_dir)), st.st_mtime_ns, st.st_size))
+        st = p.lstat()
+        target = os.readlink(p) if p.is_symlink() else ""
+        parts.append((str(p.relative_to(draft_dir)), st.st_mode, st.st_mtime_ns,
+                      st.st_size, target))
     return tuple(sorted(parts))
 
 

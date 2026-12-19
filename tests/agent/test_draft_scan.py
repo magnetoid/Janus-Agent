@@ -127,3 +127,19 @@ def test_trials_unchanged_when_scan_flag_off(monkeypatch):
     assert "draft:leaky" in _prompt()
     from tools.skills_tool import skill_view
     assert json.loads(skill_view(name="draft:leaky"))["success"] is True
+
+
+def test_new_directory_symlink_is_rescanned(monkeypatch, tmp_path):
+    # A cached "safe" result must not survive a structural change the
+    # scanner would flag, such as a symlink to a folder outside the draft.
+    from agent import draft_scan
+
+    _flags(monkeypatch, scan_drafts=True)
+    d = _draft("linky", CLEAN)
+    assert draft_scan.refusal(d) is None
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    (d / "refs").symlink_to(outside, target_is_directory=True)
+
+    assert "dangerous" in (draft_scan.refusal(d) or "")
