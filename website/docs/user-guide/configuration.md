@@ -1530,6 +1530,8 @@ web:
 
 **SearXNG** is a free, self-hosted, privacy-respecting metasearch engine that queries 70+ search engines. No API key needed — just set `SEARXNG_URL` to your instance (e.g., `http://localhost:8080`). SearXNG is search-only; `web_extract` requires a separate extract provider (set `web.extract_backend`). See the [Web Search setup guide](/user-guide/features/web-search) for Docker setup instructions.
 
+**Direct fetch when extraction fails:** with `web.extract_direct_fallback: true` (off by default), a page the extract provider fails on (no credits left, a rate limit, an outage) is fetched directly and turned into text. The result carries a `note` saying so. Pages that need JavaScript or block plain clients still fail with the provider's error. Private addresses, redirects to them and sites blocked by the website policy are refused, and at most 100,000 characters of a page are returned.
+
 **Self-hosted Firecrawl:** Set `FIRECRAWL_API_URL` to point at your own instance. When a custom URL is set, the API key becomes optional (set `USE_DB_AUTHENTICATION=*** on the server to disable auth).
 
 **Parallel search modes:** Set `PARALLEL_SEARCH_MODE` to control search behavior — `fast`, `one-shot`, or `agentic` (default: `agentic`).
