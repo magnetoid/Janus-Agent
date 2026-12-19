@@ -30,12 +30,17 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-ALLOWED_KINDS = ("skill",)
+ALLOWED_KINDS = ("skill", "tool")
+# A compiled tool (kind "tool") may only target one plugin directory named
+# plugins/compiled-<name>. Phase 1 records such proposals; applying them is refused.
+_TOOL_TARGET = re.compile(r"^compiled-[a-z0-9][a-z0-9-]*$")
+_TOOL_NOT_YET = "applying compiled tools comes in phase 2"
 # Target paths (relative to $JANUS_HOME) may only live under these roots. Skill
 # variants go to the drafts dir — they still face the curator's own promotion
 # gate afterwards, so this never bypasses skill graduation.
@@ -84,7 +89,7 @@ def require_human_approval(config: Optional[Dict[str, Any]] = None) -> bool:
 
 # --- target validation (guardrail 1) ----------------------------------------
 
-def resolve_target(target: str) -> Optional[Path]:
+def resolve_target(target: str, kind: str = "skill") -> Optional[Path]:
     """Resolve a proposal target (relative to $JANUS_HOME) to an absolute path,
     or None if it escapes $JANUS_HOME or falls outside the self-artifact
     allowlist. This is the line between self-artifacts and core code."""
@@ -100,6 +105,10 @@ def resolve_target(target: str) -> Optional[Path]:
             rel_parts = p.relative_to(root).parts
         except ValueError:
             return None  # escaped $JANUS_HOME
+        if kind == "tool":
+            if len(rel_parts) == 2 and rel_parts[0] == "plugins" and _TOOL_TARGET.match(rel_parts[1]):
+                return p
+            return None
         for allowed in _ALLOWED_ROOTS:
             if rel_parts[:len(allowed)] == allowed and len(rel_parts) > len(allowed):
                 return p
@@ -226,7 +235,7 @@ def propose(kind: str, target: str, content: str, *,
         if kind not in ALLOWED_KINDS:
             logger.warning("self_improve.propose refused: unknown kind %r", kind)
             return None
-        if resolve_target(target) is None:
+        if resolve_target(target, kind) is None:
             logger.warning("self_improve.propose REFUSED: target %r is not an "
                            "allowlisted self-artifact (core code is never a target)", target)
             return None
@@ -330,6 +339,8 @@ def can_promote(proposal_id: str, config: Optional[Dict[str, Any]] = None) -> Tu
         rec = get(proposal_id)
         if rec is None:
             return False, "no such proposal"
+        if rec.get("kind") == "tool":
+            return False, _TOOL_NOT_YET
         if rec.get("status") not in ("evaluated", "approved"):
             return False, f"not evaluated yet (status={rec.get('status')})"
         if not rec.get("gate_ok"):
