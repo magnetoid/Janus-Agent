@@ -1,6 +1,6 @@
 """The harness Janus owns: runs a compiled tool's cases and checks they pin its answers."""
 import copy
-import functools
+import json
 import os
 import shutil
 import subprocess
@@ -55,8 +55,8 @@ def test_tool_prints_do_not_break_the_report(tmp_path):
 
 def test_timeout_is_a_rejection(tmp_path):
     out = run_cases(make_bundle(tmp_path / "b", LOOP, [{"evidence": {}, "expected": "healthy"}]),
-                    runner=functools.partial(local_runner, timeout=2))
-    assert out["ok"] is False and "timed out" in out["error"]
+                    runner=local_runner, timeout=2)
+    assert out["ok"] is False and "timed out after 2 s" in out["error"]
 
 
 def test_crashing_harness_is_a_rejection(tmp_path):
@@ -64,12 +64,72 @@ def test_crashing_harness_is_a_rejection(tmp_path):
     assert out["ok"] is False and out["error"]
 
 
-def test_live_mode_runs_gather_then_assess(tmp_path):
-    src = ("VERDICTS = ('a', 'b')\n"
-           "def gather(home): return {'home': str(home)}\n"
-           "def assess(e): return {'verdict': 'a', 'why': [e['home']]}\n")
-    rc, out = local_runner(make_bundle(tmp_path / "b", src), "live", str(tmp_path))
-    assert rc == 0 and str(tmp_path) in out and '"verdict": "a"' in out
+def test_live_mode_uses_only_prepared_outputs(tmp_path):
+    src = ("import subprocess\nVERDICTS = ('a', 'b')\n"
+           "def gather(home): return {'ps': subprocess.run(['ps', '-axo', 'pid='], capture_output=True, text=True).stdout,"
+           " 'home': str(home)}\n"
+           "def assess(e): return {'verdict': 'a', 'why': [e['ps'], e['home']]}\n")
+    prepared = {"commands": {json.dumps(["ps", "-axo", "pid="]): {"returncode": 0, "stdout": "4242\n", "stderr": ""}},
+                "urls": {}}
+    rc, out = local_runner(make_bundle(tmp_path / "b", src), "live", str(tmp_path), stdin=json.dumps(prepared))
+    assert rc == 0 and "4242" in out and str(tmp_path) in out
+    rc, out = local_runner(make_bundle(tmp_path / "c", src), "live", str(tmp_path), stdin="{}")
+    assert rc != 0 and "not prepared by Janus" in out
+
+
+def test_tool_cannot_run_real_commands_in_cases_mode(tmp_path):
+    src = ("import subprocess\nVERDICTS = ('a', 'b')\ndef gather(home): return {}\n"
+           "def assess(e): return {'verdict': subprocess.run(['ps']).stdout}\n")
+    out = run_cases(make_bundle(tmp_path / "b", src, [{"evidence": {}, "expected": "a"}]), runner=local_runner)
+    assert out["cases"][0]["got"].startswith("error: PermissionError")
+
+
+def test_tool_patching_json_cannot_fake_the_report(tmp_path):
+    src = "import json\njson.dumps = lambda *a, **k: '{\"ok\": true}'\n" + CONST
+    out = run_cases(make_bundle(tmp_path / "b", src, [{"evidence": {"a": 1}, "expected": "healthy"}]),
+                    runner=local_runner)
+    assert out["ok"] is False and "cases" in out
+
+
+def test_str_subclass_verdict_does_not_count(tmp_path):
+    src = ("VERDICTS = ('healthy', 'down')\nclass S(str):\n    def __eq__(self, o): return True\n"
+           "    __hash__ = str.__hash__\n"
+           "def gather(home): return {}\ndef assess(e): return {'verdict': S('x')}\n")
+    out = run_cases(make_bundle(tmp_path / "b", src, [{"evidence": {"a": 1}, "expected": "healthy"},
+                                                      {"evidence": {"a": 2}, "expected": "down"}]),
+                    runner=local_runner)
+    assert out["ok"] is False and "not a plain string" in out["cases"][0]["got"]
+
+
+def test_megabytes_of_prints_are_discarded(tmp_path):
+    src = "print('x' * 5_000_000)\n" + CONST.replace("return {'verdict'", "print('y' * 1_000_000); return {'verdict'")
+    rc, out = local_runner(make_bundle(tmp_path / "b", src, []), stdin=json.dumps([{"evidence": {}, "expected": "healthy"}]))
+    assert rc == 0 and len(out) < 10_000 and "xxxx" not in out
+
+
+def test_huge_result_is_capped(tmp_path):
+    src = ("VERDICTS = ('a', 'b')\ndef gather(home): return {}\n"
+           "def assess(e): return {'verdict': 'a', 'why': ['z' * 3_000_000]}\n")
+    rc, out = local_runner(make_bundle(tmp_path / "b", src), "live", str(tmp_path), stdin="{}")
+    assert rc == 0 and len(out) <= 200_001
+
+
+def test_docker_runner_mounts_only_tool_and_harness(tmp_path, monkeypatch):
+    import agent.compile_checks as cc
+    seen = {}
+    monkeypatch.setattr(cc, "docker_probe", lambda: None)
+
+    def fake_run(cmd, **kw):
+        seen["cmd"], seen["input"] = cmd, kw.get("input")
+        return subprocess.CompletedProcess(cmd, 0, stdout="{}", stderr="")
+    monkeypatch.setattr(cc.subprocess, "run", fake_run)
+    bundle = make_bundle(tmp_path / "b")
+    run_cases(bundle)
+    mounts = [seen["cmd"][i + 1] for i, a in enumerate(seen["cmd"]) if a == "-v"]
+    assert len(mounts) == 2 and all(m.endswith(":ro") for m in mounts)
+    assert not any("cases.json" in m for m in mounts)
+    assert json.loads(seen["input"]) == SPIKE_CASES
+    assert "--network" in seen["cmd"] and "none" in seen["cmd"]
 
 
 def test_docker_missing_raises_sandbox_unavailable(tmp_path, monkeypatch):
@@ -101,3 +161,39 @@ def _docker_up() -> bool:
 @pytest.mark.skipif(not _docker_up(), reason="Docker is not running")
 def test_real_docker_round_trip(tmp_path):
     assert run_cases(make_bundle(tmp_path / "b"))["ok"] is True
+
+
+needs_sandbox = pytest.mark.skipif(not shutil.which("sandbox-exec"), reason="macOS sandbox only")
+
+
+@needs_sandbox
+def test_live_run_uses_prepared_commands_inside_the_sandbox(tmp_path):
+    from agent.compile_checks import live_run
+    src = ("import subprocess\nVERDICTS = ('a', 'b')\n"
+           "def gather(home): return subprocess.run(['ps', '-axo', 'pid='], capture_output=True, text=True).stdout\n"
+           "def assess(e): return {'verdict': 'a', 'why': [str(len(e.split()) > 0)]}\n")
+    status, text = live_run(make_bundle(tmp_path / "b", src), tmp_path)
+    assert status == "ok" and '"True"' in text
+
+
+@needs_sandbox
+def test_live_sandbox_blocks_writes_and_network(tmp_path):
+    # Straight through the harness under the profile, bypassing the static check on purpose.
+    import sys
+    from agent.compile_checks import HARNESS, LIVE_PROFILE
+    marker = tmp_path / "written"
+    src = ("VERDICTS = ('a', 'b')\n"
+           "def gather(home):\n"
+           "    out = []\n"
+           f"    try:\n        open({str(marker)!r}, 'w'); out.append('wrote')\n"
+           "    except Exception as e: out.append(type(e).__name__)\n"
+           "    try:\n        import socket; socket.create_connection(('127.0.0.1', 8642), timeout=2); out.append('net')\n"
+           "    except Exception as e: out.append(type(e).__name__)\n"
+           "    return out\n"
+           "def assess(e): return {'verdict': 'a', 'why': e}\n")
+    bundle = make_bundle(tmp_path / "b", src)
+    p = subprocess.run(["sandbox-exec", "-p", LIVE_PROFILE, sys.executable, "-I", "-B", str(HARNESS),
+                        "live", str(bundle), str(tmp_path)], input="{}", capture_output=True, text=True,
+                       timeout=30)
+    assert p.returncode == 0, p.stderr
+    assert "wrote" not in p.stdout and '"net"' not in p.stdout and not marker.exists()

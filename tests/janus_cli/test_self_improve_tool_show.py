@@ -1,5 +1,6 @@
 """`janus self-improve show` on a compiled-tool proposal: review, then one live run."""
 import os
+import shutil
 import subprocess
 import sys
 
@@ -31,6 +32,10 @@ def _proposal(home, tool=FIXED):
     return si.propose("tool", "plugins/compiled-fixed", str(bundle)), bundle
 
 
+needs_sandbox = pytest.mark.skipif(not shutil.which("sandbox-exec"), reason="macOS sandbox only")
+
+
+@needs_sandbox
 def test_show_tool_prints_review_and_live_result(home):
     rec, _ = _proposal(home)
     r = subprocess.run([sys.executable, "-m", "janus_cli.main", "self-improve", "show", rec["id"]],
@@ -41,6 +46,7 @@ def test_show_tool_prints_review_and_live_result(home):
     assert '"verdict": "healthy"' in r.stdout
 
 
+@needs_sandbox
 @pytest.mark.parametrize("tool,expect", [(CRASH, "boom"), (HANG, "timed out")])
 def test_show_tool_reports_crash_and_hang(home, capsys, tool, expect):
     rec, _ = _proposal(home, tool)
@@ -54,6 +60,12 @@ def test_show_no_run_does_not_execute(home, capsys):
     rec, _ = _proposal(home, tool)
     assert _show_tool_proposal(rec, run=False) == 0
     assert not marker.exists() and "# Proposed tool" in capsys.readouterr().out
+
+
+def test_show_refuses_a_tool_that_fails_the_check(home, capsys):
+    rec, _ = _proposal(home, "import socket\n" + FIXED)
+    assert _show_tool_proposal(rec, run=True) == 1
+    assert "refused" in capsys.readouterr().out
 
 
 def test_show_missing_bundle_fails(home, capsys):

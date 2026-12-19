@@ -156,7 +156,7 @@ Start with `janus learning enable`. These settings are for tuning.
 | `learning.self_improve.min_eval_specs` | `10` | Tests you need before anything can be promoted. |
 | `learning.self_improve.twin_review` | `false` | A second reviewer may reject a proposal. It can never approve one. |
 | `learning.self_improve.twin_review_reviewer_home` | empty | A separate Janus home for that reviewer. |
-| `learning.compile.enabled` | `false` | During sleep, turns the gateway check into a tested, read-only tool and leaves it for you to review. Costs one model call. |
+| `learning.compile.enabled` | `false` | During sleep, turns the gateway check into a tested, read-only tool and leaves it for you to review with `janus self-improve show`. Costs two model calls. Gateway log lines (secrets removed) are sent to the sleep model. |
 | `learning.compile.sandbox` | `docker` | Where its tests run. `none` means they never run, so nothing is proposed. |
 | `graph.min_uses_for_promotion` | `3` | Uses a skill draft needs. |
 | `graph.promotion_success_threshold` | `0.75` | Success rate it needs. |

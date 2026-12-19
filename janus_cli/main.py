@@ -16452,12 +16452,13 @@ def _register_delegations_command(subparsers):
 def _show_tool_proposal(rec: dict, *, run: bool, timeout: int = 30) -> int:
     """`janus self-improve show` for a compiled tool: its review, then one live run.
 
-    This is the only place a compiled tool runs on the host before it is
-    applied, so it runs only here, with the person who asked for it watching.
+    The live run re-checks the tool, lets Janus run the tool's declared
+    read-only commands and URLs, then runs the tool in a macOS sandbox with no
+    network, no file writes and no new processes (agent.compile_checks.live_run).
     """
     import json as _json
-    import subprocess as _subprocess
 
+    from agent.compile_checks import live_run
     from janus_constants import get_janus_home
 
     print(f"\n  {rec['id']}  [{rec['status']}]  kind=tool")
@@ -16470,22 +16471,21 @@ def _show_tool_proposal(rec: dict, *, run: bool, timeout: int = 30) -> int:
     print("\n" + (review.read_text(encoding="utf-8") if review.is_file() else "(no REVIEW.md)"))
     if not run:
         return 0
-    print("  Running the proposed tool once on this Mac (read-only)…\n")
-    try:
-        p = _subprocess.run(
-            [sys.executable, "-I", "compile_harness.py", "live", str(get_janus_home())],
-            cwd=bundle, capture_output=True, text=True, timeout=timeout, check=False)
-    except _subprocess.TimeoutExpired:
+    print("  Running the proposed tool once on this Mac (sandboxed, read-only)…\n")
+    status, text = live_run(bundle, get_janus_home(), timeout=timeout)
+    if status == "ok":
+        try:
+            text = _json.dumps(_json.loads(text), indent=2, ensure_ascii=False)
+        except ValueError:
+            pass
+        print(text + "\n")
+    elif status == "timeout":
         print(f"  timed out after {timeout} s\n")
-        return 0
-    if p.returncode != 0:
-        last = (p.stderr.strip().splitlines() or ["no output"])[-1]
-        print(f"  failed: {last}\n")
-        return 0
-    try:
-        print(_json.dumps(_json.loads(p.stdout), indent=2, ensure_ascii=False) + "\n")
-    except ValueError:
-        print(p.stdout[-2000:] + "\n")
+    elif status == "refused":
+        print(f"  refused: the tool fails the capability check: {text}\n")
+        return 1
+    else:
+        print(f"  {'not run' if status == 'unavailable' else 'failed'}: {text}\n")
     return 0
 
 

@@ -1,6 +1,5 @@
 """Shared helpers for the procedure-compiler tests: bundles, cases, a local runner."""
 import json
-import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -38,15 +37,14 @@ def make_bundle(dirpath: Path, tool_src: str = SPIKE, cases=None) -> Path:
     dirpath.mkdir(parents=True, exist_ok=True)
     (dirpath / "tool.py").write_text(tool_src, encoding="utf-8")
     (dirpath / "cases.json").write_text(json.dumps(SPIKE_CASES if cases is None else cases), encoding="utf-8")
-    shutil.copy(HARNESS, dirpath / "compile_harness.py")
     return dirpath
 
 
-def local_runner(bundle_dir: Path, mode: str = "cases", *args: str, timeout: int = 60):
+def local_runner(bundle_dir: Path, mode: str = "cases", *args: str, stdin: str = "", timeout: int = 60):
     """Same contract as compile_checks.docker_runner, but runs on this machine (tests only)."""
     try:
-        p = subprocess.run([sys.executable, "-I", "compile_harness.py", mode, *args],
-                           cwd=bundle_dir, capture_output=True, text=True, timeout=timeout)
+        p = subprocess.run([sys.executable, "-I", "-B", str(HARNESS), mode, str(bundle_dir), *args],
+                           input=stdin, capture_output=True, text=True, timeout=timeout)
     except subprocess.TimeoutExpired:
         return 124, "timed out"
     return p.returncode, p.stdout if p.returncode == 0 else (p.stdout + p.stderr)[-2000:]

@@ -16,7 +16,6 @@ from __future__ import annotations
 
 import json
 import logging
-import shutil
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
@@ -34,7 +33,6 @@ TARGET = f"plugins/compiled-{NAME}"
 SKILL = Path("skills") / "autonomous-ai-agents" / "janus-gateway-operations" / "SKILL.md"
 REPLACES = ("skill `autonomous-ai-agents/janus-gateway-operations`, sections 1 "
             "(\"Silent Telegram\") and 3d (live health)")
-_HARNESS = Path(__file__).with_name("compile_harness.py")
 _RECENT_REJECTION = timedelta(days=30)
 
 
@@ -88,7 +86,6 @@ def _write_bundle(home: Path, files: Dict[str, str]) -> Path:
     bundle.mkdir(parents=True)
     for name, text in files.items():
         (bundle / name).write_text(text, encoding="utf-8")
-    shutil.copy(_HARNESS, bundle / "compile_harness.py")
     return bundle
 
 
@@ -104,6 +101,8 @@ def _review(pid: str, bundle: Path, report: Dict[str, Any]) -> str:
     for c in report.get("cases", []):
         counts[c["expected"]] = counts.get(c["expected"], 0) + 1
     per = ", ".join(f"{v} {k}" for k, v in sorted(counts.items()))
+    cases = json.loads((bundle / "cases.json").read_text(encoding="utf-8"))
+    held = sum(1 for c in cases if c.get("held_out"))
     note = (bundle / "skill_note.md").read_text(encoding="utf-8").strip()
     return "\n".join([
         f"# Proposed tool: {NAME.replace('-', '_')} — replaces the gateway health check",
@@ -113,14 +112,17 @@ def _review(pid: str, bundle: Path, report: Dict[str, Any]) -> str:
         "**What it never does:** restart, kill, send, or write anything; it only reads "
         "logs, the process list and the local API health URL (checked before its tests ran).",
         f"**Tests:** {len(report.get('cases', []))} cases from real gateway logs ({per}); "
-        "all passed, every expected verdict is pinned, and each depends on its evidence. "
-        "Run in Docker with no network.",
+        f"{held} of them were held out from the writer and labelled by a separate call that "
+        "never saw the tool. All passed, every expected verdict is pinned, and each depends "
+        "on its evidence. Run in Docker with no network; the tool never saw the cases.",
         "",
         "**The skill would shrink to:**",
         "",
         *[f"> {line}" for line in note.splitlines()],
         "",
-        f"To try it once on this Mac (read-only): `janus self-improve show {pid}`.",
+        f"To try it once on this Mac: `janus self-improve show {pid}`. Janus runs the tool's "
+        "declared commands and URLs itself, then runs the tool in a macOS sandbox with no "
+        "network and no file writes.",
         "Applying it is not possible yet (phase 2).",
         "",
     ])
@@ -129,7 +131,7 @@ def _review(pid: str, bundle: Path, report: Dict[str, Any]) -> str:
 def compile_gateway_check(*, llm_caller: Callable[..., Any], home: Optional[Path] = None,
                           runner: Callable[..., Any] = docker_runner,
                           probe: Callable[[], None] = docker_probe) -> Dict[str, Any]:
-    """Run the phase-1 pipeline once. Returns {"proposed", "rejected", "bundle"}."""
+    """Run the phase-1 pipeline once (at most two model calls). Returns {"proposed", "rejected", "bundle"}."""
     if not enabled():
         return _result(rejected="disabled")
     blocked = _blocked_by_archive(TARGET)
@@ -147,7 +149,7 @@ def compile_gateway_check(*, llm_caller: Callable[..., Any], home: Optional[Path
         from janus_constants import get_janus_home
         home = get_janus_home()
     snapshots: List[Dict[str, Any]] = gateway_snapshots(home)
-    if len(snapshots) < 2:
+    if len(snapshots) < 3:
         return _result(rejected=f"not enough evidence ({len(snapshots)} gateway snapshots)")
     skill_path = home / SKILL
     skill_text = skill_path.read_text(encoding="utf-8") if skill_path.is_file() else ""
