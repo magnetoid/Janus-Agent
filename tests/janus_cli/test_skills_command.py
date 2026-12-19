@@ -128,7 +128,7 @@ def session_with_messages(tmp_path, monkeypatch):
 def _mined(monkeypatch, result):
     seen = []
 
-    def mine(messages, existing_skill_names):
+    def mine(messages, existing_skill_names=None):
         seen.append(messages)
         return result
 
