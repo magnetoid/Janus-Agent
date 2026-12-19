@@ -1136,6 +1136,10 @@ DEFAULT_CONFIG = {
         "backend": "",           # shared fallback — applies to both search and extract
         "search_backend": "",    # per-capability override for web_search (e.g. "searxng")
         "extract_backend": "",   # per-capability override for web_extract (e.g. "native")
+        # When the extract service fails for a page (no credits, rate limit,
+        # outage), fetch that page directly and return its text. Pages that
+        # need JavaScript or block plain clients still fail.
+        "extract_direct_fallback": False,
     },
 
     "browser": {
