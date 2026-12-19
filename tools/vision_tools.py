@@ -180,9 +180,9 @@ async def _download_image(image_url: str, destination: Path, max_retries: int = 
 
         Must be async because httpx.AsyncClient awaits event hooks.
         """
-        if response.is_redirect and response.next_request:
-            redirect_url = str(response.next_request.url)
-            from tools.url_safety import async_is_safe_url
+        from tools.url_safety import async_is_safe_url, redirect_target
+        redirect_url = redirect_target(response)
+        if redirect_url:
             if not await async_is_safe_url(redirect_url):
                 raise ValueError(
                     f"Blocked redirect to private/internal address: {redirect_url}"
@@ -1268,9 +1268,9 @@ async def _download_video(video_url: str, destination: Path, max_retries: int = 
     destination.parent.mkdir(parents=True, exist_ok=True)
 
     async def _ssrf_redirect_guard(response):
-        if response.is_redirect and response.next_request:
-            redirect_url = str(response.next_request.url)
-            from tools.url_safety import async_is_safe_url
+        from tools.url_safety import async_is_safe_url, redirect_target
+        redirect_url = redirect_target(response)
+        if redirect_url:
             if not await async_is_safe_url(redirect_url):
                 raise ValueError(
                     f"Blocked redirect to private/internal address: {redirect_url}"

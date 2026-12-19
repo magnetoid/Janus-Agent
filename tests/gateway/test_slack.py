@@ -14,6 +14,7 @@ import os
 import sys
 from unittest.mock import AsyncMock, MagicMock, patch, call
 
+import httpx
 import pytest
 
 from gateway.config import Platform, PlatformConfig
@@ -3134,10 +3135,10 @@ class TestSendImageSSRFGuards:
 
     @pytest.mark.asyncio
     async def test_send_image_blocks_private_redirect_target(self, adapter):
-        redirect_response = MagicMock()
-        redirect_response.is_redirect = True
-        redirect_response.next_request = MagicMock(
-            url="http://169.254.169.254/latest/meta-data"
+        redirect_response = httpx.Response(
+            302,
+            headers={"location": "http://169.254.169.254/latest/meta-data"},
+            request=httpx.Request("GET", "https://public.example/image.png"),
         )
 
         client_kwargs = {}
@@ -3183,10 +3184,10 @@ class TestSendImageSSRFGuards:
 
     @pytest.mark.asyncio
     async def test_send_image_fallback_preserves_thread_metadata(self, adapter):
-        redirect_response = MagicMock()
-        redirect_response.is_redirect = True
-        redirect_response.next_request = MagicMock(
-            url="http://169.254.169.254/latest/meta-data"
+        redirect_response = httpx.Response(
+            302,
+            headers={"location": "http://169.254.169.254/latest/meta-data"},
+            request=httpx.Request("GET", "https://public.example/image.png"),
         )
 
         client_kwargs = {}
