@@ -16489,6 +16489,30 @@ def _show_tool_proposal(rec: dict, *, run: bool, timeout: int = 30) -> int:
     return 0
 
 
+def _show_proposal(proposal_id: str, *, run: bool) -> int:
+    """`janus self-improve show <id>`: one proposal, with lineage and content."""
+    from agent import self_improve as si
+
+    rec = si.get(proposal_id)
+    if not rec:
+        print(f"\n  no such proposal: {proposal_id}\n")
+        return 1
+    if rec.get("kind") == "tool":
+        return _show_tool_proposal(rec, run=run)
+    print(f"\n  {rec['id']}  [{rec['status']}]  kind={rec['kind']}")
+    print(f"    target:    {rec['target']}")
+    print(f"    rationale: {rec.get('rationale') or '—'}")
+    print(f"    eval:      before={rec.get('score_before')} after={rec.get('score_after')} "
+          f"gate_ok={rec.get('gate_ok')}")
+    ok, reason = si.can_promote(proposal_id)
+    print(f"    promotable: {ok} ({reason})")
+    chain = si.lineage(proposal_id)
+    if len(chain) > 1:
+        print(f"    lineage:   {' → '.join(c['id'] for c in chain)}")
+    print(f"\n    --- proposed content ---\n{rec.get('content','')[:1200]}\n")
+    return 0
+
+
 def _register_self_improve_command(subparsers):
     """Add `janus self-improve` to the command line."""
     # =========================================================================
@@ -16658,23 +16682,7 @@ def _register_self_improve_command(subparsers):
                 print(f"\n  {'✓ rolled back ' + pid if res.get('rolled_back') else '⚠ ' + str(res.get('reason'))}\n")
             return 0
         if sub == "show":
-            rec = si.get(args.id)
-            if not rec:
-                print(f"\n  no such proposal: {args.id}\n"); return 1
-            if rec.get("kind") == "tool":
-                return _show_tool_proposal(rec, run=not getattr(args, "no_run", False))
-            print(f"\n  {rec['id']}  [{rec['status']}]  kind={rec['kind']}")
-            print(f"    target:    {rec['target']}")
-            print(f"    rationale: {rec.get('rationale') or '—'}")
-            print(f"    eval:      before={rec.get('score_before')} after={rec.get('score_after')} "
-                  f"gate_ok={rec.get('gate_ok')}")
-            ok, reason = si.can_promote(args.id)
-            print(f"    promotable: {ok} ({reason})")
-            chain = si.lineage(args.id)
-            if len(chain) > 1:
-                print(f"    lineage:   {' → '.join(c['id'] for c in chain)}")
-            print(f"\n    --- proposed content ---\n{rec.get('content','')[:1200]}\n")
-            return 0
+            return _show_proposal(args.id, run=not getattr(args, "no_run", False))
         # list (default)
         rows = si.load_archive()
         if not rows:

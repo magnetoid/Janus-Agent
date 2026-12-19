@@ -545,6 +545,22 @@ def _learn_by_result(
         logger.debug("sleep learn-by-result failed: %s", exc)
 
 
+def _compile_step(report: Dict[str, Any], metered: "_SleepModel") -> None:
+    """Sleep step 9 (opt-in, learning.compile.enabled): turn the gateway check into a
+    read-only tool with tests from real logs, checked in Docker, and leave it as a
+    proposal a person tries with `janus self-improve show`. Never applied here. One
+    model call at most. Best-effort; a budget stop still stops the cycle."""
+    try:
+        from agent import procedure_compiler
+        if procedure_compiler.enabled():
+            metered.check()
+            report["compiled"] = procedure_compiler.compile_gateway_check(llm_caller=metered)
+    except CycleStopped:
+        raise
+    except Exception as exc:
+        logger.debug("sleep compile failed: %s", exc)
+
+
 def run_sleep_cycle(
     store: Any, *, llm_caller: Optional[Callable[..., Any]] = None,
     dry_run: bool = False, sessions: Optional[List[List[Dict[str, Any]]]] = None,
@@ -717,21 +733,9 @@ def run_sleep_cycle(
                     except Exception as exc:
                         logger.debug("sleep propose/evaluate failed: %s", exc)
 
-                # 9. COMPILE (opt-in, learning.compile.enabled): turn the gateway check
-                # into a read-only tool with tests from real logs, checked in Docker, and
-                # leave it as a proposal a person tries with `janus self-improve show`.
-                # Never applied here. One model call at most. Best-effort.
+                # 9. COMPILE (opt-in): see _compile_step.
                 if not dry_run:
-                    try:
-                        from agent import procedure_compiler
-                        if procedure_compiler.enabled():
-                            metered.check()
-                            report["compiled"] = procedure_compiler.compile_gateway_check(
-                                llm_caller=llm_caller)
-                    except CycleStopped:
-                        raise
-                    except Exception as exc:
-                        logger.debug("sleep compile failed: %s", exc)
+                    _compile_step(report, metered)
         except CycleStopped as stop:
             report["stopped"] = str(stop)
         report["cost_usd"] = round(metered.cost_usd, 6)

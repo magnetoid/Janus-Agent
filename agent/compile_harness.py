@@ -22,12 +22,15 @@ import io
 import json
 import sys
 from pathlib import Path
+from typing import Any
 
 HERE = Path(__file__).resolve().parent
 
 
 def _load_tool():
     spec = importlib.util.spec_from_file_location("compiled_tool", HERE / "tool.py")
+    if spec is None or spec.loader is None:
+        raise SystemExit("tool.py cannot be loaded")
     module = importlib.util.module_from_spec(spec)
     sys.modules["compiled_tool"] = module  # dataclasses look their module up here
     spec.loader.exec_module(module)
@@ -64,7 +67,7 @@ def _sensitive(tool, evidence, got: str) -> bool:
 
 def check_cases(tool, cases) -> dict:
     verdicts = tuple(getattr(tool, "VERDICTS", ()) or ())
-    report = {"cases": [], "pinned": [], "sensitive": [], "ok": False}
+    report: dict[str, Any] = {"cases": [], "pinned": [], "sensitive": [], "ok": False}
     for i, case in enumerate(cases):
         expected = str(case.get("expected", ""))
         evidence = case.get("evidence")

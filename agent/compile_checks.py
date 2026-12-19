@@ -117,7 +117,7 @@ class _Checker(ast.NodeVisitor):
         return None
 
     def visit_Call(self, node: ast.Call) -> None:
-        kw = {k.arg: k.value for k in node.keywords}
+        kw: Dict[str, ast.AST] = {k.arg: k.value for k in node.keywords if k.arg is not None}
         if self._called(node, "subprocess", set(_SUBPROCESS_CALLS), self.from_subprocess):
             self._check_command(node, kw)
         elif self._called(node, "urllib.request", {"urlopen"}, self.from_urllib):
