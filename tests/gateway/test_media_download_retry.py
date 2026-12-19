@@ -387,10 +387,11 @@ class TestSSRFRedirectGuard:
 
     def _make_redirect_response(self, target_url: str):
         """Build a mock httpx response that looks like a redirect."""
-        resp = MagicMock()
-        resp.is_redirect = True
-        resp.next_request = MagicMock(url=target_url)
-        return resp
+        return httpx.Response(
+            302,
+            headers={"location": target_url},
+            request=httpx.Request("GET", "https://public.example/media"),
+        )
 
     def _make_client_capturing_hooks(self):
         """Return (mock_client, captured_kwargs dict) where captured_kwargs
@@ -477,6 +478,7 @@ class TestSSRFRedirectGuard:
         ok_response.content = b"\xff\xd8\xff fake jpeg"
         ok_response.raise_for_status = MagicMock()
         ok_response.is_redirect = False
+        ok_response.has_redirect_location = False
 
         mock_client, captured, factory = self._make_client_capturing_hooks()
 
