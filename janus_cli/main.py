@@ -15158,19 +15158,20 @@ def _cmd_skills_mine(args):
     if not messages:
         print(f"\n  Session {session_id} has no messages to mine.\n")
         return
-    try:
-        from tools.skills_tool import _find_all_skills
-        existing = [s["name"] for s in _find_all_skills()]
-    except Exception:
-        existing = []
     print(f"\n  Mining session {session_id} for reusable procedures…")
-    res = mine_session_skills(messages, existing_skill_names=existing)
+    res = mine_session_skills(messages)
     if res.get("error"):
         print(f"  ⚠ Mining failed: {res['error']}\n")
         return
     written = res.get("written", [])
+    enrichments = res.get("enrichments", [])
+    if enrichments:
+        print("  Proposed private enrichments for manual review (not skills):")
+        for path in enrichments:
+            print(f"    • {path}")
     if not written:
-        print("  No reusable procedures found worth saving.\n")
+        if not enrichments:
+            print("  No new drafts or enrichment proposals.\n")
         return
     print(f"  ✓ Drafted {len(written)} skill(s) under {display_janus_home()}/skills/.drafts/:")
     for w in written:

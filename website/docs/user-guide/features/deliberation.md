@@ -76,8 +76,15 @@ learning:
 With it on, at session end:
 
 - **Mined facts** must survive a batched advocate → skeptic → arbiter exchange before reaching the memory store. The skeptic checks for the classic failure: a session-scoped instruction ("use port 8080 *for this demo*") phrased as a permanent fact. The arbiter can also **revise** — narrow an overbroad claim instead of dropping it. Rejected facts are never silently destroyed: they're logged with the skeptic's objection (`janus logs`, grep `red-team rejected fact`).
-- **Skill drafts** are all still written to `~/.janus/skills/.drafts/` — drafts are *your* review quarantine — but rejected ones carry the objection as a flag. Read the flag first when reviewing.
+- **Skill drafts** go to the current profile's `skills/.drafts/` — drafts are *your* review quarantine. Rejected ones carry the objection as a flag. Read the flag first when reviewing.
+
 - **Session outcomes** are labeled by a quorum of two opposed judges (charitable: "did it materially advance the goal?" vs strict: "fully done, no unresolved errors?"). Only agreement produces a label; disagreement records honestly as "unclear" instead of one judge's coin flip polluting skill success-rate trajectories.
+
+### Procedure deduplication
+
+Session procedure mining first compares with the current profile's active and pending skills. It skips exact procedure matches (trigger, ordered steps, and optional helper), even under a different name. A matching name, or strong ordered-step overlap that keeps every existing step in order under the same trigger, goes to `skills/.drafts/.enrichments/` as a private Markdown review note linked to the existing skill or draft. This comparison is conservative and text-based, not a guarantee of semantic equivalence. Mining does not create numbered variants to resolve collisions.
+
+Review enrichment notes manually and preserve the target's approval requirements and safety checks. The notes include any dialectic objection but no executable helper. They are not loadable, trialable, or eligible for automatic promotion. Distinct procedures still use the ordinary draft and admission path.
 
 **Cost is bounded by design:** all of a session's facts ride in 3 batched calls (not 3 per fact), outcomes cost 2, everything runs on auxiliary models, and it all happens post-session — the live conversation's prompt cache is never touched. Infrastructure errors always fail open to today's behavior; a real arbiter rejection is never overridden.
 
