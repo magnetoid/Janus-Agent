@@ -175,12 +175,7 @@ def maybe_automine(
                 try:
                     from agent.skill_miner import mine_session_skills
 
-                    try:
-                        from tools.skills_tool import _find_all_skills
-                        existing = [s["name"] for s in _find_all_skills()]
-                    except Exception:
-                        existing = []
-                    mine_session_skills(snapshot, existing_skill_names=existing)
+                    mine_session_skills(snapshot)
                 except Exception as exc:
                     logger.debug("auto skill mining failed: %s", exc)
 

@@ -1,5 +1,6 @@
 """Tests for session-end procedure (skill) mining."""
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -110,3 +111,94 @@ def test_mine_best_effort_on_llm_failure(tmp_path):
 def test_empty_transcript_noop(tmp_path):
     res = mine_session_skills([], llm_caller=_fake_llm(ONE_SKILL), drafts_dir=tmp_path)
     assert res["proposals"] == [] and res["written"] == []
+
+
+def test_mining_dedup_and_private_enrichment(tmp_path, monkeypatch):
+    import janus_constants
+
+    monkeypatch.setattr(janus_constants, "get_janus_home", lambda: tmp_path)
+    skills = tmp_path / "skills"
+    active = write_skill_draft(_parse_proposals(ONE_SKILL)[0], skills / "devops")
+    original = (active / "SKILL.md").read_bytes()
+
+    def mine(**changes):
+        proposal = {**json.loads(ONE_SKILL)[0], **changes}
+        return mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(json.dumps([proposal])))
+
+    assert mine(name="stage-release")["written"] == []
+    extra = json.loads(ONE_SKILL)[0]["steps"] + ["Check the public health endpoint"]
+    report = mine(name="deploy-staging-2", steps=extra)
+    assert not report["written"]
+    [review] = (skills / ".drafts" / ".enrichments").glob("*.md")
+    assert "devops/deploy-staging/SKILL.md" in review.read_text()
+    assert "Check the public health endpoint" in review.read_text()
+    mine(name="deploy-staging-3", steps=extra)
+    assert list(review.parent.glob("*.md")) == [review]
+    assert (active / "SKILL.md").read_bytes() == original
+
+    distinct = mine(name="deploy-production", when_to_use="Only for production.",
+                    steps=["Require production approval", "Promote the signed artifact"])
+    assert len(distinct["written"]) == 1
+    assert not mine(name="ship-production", when_to_use="Only for production.",
+                    steps=["Require production approval", "Promote the signed artifact"])["written"]
+
+
+def test_step_overlap_does_not_collapse_distinct_scopes(tmp_path):
+    existing = _parse_proposals(ONE_SKILL)[0]
+    pending = write_skill_draft(existing, tmp_path)
+    proposal = json.loads(ONE_SKILL)[0]
+    proposal.update(name="staging-health-check", steps=proposal["steps"] + ["Check health"])
+
+    def run():
+        return mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(json.dumps([proposal])), drafts_dir=tmp_path)
+
+    near = run()
+    assert not near["written"] and len(near["enrichments"]) == 1
+    assert str(pending / "SKILL.md") in Path(near["enrichments"][0]).read_text(encoding="utf-8")
+    proposal.update(name="production-canary", when_to_use="Only for approved production canaries.")
+    assert len(run()["written"]) == 1
+
+
+def test_profile_mining_does_not_follow_linked_skill(tmp_path, monkeypatch):
+    import janus_constants
+
+    profile = tmp_path / "profile"
+    skills = profile / "skills"
+    skills.mkdir(parents=True)
+    foreign = write_skill_draft(_parse_proposals(ONE_SKILL)[0], tmp_path / "other-profile")
+    try:
+        (skills / foreign.name).symlink_to(foreign, target_is_directory=True)
+    except OSError:
+        pytest.skip("directory symlinks unavailable")
+    monkeypatch.setattr(janus_constants, "get_janus_home", lambda: profile)
+    res = mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(ONE_SKILL))
+    assert len(res["written"]) == 1
+    assert not res["enrichments"]
+
+
+def test_repeated_helper_uses_written_filename(tmp_path):
+    proposal = json.loads(ONE_SKILL)[0]
+    proposal.update(script_filename="Run_Check.py", script_content="print('ready')\n")
+    raw = json.dumps([proposal])
+    assert len(mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(raw), drafts_dir=tmp_path)["written"]) == 1
+    assert not mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(raw), drafts_dir=tmp_path)["proposals"]
+
+
+def test_bad_skill_file_does_not_prevent_mining(tmp_path):
+    bad = tmp_path / "broken"
+    bad.mkdir()
+    (bad / "SKILL.md").write_bytes(b"\xff")
+    result = mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(ONE_SKILL), drafts_dir=tmp_path)
+    assert result["error"] is None
+    assert len(result["written"]) == 1
+
+
+def test_replaced_approval_step_is_not_an_enrichment_by_overlap(tmp_path):
+    proposal = json.loads(ONE_SKILL)[0]
+    proposal["steps"] = ["Build", "Require release manager approval", "Upload", "Deploy", "Verify"]
+    write_skill_draft(_parse_proposals(json.dumps([proposal]))[0], tmp_path)
+    proposal["name"] = "deploy-on-call"
+    proposal["steps"][1] = "Require on-call engineer approval"
+    result = mine_session_skills(TRANSCRIPT, llm_caller=_fake_llm(json.dumps([proposal])), drafts_dir=tmp_path)
+    assert len(result["written"]) == 1
+    assert not result["enrichments"]

@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional
 
 from agent.memory_miner import _render_transcript  # shared transcript flattener
+from agent.skill_mining_review import family, helper_filename, inventory, overlap, slug as _slug, write_enrichment
 
 logger = logging.getLogger(__name__)
 
@@ -44,15 +45,13 @@ def _build_prompt(transcript: str, existing_names: List[str]) -> str:
         '  "script_filename": optional, e.g. "run.py" (empty if none)\n'
         '  "script_content": optional Python helper if one clearly helps (empty if none)\n\n'
         "Only include procedures that genuinely succeeded and are repeatable. "
-        f"Skip anything already covered by these existing skills: {existing}. "
+        f"Existing active and pending skills: {existing}. Skip procedures already "
+        "covered, but use the existing name for a genuinely new improvement. "
+        "Do not invent numbered variants; preserve distinct triggers and approval gates. "
         "If nothing qualifies, return []. Return ONLY the JSON array."
         f"\n\nTRANSCRIPT:\n{transcript}"
     )
 
-
-def _slug(name: str) -> str:
-    s = re.sub(r"[^a-z0-9]+", "-", str(name).strip().lower()).strip("-")
-    return s or "skill"
 
 
 def _parse_proposals(raw: Optional[str]) -> List[Dict[str, Any]]:
@@ -145,7 +144,7 @@ def render_skill_md(proposal: Dict[str, Any]) -> str:
     script_line = ""
     if proposal.get("script_filename") and proposal.get("script_content"):
         script_line = (
-            f"\nA helper script is included at `scripts/{proposal['script_filename']}` "
+            f"\nA helper script is included at `scripts/{helper_filename(proposal['script_filename'])}` "
             "— run it with the `terminal` tool.\n"
         )
     return (
@@ -171,11 +170,13 @@ def render_skill_md(proposal: Dict[str, Any]) -> str:
     )
 
 
-def write_skill_draft(proposal: Dict[str, Any], drafts_dir: Optional[Path] = None) -> Path:
+def write_skill_draft(
+    proposal: Dict[str, Any], drafts_dir: Optional[Path] = None, *, allow_numbered: bool = True,
+) -> Path:
     """Write a draft skill (SKILL.md + optional script) under skills/.drafts/.
 
-    Returns the skill directory. A clashing name gets a ``-2``, ``-3`` suffix so
-    repeated mining never overwrites an earlier draft.
+    Returns the skill directory. Direct callers may allow numbered suffixes;
+    session mining disables them and never overwrites an earlier draft.
     """
     if drafts_dir is None:
         from janus_constants import get_janus_home
@@ -183,15 +184,15 @@ def write_skill_draft(proposal: Dict[str, Any], drafts_dir: Optional[Path] = Non
     base = proposal["name"]
     target = drafts_dir / base
     n = 2
-    while target.exists():
+    while allow_numbered and target.exists():
         target = drafts_dir / f"{base}-{n}"
         n += 1
-    target.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=False)
     (target / "SKILL.md").write_text(render_skill_md(proposal), encoding="utf-8")
     if proposal.get("script_filename") and proposal.get("script_content"):
         scripts = target / "scripts"
         scripts.mkdir(exist_ok=True)
-        fname = _slug(proposal["script_filename"].rsplit(".", 1)[0]) + ".py"
+        fname = helper_filename(proposal["script_filename"])
         (scripts / fname).write_text(proposal["script_content"], encoding="utf-8")
     from agent.learning_drafts import mark_skill
     mark_skill(target)
@@ -214,15 +215,23 @@ def mine_session_skills(
 ) -> Dict[str, Any]:
     """Mine reusable procedures from ``messages`` and (optionally) write drafts.
 
-    Returns ``{"proposals": [...], "written": [paths], "error": None|str}``.
+    Returns proposals, written draft paths, private enrichment paths, and any error.
     Never raises.
     """
-    result: Dict[str, Any] = {"proposals": [], "written": [], "error": None}
-    existing = {n.strip().lower() for n in (existing_skill_names or []) if n}
+    result: Dict[str, Any] = {"proposals": [], "written": [], "enrichments": [], "error": None}
     try:
         transcript = _render_transcript(messages)
         if not transcript.strip():
             return result
+        from janus_constants import get_janus_home
+        skills = get_janus_home() / "skills"
+        drafts = drafts_dir if drafts_dir is not None else skills / ".drafts"
+        if skills.is_symlink() or drafts.is_symlink():
+            return result
+        seen = inventory(skills, drafts)
+        existing = {_slug(n) for n in (existing_skill_names or []) if n}
+        indexed = {p["name"] for p, _ in seen}
+        blocked = {family(n) for n in existing - indexed}
         if llm_caller is None:
             from agent.auxiliary_client import call_llm as llm_caller
         response = llm_caller(
@@ -231,16 +240,25 @@ def mine_session_skills(
             model=model,
             messages=[
                 {"role": "system", "content": _SYSTEM},
-                {"role": "user", "content": _build_prompt(transcript, sorted(existing))},
+                {"role": "user", "content": _build_prompt(transcript, sorted(existing | indexed))},
             ],
             temperature=0,
             max_tokens=1500,
         )
         raw = response.choices[0].message.content
-        proposals = [
-            p for p in _parse_proposals(raw)
-            if p["name"].lower() not in existing
-        ][:max_skills]
+        proposals = []
+        for p in _parse_proposals(raw):
+            if len(proposals) >= max_skills:
+                break
+            duplicate, target = overlap(p, seen)
+            if duplicate or family(p["name"]) in blocked:
+                continue
+            if target is not None:
+                p["enrichment_target"] = str(target)
+            else:
+                target = drafts / p["name"] / "SKILL.md"
+            seen.append((p, target))
+            proposals.append(p)
         result["flagged"] = []  # drafts that failed the verification gate
 
         # Optional dialectic admission gate (learning.dialectic.* — off by
@@ -252,14 +270,30 @@ def mine_session_skills(
         red_team_objections: Dict[str, str] = {}
         if dialectic_enabled("skills") and proposals:
             proposals, red_team_objections = _red_team_proposals(
-                proposals, transcript, sorted(existing), llm_caller=llm_caller,
+                proposals, transcript, sorted(existing | indexed), llm_caller=llm_caller,
             )
         result["proposals"] = proposals
-        if write_drafts:
+        if write_drafts and proposals:
             from agent.skill_verifier import verify_skill_dir
+            from agent.store_lock import locked_store
             for p in proposals:
                 try:
-                    path = write_skill_draft(p, drafts_dir=drafts_dir)
+                    if skills.is_symlink() or drafts.is_symlink() or (drafts / ".mining.lock").is_symlink():
+                        break
+                    with locked_store(drafts / ".mining"):
+                        if skills.is_symlink() or drafts.is_symlink():
+                            break
+                        duplicate, target = overlap(p, inventory(skills, drafts))
+                        if duplicate:
+                            continue
+                        if target is not None:
+                            note = write_enrichment(p, target, drafts, red_team_objections.get(p["name"], ""))
+                            if note is not None:
+                                result["enrichments"].append(str(note))
+                            continue
+                        if p.get("enrichment_target"):
+                            continue  # Never replace a missing review target with a new skill.
+                        path = write_skill_draft(p, drafts_dir=drafts, allow_numbered=False)
                     result["written"].append(str(path))
                     verdict = verify_skill_dir(path)
                     if not verdict["ok"]:
