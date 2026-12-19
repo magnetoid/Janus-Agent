@@ -393,6 +393,18 @@ def is_safe_url(url: str) -> bool:
         return False
 
 
+def redirect_target(response) -> "str | None":
+    """Where a redirect response sends the client, or None if it is not one.
+
+    For httpx response event hooks that guard redirects. ``response.next_request``
+    will not do: httpx 0.28 runs response hooks before it attaches the next
+    request, so while following redirects it is always None there.
+    """
+    if not response.has_redirect_location:
+        return None
+    return str(response.url.join(response.headers["location"]))
+
+
 async def async_is_safe_url(url: str) -> bool:
     """Same rules as :func:`is_safe_url`, but run the DNS work off the event loop.
 
