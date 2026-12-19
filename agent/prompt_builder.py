@@ -1117,6 +1117,8 @@ def _draft_trial_entries(skills_dir) -> "list[tuple[str, str]]":
     The DIRECTORY name is the draft's handle (``skill_view("draft:<dir>")``
     resolves by directory), so it is what the index must advertise.
     """
+    from agent.draft_scan import refusal as draft_refusal
+
     entries: "list[tuple[str, str]]" = []
     try:
         drafts = skills_dir / ".drafts"
@@ -1127,6 +1129,8 @@ def _draft_trial_entries(skills_dir) -> "list[tuple[str, str]]":
                 fm, _ = parse_frontmatter(md.read_text(encoding="utf-8"))
             except Exception:
                 continue
+            if draft_refusal(md.parent):
+                continue  # learning.governor.scan_drafts: flagged drafts are not offered
             entries.append((md.parent.name, extract_skill_description(fm)))
     except Exception as exc:
         logger.debug("draft trial scan failed: %s", exc)

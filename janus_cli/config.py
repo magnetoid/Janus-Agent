@@ -2141,6 +2141,12 @@ DEFAULT_CONFIG = {
             # promotion gate demands. Off = drafts stay fully quarantined
             # (and, having no trajectory, can never auto-promote).
             "trial_drafts": False,
+            # Run the skills security scanner (tools/skills_guard.py) on each
+            # draft before it is offered as a trial, loaded through `draft:`,
+            # or auto-promoted. Refuses anything not "safe" and any finding
+            # about credentials, exfiltration or destructive commands
+            # (agent/draft_scan.py).
+            "scan_drafts": False,
             "caution_ratio": 0.6,    # soft-band multiplier on the freeze thresholds → CAUTION
             "caution_extra_uses": 2,         # CAUTION raises graph.min_uses_for_promotion by this
             "caution_success_floor": 0.85,   # CAUTION raises graph.promotion_success_threshold to ≥ this
