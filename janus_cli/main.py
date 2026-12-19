@@ -16449,6 +16449,46 @@ def _register_delegations_command(subparsers):
     delegations_parser.set_defaults(func=cmd_delegations)
 
 
+def _show_tool_proposal(rec: dict, *, run: bool, timeout: int = 30) -> int:
+    """`janus self-improve show` for a compiled tool: its review, then one live run.
+
+    This is the only place a compiled tool runs on the host before it is
+    applied, so it runs only here, with the person who asked for it watching.
+    """
+    import json as _json
+    import subprocess as _subprocess
+
+    from janus_constants import get_janus_home
+
+    print(f"\n  {rec['id']}  [{rec['status']}]  kind=tool")
+    print(f"    target:    {rec['target']}")
+    bundle = Path(str(rec.get("content") or ""))
+    if not (bundle / "tool.py").is_file():
+        print(f"\n  bundle missing: {bundle}\n")
+        return 1
+    review = bundle / "REVIEW.md"
+    print("\n" + (review.read_text(encoding="utf-8") if review.is_file() else "(no REVIEW.md)"))
+    if not run:
+        return 0
+    print("  Running the proposed tool once on this Mac (read-only)…\n")
+    try:
+        p = _subprocess.run(
+            [sys.executable, "-I", "compile_harness.py", "live", str(get_janus_home())],
+            cwd=bundle, capture_output=True, text=True, timeout=timeout, check=False)
+    except _subprocess.TimeoutExpired:
+        print(f"  timed out after {timeout} s\n")
+        return 0
+    if p.returncode != 0:
+        last = (p.stderr.strip().splitlines() or ["no output"])[-1]
+        print(f"  failed: {last}\n")
+        return 0
+    try:
+        print(_json.dumps(_json.loads(p.stdout), indent=2, ensure_ascii=False) + "\n")
+    except ValueError:
+        print(p.stdout[-2000:] + "\n")
+    return 0
+
+
 def _register_self_improve_command(subparsers):
     """Add `janus self-improve` to the command line."""
     # =========================================================================
@@ -16469,6 +16509,8 @@ def _register_self_improve_command(subparsers):
     si_sub.add_parser("list", help="List proposals and their status")
     _si_show = si_sub.add_parser("show", help="Show one proposal (with lineage + diff)")
     _si_show.add_argument("id")
+    _si_show.add_argument("--no-run", action="store_true",
+                          help="For a compiled tool: show the review without running it")
     _si_ap = si_sub.add_parser("approve", help="Approve an evaluated proposal")
     _si_ap.add_argument("id")
     _si_pr = si_sub.add_parser("promote", help="Apply an approved+gated proposal")
@@ -16619,6 +16661,8 @@ def _register_self_improve_command(subparsers):
             rec = si.get(args.id)
             if not rec:
                 print(f"\n  no such proposal: {args.id}\n"); return 1
+            if rec.get("kind") == "tool":
+                return _show_tool_proposal(rec, run=not getattr(args, "no_run", False))
             print(f"\n  {rec['id']}  [{rec['status']}]  kind={rec['kind']}")
             print(f"    target:    {rec['target']}")
             print(f"    rationale: {rec.get('rationale') or '—'}")
