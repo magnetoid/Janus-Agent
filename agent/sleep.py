@@ -568,6 +568,7 @@ def run_sleep_cycle(
         "promote": None, "reconciled": [], "pruned": [], "lessons": [],
         "contrast_lessons": [], "gaps": [], "unverified_sessions": 0,
         "self_challenge": None, "proposed": [], "evaluated": [], "vetoed": [],
+        "compiled": None,
         "error": None,
     }
     read_all = False
@@ -715,6 +716,22 @@ def run_sleep_cycle(
                                 proposed, llm_caller=llm_caller).get("vetoed", [])
                     except Exception as exc:
                         logger.debug("sleep propose/evaluate failed: %s", exc)
+
+                # 9. COMPILE (opt-in, learning.compile.enabled): turn the gateway check
+                # into a read-only tool with tests from real logs, checked in Docker, and
+                # leave it as a proposal a person tries with `janus self-improve show`.
+                # Never applied here. One model call at most. Best-effort.
+                if not dry_run:
+                    try:
+                        from agent import procedure_compiler
+                        if procedure_compiler.enabled():
+                            metered.check()
+                            report["compiled"] = procedure_compiler.compile_gateway_check(
+                                llm_caller=llm_caller)
+                    except CycleStopped:
+                        raise
+                    except Exception as exc:
+                        logger.debug("sleep compile failed: %s", exc)
         except CycleStopped as stop:
             report["stopped"] = str(stop)
         report["cost_usd"] = round(metered.cost_usd, 6)
