@@ -166,6 +166,18 @@ Start with `janus learning enable`. These settings are for tuning.
 | `self_challenge.max_per_cycle` | `2` | Practice tasks per sleep cycle, when self-challenge is on. |
 | `autonomy.frozen` | `false` | Stops all unattended work. `janus autonomy freeze` does the same. |
 
+## Curiosity mode
+
+See [Curiosity mode](../user-guide/features/curiosity-mode). Switch it per conversation with `/curiosity on`.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `curiosity.enabled` | `false` | Whether new conversations start with curiosity mode on. |
+| `curiosity.start_look` | `true` | While it is on, look around each task that isn't trivial before working on it. |
+| `curiosity.start_timeout_s` | `12` | Seconds a look may take. A look that runs out adds nothing. |
+| `curiosity.max_note_chars` | `1500` | Longest note a look may add to your message. |
+| `auxiliary.curiosity` | `provider: auto` | The model that picks what helps from what a look found. |
+
 ## Subagents and models
 
 | Setting | Default | What it does |

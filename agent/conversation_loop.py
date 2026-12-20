@@ -3465,6 +3465,14 @@ def _recall_memories(agent, messages, current_turn_user_idx, original_user_messa
                     _cur_msg["content"] + "\n\n" + _lessons_context)
         except (IndexError, KeyError, TypeError):
             pass
+    # Curiosity mode (/curiosity on): one bounded look around the task, added
+    # to this same message and persisted, like the lessons above. Off = no-op.
+    try:
+        from agent.curiosity import append_note, start_look
+        append_note(messages, current_turn_user_idx, start_look(
+            agent, original_user_message if isinstance(original_user_message, str) else ""))
+    except Exception:
+        pass
     return _ext_prefetch_cache
 
 

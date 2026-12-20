@@ -70,7 +70,21 @@ def finalize_turn(agent: Any, result: Any) -> Any:
         _record(result, checked)
     except Exception as exc:
         logger.debug("turn result: the outcome was not recorded: %s", exc)
+    _note_curiosity(agent, result, checked)
     return result
+
+
+def _note_curiosity(agent: Any, result: Dict[str, Any], checked: bool) -> None:
+    """Tell curiosity mode how a turn that had a look ended."""
+    if not getattr(agent, "_curiosity_look_id", None):
+        return
+    status = (result.get("verification") or {}).get("status") if checked else None
+    try:
+        from agent.curiosity import finish_turn
+
+        finish_turn(agent, status if status in ("pass", "fail") else "none")
+    except Exception as exc:
+        logger.debug("turn result: curiosity outcome not logged: %s", exc)
 
 
 def _work(agent: Any) -> Dict[str, Any]:
