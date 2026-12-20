@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import re
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from agent.auxiliary_client import call_llm
 from agent.cost_ledger import record_auxiliary_call
@@ -28,7 +28,7 @@ _SYSTEM = (
 )
 
 
-def _prompt(query: str, items: Sequence[Dict[str, Any]]) -> str:
+def _prompt(query: str, items: Sequence[Mapping[str, Any]]) -> str:
     listed = "\n\n".join(
         f"ref: {i['ref']}\nsource: {i['source']}\ntitle: {i['title']}\n{i['text']}" for i in items)
     return f"Task:\n{query}\n\nItems:\n{listed}"
@@ -44,7 +44,7 @@ def _parse(raw: str) -> List[Dict[str, Any]]:
     return [k for k in keep if isinstance(k, dict) and isinstance(k.get("ref"), str)]
 
 
-def condense(query: str, items: Sequence[Dict[str, Any]], *, session_id: str, timeout: float,
+def condense(query: str, items: Sequence[Mapping[str, Any]], *, session_id: str, timeout: float,
              agent: Optional[Any] = None) -> List[Dict[str, Any]]:
     """The items worth keeping: ``{ref, source, title, why}`` each; [] on any failure."""
     if not items:
