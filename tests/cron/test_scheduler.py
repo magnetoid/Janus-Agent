@@ -2976,3 +2976,25 @@ def test_toolsets_for_opted_in_run():
     assert "cron_progress" in enabled and "cron_progress" not in disabled
     enabled, disabled = _cron_toolsets(job, cfg)
     assert "cron_progress" in disabled and "cron_progress" not in (enabled or [])
+
+
+def test_opted_in_run_gets_tool_when_toolsets_fall_back_to_all():
+    """enabled=None means "every toolset", which leaves cron_progress out."""
+    from cron.scheduler import _cron_toolsets
+    from model_tools import _compute_tool_definitions, discover_builtin_tools
+
+    discover_builtin_tools()
+
+    def names(enabled, disabled):
+        return {d["function"]["name"] for d in _compute_tool_definitions(enabled, disabled, True)}
+
+    job = {"id": "j", "_cron_run_id": "0123456789ab"}
+    with patch("cron.scheduler._resolve_cron_enabled_toolsets", return_value=None), \
+         patch("cron.scheduler._resolve_cron_disabled_toolsets", return_value=[]):
+        enabled, disabled = _cron_toolsets(job, {})
+        plain_enabled, plain_disabled = _cron_toolsets({"id": "j"}, {})
+
+    opted = names(enabled, disabled)
+    assert "cron_progress" in opted
+    # Nothing else changes: same tools as the plain fallback run, plus this one.
+    assert opted - {"cron_progress"} == names(plain_enabled, plain_disabled)

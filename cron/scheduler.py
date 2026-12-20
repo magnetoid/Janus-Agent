@@ -127,7 +127,13 @@ def _cron_toolsets(job: dict, cfg: dict) -> tuple[list[str] | None, list[str]]:
     enabled = _resolve_cron_enabled_toolsets(job, cfg)
     disabled = _resolve_cron_disabled_toolsets(cfg)
     if job.get("_cron_run_id"):
-        if enabled is not None and "cron_progress" not in enabled:
+        if enabled is None:
+            # None means "every toolset", and that set leaves explicit-only
+            # toolsets out. Spell it out so cron_progress can be added.
+            from toolsets import EXPLICIT_ONLY_TOOLSETS, get_all_toolsets
+
+            enabled = [t for t in get_all_toolsets() if t not in EXPLICIT_ONLY_TOOLSETS]
+        if "cron_progress" not in enabled:
             enabled = [*enabled, "cron_progress"]
         disabled = [t for t in disabled if t != "cron_progress"]
     else:
