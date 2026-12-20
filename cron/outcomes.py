@@ -79,7 +79,9 @@ def runs_file(job_id: str) -> Path:
 def record_run(job_id: str, entry: dict, keep: int = 200) -> None:
     """Append one run to a job's history, trimming old entries."""
     path = runs_file(job_id)
-    line = json.dumps(entry, ensure_ascii=False, default=str)
+    # ASCII-only, so a write cut short by a crash or a full disk can never
+    # split a multi-byte character and make the whole file undecodable.
+    line = json.dumps(entry, ensure_ascii=True, default=str)
     with _HISTORY_LOCK:
         state_root = path.parent.parent
         state_root.mkdir(parents=True, exist_ok=True)
@@ -90,7 +92,7 @@ def record_run(job_id: str, entry: dict, keep: int = 200) -> None:
             f.write(line + "\n")
         _jobs._secure_file(path)
 
-        lines = path.read_text(encoding="utf-8").splitlines()
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         if keep > 0 and len(lines) > 2 * keep:
             fd, tmp_path = tempfile.mkstemp(
                 dir=str(path.parent), suffix=".tmp", prefix=".runs_"
@@ -114,7 +116,7 @@ def read_runs(job_id: str, limit: int = 20) -> list[dict]:
     """A job's runs, newest first, at most ``limit``. Corrupt lines are skipped."""
     path = runs_file(job_id)
     try:
-        text = path.read_text(encoding="utf-8")
+        text = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
         return []
     runs: list[dict] = []

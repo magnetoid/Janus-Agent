@@ -89,3 +89,14 @@ def test_remove_job_state(tmp_cron_dir):
     remove_job_state("job1")
     assert not runs_file("job1").parent.exists()
     remove_job_state("../x")  # no exception
+
+
+def test_split_multibyte_line_does_not_break_history(tmp_cron_dir):
+    record_run("job1", {"run_id": "a", "error": "greška"})
+    with runs_file("job1").open("ab") as f:
+        f.write('{"error": "ž'.encode("utf-8")[:-1] + b"\n")  # cut mid-character
+    for i in range(12):
+        record_run("job1", {"run_id": str(i), "error": "greška ⚠️"}, keep=5)
+    runs = read_runs("job1", limit=100)
+    assert runs[0]["run_id"] == "11" and runs[0]["error"] == "greška ⚠️"
+    assert len(runs_file("job1").read_bytes().splitlines()) <= 10
