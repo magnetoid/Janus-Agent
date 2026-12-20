@@ -10,6 +10,7 @@ result is added at the end of the turn (``finish_turn``).
 """
 from __future__ import annotations
 
+import contextvars
 import json
 import logging
 import os
@@ -85,8 +86,8 @@ def _load_seen() -> Dict[str, List[str]]:
 def _remember_seen(session_id: str, refs: List[str]) -> None:
     with _seen_lock:
         data = _load_seen()
-        data.pop(session_id, None)
-        data[session_id] = (data.get(session_id, []) + refs)[-_SEEN_PER_SESSION:]
+        earlier = data.pop(session_id, None) or []
+        data[session_id] = (earlier + refs)[-_SEEN_PER_SESSION:]
         while len(data) > _SEEN_SESSIONS:
             data.pop(next(iter(data)))
         path = _seen_path()
@@ -117,29 +118,39 @@ def _workdir_and_backend() -> tuple:
     return os.getenv("TERMINAL_CWD") or os.getcwd(), backend
 
 
-def _look(agent: Any, query: str, cfg: Dict[str, Any], record: Dict[str, Any]) -> str:
-    """Rings, then the keep call; fills ``record``. Raises _Interrupted."""
+def _look(agent: Any, query: str, cfg: Dict[str, Any], record: Dict[str, Any],
+          where: tuple, deadline: float) -> List[Dict[str, Any]]:
+    """Rings, then the keep call; the kept items. Fills ``record``. Raises _Interrupted.
+
+    Runs in the worker thread. Stops at the first check after the deadline or an
+    interrupt, so a look that ran out makes no keep call. It never marks refs
+    as seen: only the caller does, once it uses the note.
+    """
     def check() -> None:
-        if getattr(agent, "_interrupt_requested", False):
+        if getattr(agent, "_interrupt_requested", False) or time.monotonic() >= deadline:
             raise _Interrupted()
 
     session_id = agent.session_id
     db = agent._get_session_db_for_recall()
     ring1 = known_items(query, session_id=session_id, db=db)
     check()
-    cwd, backend = _workdir_and_backend()
-    ring2 = around_items(query, cwd=cwd, backend=backend)
+    cwd, backend = where
+    ring2 = around_items(query, cwd=cwd, backend=backend, deadline=deadline)
     check()
     record["found"] = {"1": len(ring1), "2": len(ring2)}
     seen = set(_load_seen().get(session_id, []))
     fresh = [i for i in ring1 + ring2 if i["ref"] not in seen]
+    if not fresh:
+        return []
     kept = condense(query, fresh, session_id=session_id,
-                    timeout=float(cfg["start_timeout_s"]), agent=agent) if fresh else []
+                    timeout=max(0.1, deadline - time.monotonic()), agent=agent)
     check()
-    record["kept"] = len(kept)
-    if kept:
-        _remember_seen(session_id, [k["ref"] for k in kept])
-    return render_note(kept, int(cfg["max_note_chars"]))
+    return kept
+
+
+def _log_skip(agent: Any, outcome: str) -> None:
+    curiosity_log.append({"ts": time.time(), "session_id": agent.session_id,
+                          "trigger": "start", "outcome": outcome})
 
 
 def start_look(agent: Any, user_message: str) -> str:
@@ -147,11 +158,14 @@ def start_look(agent: Any, user_message: str) -> str:
     cfg = _config()
     if not cfg.get("start_look") or not isinstance(user_message, str) or not user_message.strip():
         return ""
+    if getattr(agent, "_delegate_depth", 0):
+        return ""  # a subagent's task is not a user turn
     if not _switched_on(agent, cfg):
         return ""
     from agent.task_complexity import classify_complexity
 
     if classify_complexity(user_message) == "simple":
+        _log_skip(agent, "skipped_simple")
         return ""
     look_id = uuid.uuid4().hex[:12]
     agent._curiosity_look_id = look_id
@@ -159,31 +173,46 @@ def start_look(agent: Any, user_message: str) -> str:
                               "trigger": "start", "rings": [1, 2], "found": {"1": 0, "2": 0},
                               "kept": 0, "note_chars": 0}
     box: Dict[str, Any] = {}
+    # Read here, not in the worker: a new thread does not see this thread's
+    # context variables (a cron job's sandbox backend, a profile's home).
+    where = _workdir_and_backend()
+    query = _query(user_message)
+    started = time.monotonic()
+    deadline = started + float(cfg["start_timeout_s"])
 
     def work() -> None:
         try:
-            box["note"] = _look(agent, _query(user_message), cfg, record)
+            box["kept"] = _look(agent, query, cfg, record, where, deadline)
         except _Interrupted:
-            box["outcome"] = "interrupted"
+            box["stopped"] = True
         except Exception as exc:
             logger.info("curiosity: the look failed: %s", exc)
-            box["outcome"] = "error"
+            box["error"] = True
 
-    started = time.monotonic()
-    worker = threading.Thread(target=work, name="curiosity-look", daemon=True)
+    worker = threading.Thread(target=contextvars.copy_context().run, args=(work,),
+                              name="curiosity-look", daemon=True)
     worker.start()
-    deadline = started + float(cfg["start_timeout_s"])
+    interrupted = False
     while worker.is_alive() and time.monotonic() < deadline:
         if getattr(agent, "_interrupt_requested", False):
-            box.setdefault("outcome", "interrupted")
+            interrupted = True
             break
         worker.join(0.05)
-    note = "" if worker.is_alive() else box.get("note", "")
-    if worker.is_alive() and "outcome" not in box:
-        box["outcome"] = "timeout"
-    note = note if "outcome" not in box else ""
-    record.update(note_chars=len(note), duration_s=round(time.monotonic() - started, 3),
-                  outcome=box.get("outcome") or ("note" if note else "nothing"))
+    interrupted = interrupted or bool(getattr(agent, "_interrupt_requested", False))
+    if worker.is_alive() or ("stopped" in box and not interrupted):
+        outcome, kept = ("interrupted" if interrupted else "timeout"), []
+    elif interrupted:
+        outcome, kept = "interrupted", []
+    elif box.get("error"):
+        outcome, kept = "error", []
+    else:
+        kept = box.get("kept") or []
+        outcome = "note" if kept else "nothing"
+    note = render_note(kept, int(cfg["max_note_chars"])) if kept else ""
+    if note:
+        _remember_seen(agent.session_id, [k["ref"] for k in kept])
+    record.update(kept=len(kept), note_chars=len(note),
+                  duration_s=round(time.monotonic() - started, 3), outcome=outcome)
     curiosity_log.append(record)
     return note
 

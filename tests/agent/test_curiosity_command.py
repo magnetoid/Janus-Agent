@@ -43,6 +43,7 @@ def test_status_counts_come_from_the_log(db):
     curiosity_log.append({"session_id": "s1", "look_id": "b", "kept": 0})
     curiosity_log.append({"session_id": "s2", "look_id": "c", "kept": 1})
     curiosity_log.append({"look_id": "a", "check": "pass"})  # outcome line, not a look
+    curiosity_log.append({"session_id": "s1", "outcome": "skipped_simple"})  # no look ran
     assert curiosity_log.session_counts("s1") == {"looks": 2, "notes": 1, "web_calls": 0}
     assert command_reply(db, "s1", "status") == "Curiosity mode: off. This conversation: 2 looks, 1 notes added."
 

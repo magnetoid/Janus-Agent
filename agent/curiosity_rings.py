@@ -13,6 +13,7 @@ import json
 import logging
 import re
 import subprocess
+import time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, TypedDict
 
@@ -49,7 +50,7 @@ def _clean(text: str) -> str:
 
 
 def _item(ring: int, source: str, title: str, text: str, ref: str) -> Item:
-    return Item(ring=ring, source=source, title=title[:120], text=_clean(text), ref=ref)
+    return Item(ring=ring, source=source, title=_clean(title)[:120], text=_clean(text), ref=ref)
 
 
 # ── ring 1 sources (thin wrappers so tests can replace them) ────────────────
@@ -185,9 +186,11 @@ def _off_limits(cwd: Path) -> bool:
             or janus in root.parents or not root.is_dir())
 
 
-def _walk(root: Path) -> Iterable[Path]:
+def _walk(root: Path, deadline: Optional[float] = None) -> Iterable[Path]:
     stack = [root]
     while stack:
+        if deadline is not None and time.monotonic() >= deadline:
+            return
         folder = stack.pop()
         try:
             entries = sorted(folder.iterdir())
@@ -203,9 +206,11 @@ def _walk(root: Path) -> Iterable[Path]:
                 yield entry
 
 
-def _file_hits(root: Path, words: Set[str]) -> List[Item]:
+def _file_hits(root: Path, words: Set[str], deadline: Optional[float]) -> List[Item]:
     items: List[Item] = []
-    for count, path in enumerate(_walk(root)):
+    for count, path in enumerate(_walk(root, deadline)):
+        if deadline is not None and time.monotonic() >= deadline:
+            break
         if count >= MAX_FILES or len(items) >= MAX_FILE_HITS:
             break
         text = _read_text(path)
@@ -231,15 +236,19 @@ def _git_hits(root: Path, words: Set[str]) -> List[Item]:
     return [_item(2, "git", "git log", "\n".join(lines), f"git:{root}")] if lines else []
 
 
-def around_items(query: str, *, cwd: str, backend: str) -> List[Item]:
-    """Ring 2: matching files in the working folder and matching git log lines."""
+def around_items(query: str, *, cwd: str, backend: str,
+                 deadline: Optional[float] = None) -> List[Item]:
+    """Ring 2: matching files in the working folder and matching git log lines.
+
+    ``deadline`` (a ``time.monotonic()`` value) stops the walk early.
+    """
     root = Path(cwd or ".")
     words = _tokens(query, 4)
     if backend != "local" or not words or _off_limits(root):
         return []
     root = root.resolve()
     try:
-        return _file_hits(root, words) + _git_hits(root, words)
+        return _file_hits(root, words, deadline) + _git_hits(root, words)
     except Exception as exc:
         logger.debug("curiosity ring 2 failed: %s", exc)
         return []

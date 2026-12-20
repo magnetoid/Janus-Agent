@@ -124,3 +124,11 @@ def test_item_text_is_redacted_and_capped(tmp_path):
     items = rings.around_items("staging", cwd=str(tmp_path), backend="local")
     assert items and key not in items[0]["text"]
     assert len(items[0]["text"]) <= 1200
+
+
+def test_titles_are_redacted(quiet_ring1, monkeypatch):
+    key = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6"
+    monkeypatch.setattr(rings, "_memory_recall", lambda q, n: [
+        {"text": f"deployed with token {key} today", "source": "journal:2026-12-19"}])
+    (item,) = rings.known_items("deployed token", session_id="s", db=None)
+    assert key not in item["title"] and key not in item["text"]

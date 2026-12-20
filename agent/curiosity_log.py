@@ -41,7 +41,7 @@ def session_counts(session_id: str) -> Dict[str, int]:
             row = json.loads(line)
         except ValueError:
             continue
-        if not isinstance(row, dict) or row.get("session_id") != session_id:
+        if not isinstance(row, dict) or row.get("session_id") != session_id or not row.get("look_id"):
             continue
         counts["looks"] += 1
         counts["notes"] += 1 if row.get("kept") else 0

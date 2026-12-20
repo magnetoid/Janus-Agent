@@ -43,7 +43,7 @@ def test_off_does_nothing_and_logs_nothing(agent):
 def test_simple_message_is_skipped(agent):
     set_on(agent.db, "s1", True)
     assert curiosity.start_look(agent, "thanks!") == ""
-    assert _lines() == []
+    assert [x["outcome"] for x in _lines()] == ["skipped_simple"]
 
 
 def test_on_returns_note_and_logs_one_line(agent):
@@ -117,3 +117,58 @@ def test_note_is_appended_to_current_user_message_only():
     assert messages[2]["content"] == "second\n\nNOTE"
     curiosity.append_note(messages, 2, "NOTE")  # never twice
     assert messages[2]["content"] == "second\n\nNOTE"
+
+
+def test_refs_stay_seen_across_three_looks(agent, monkeypatch):
+    set_on(agent.db, "s1", True)
+    other = {**ITEM, "ref": "file:b", "source": "file", "title": "b"}
+    for items in ([ITEM], [other], [ITEM, other]):
+        monkeypatch.setattr(curiosity, "known_items", lambda q, _i=items, **kw: _i)
+        curiosity.start_look(agent, TASK)
+    assert _lines()[-1]["outcome"] == "nothing"
+
+
+def test_timed_out_look_spends_nothing_and_marks_nothing_seen(agent, monkeypatch):
+    set_on(agent.db, "s1", True)
+    monkeypatch.setattr(curiosity, "_config", lambda: {"start_look": True, "start_timeout_s": 0.2,
+                                                       "max_note_chars": 1500})
+    monkeypatch.setattr(curiosity, "known_items", lambda q, **kw: time.sleep(0.4) or [ITEM])
+    called = []
+    monkeypatch.setattr(curiosity, "condense", lambda *a, **kw: called.append(1) or [])
+    assert curiosity.start_look(agent, TASK) == ""
+    time.sleep(0.6)  # let the worker finish its ring
+    assert called == []
+    assert curiosity._load_seen().get("s1") is None
+
+
+def test_keep_call_gets_only_the_time_left(agent, monkeypatch):
+    set_on(agent.db, "s1", True)
+    monkeypatch.setattr(curiosity, "known_items", lambda q, **kw: time.sleep(0.3) or [ITEM])
+    seen = {}
+    monkeypatch.setattr(curiosity, "condense", lambda q, items, **kw: seen.update(kw) or [])
+    curiosity.start_look(agent, TASK)
+    assert seen["timeout"] <= 5 - 0.3 + 0.01
+
+
+def test_subagent_turns_get_no_look(agent):
+    set_on(agent.db, "s1", True)
+    agent._delegate_depth = 1
+    assert curiosity.start_look(agent, TASK) == ""
+
+
+def test_backend_is_read_in_the_calling_thread(agent, monkeypatch):
+    import threading
+
+    set_on(agent.db, "s1", True)
+    where = []
+    monkeypatch.setattr(curiosity, "_workdir_and_backend",
+                        lambda: where.append(threading.current_thread().name) or ("/tmp", "docker"))
+    curiosity.start_look(agent, TASK)
+    assert where == [threading.current_thread().name]
+
+
+def test_skipped_simple_turn_is_logged(agent):
+    set_on(agent.db, "s1", True)
+    curiosity.start_look(agent, "fix the staging deploy")
+    (line,) = _lines()
+    assert line["outcome"] == "skipped_simple" and "look_id" not in line
