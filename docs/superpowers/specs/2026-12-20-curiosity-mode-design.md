@@ -1,6 +1,6 @@
 # Curiosity mode — design
 
-Date: 2026-12-20. Status: draft for Marko's approval.
+Date: 2026-12-20. Status: draft; all questions answered, waiting for approval.
 
 ## Intent
 
@@ -85,7 +85,7 @@ Marko picked A on 2026-12-20.
   `_mirror_slash_side_effects`. In the gateway, set it under both the session
   key and `entry.session_id`, as `/plan` does. It changes only the session's
   state; the next turn uses it.
-- **How long the switch lasts: open, Marko decides** (see the end). `status` shows on/off and this session's
+- How long the switch lasts: see the last section. `status` shows on/off and this session's
   counts (looks, notes added, web calls).
 - No change to the system prompt or tool list when switched (cache).
 
@@ -232,10 +232,9 @@ Plus `auxiliary.curiosity` (provider/model/timeout), like other auxiliary tasks.
 2. Stuck looks and ring 3 (web).
 Each step its own PR, flag off.
 
-## Open, for Marko
+## How long the switch lasts (decided by Marko, 2026-12-20)
 
-**How long the switch lasts.** Proposed: per conversation. It stays on
-through compression (same lineage), `/new` starts again from the config
-default, and in the gateway it is kept per chat in the session database so a
-gateway restart does not turn it off. Alternative: per process only (lost on
-restart and `/new`), which is simpler.
+Per conversation. The switch stays on through compression (same lineage).
+`/new` starts again from `curiosity.enabled`. In the gateway it is saved per
+chat in the session database, so a gateway restart does not turn it off; the
+CLI and TUI keep it for the session (resuming a session restores it).
