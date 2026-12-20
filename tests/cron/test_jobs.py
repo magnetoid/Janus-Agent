@@ -1339,3 +1339,35 @@ class TestCronSkipMemory:
         job = create_job(prompt="Toggle", schedule="every 1h")
         updated = update_job(job["id"], {"skip_memory": True})
         assert updated["skip_memory"] is True
+
+
+class TestMarkJobRunOutcome:
+    def test_outcome_is_stored_with_time(self, tmp_cron_dir):
+        job = create_job(prompt="x", schedule="every 1h")
+        mark_job_run(job["id"], True, outcome="unverified")
+        got = get_job(job["id"])
+        assert got["last_outcome"] == "unverified"
+        assert got["last_outcome_at"] == got["last_run_at"]
+        assert got["last_status"] == "ok"
+
+    def test_no_outcome_leaves_fields_absent(self, tmp_cron_dir):
+        job = create_job(prompt="x", schedule="every 1h")
+        mark_job_run(job["id"], True)
+        assert "last_outcome" not in get_job(job["id"])
+
+    def test_remove_job_removes_history(self, tmp_cron_dir):
+        from cron.outcomes import record_run, runs_file
+
+        job = create_job(prompt="x", schedule="every 1h")
+        record_run(job["id"], {"run_id": "a"})
+        remove_job(job["id"])
+        assert not runs_file(job["id"]).parent.exists()
+
+    def test_oneshot_removed_job_still_records(self, tmp_cron_dir):
+        from cron.outcomes import read_runs, record_run
+
+        job = create_job(prompt="x", schedule="every 1h", repeat=1)
+        mark_job_run(job["id"], True, outcome="unverified")
+        assert get_job(job["id"]) is None
+        record_run(job["id"], {"run_id": "a", "outcome": "unverified"})
+        assert len(read_runs(job["id"])) == 1

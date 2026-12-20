@@ -1144,12 +1144,15 @@ def remove_job(job_id: str) -> bool:
             # Clean up output directory to prevent orphaned dirs accumulating
             if job_output_dir.exists():
                 shutil.rmtree(job_output_dir)
+            from cron.outcomes import remove_job_state
+            remove_job_state(canonical_id)
             return True
         return False
 
 
 def mark_job_run(job_id: str, success: bool, error: Optional[str] = None,
-                 delivery_error: Optional[str] = None):
+                 delivery_error: Optional[str] = None, *,
+                 outcome: Optional[str] = None):
     """
     Mark a job as having been run.
     
@@ -1158,6 +1161,9 @@ def mark_job_run(job_id: str, success: bool, error: Optional[str] = None,
 
     ``delivery_error`` is tracked separately from the agent error — a job
     can succeed (agent produced output) but fail delivery (platform down).
+
+    ``outcome`` (reliability engine, see cron/outcomes.py) is stored as
+    ``last_outcome`` / ``last_outcome_at`` only when given.
     """
     with _jobs_file_lock:
         jobs = load_jobs()
@@ -1169,6 +1175,9 @@ def mark_job_run(job_id: str, success: bool, error: Optional[str] = None,
                 job["last_error"] = error if not success else None
                 # Track delivery failures separately — cleared on successful delivery
                 job["last_delivery_error"] = delivery_error
+                if outcome is not None:
+                    job["last_outcome"] = outcome
+                    job["last_outcome_at"] = now
                 
                 # Increment completed count
                 if job.get("repeat"):
