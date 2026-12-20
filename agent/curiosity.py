@@ -115,7 +115,10 @@ def _workdir_and_backend() -> tuple:
         backend = _resolve_terminal_env()
     except Exception:
         backend = "unknown"
-    return os.getenv("TERMINAL_CWD") or os.getcwd(), backend
+    from agent.runtime_cwd import resolve_agent_cwd
+
+    # The conversation's folder (a TUI/desktop project, a gateway session), with ~ expanded.
+    return str(resolve_agent_cwd()), backend
 
 
 def _look(agent: Any, query: str, cfg: Dict[str, Any], record: Dict[str, Any],

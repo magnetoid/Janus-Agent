@@ -29,8 +29,14 @@ _SYSTEM = (
 
 
 def _prompt(query: str, items: Sequence[Mapping[str, Any]]) -> str:
+    # Each item's title and text come from files and past sessions: fence them
+    # here, at the first model that reads them, not only in the final note.
+    from agent.untrusted_content import fence_untrusted
+
     listed = "\n\n".join(
-        f"ref: {i['ref']}\nsource: {i['source']}\ntitle: {i['title']}\n{i['text']}" for i in items)
+        f"ref: {i['ref']}\nsource: {i['source']}\n"
+        + fence_untrusted(f"title: {i['title']}\n{i['text']}", source=f"curiosity {i['source']}")
+        for i in items)
     return f"Task:\n{query}\n\nItems:\n{listed}"
 
 

@@ -172,3 +172,25 @@ def test_skipped_simple_turn_is_logged(agent):
     curiosity.start_look(agent, "fix the staging deploy")
     (line,) = _lines()
     assert line["outcome"] == "skipped_simple" and "look_id" not in line
+
+
+def test_ring_two_uses_the_conversations_working_folder(tmp_path, monkeypatch):
+    from agent.runtime_cwd import set_session_cwd
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv("TERMINAL_CWD", str(tmp_path))
+    set_session_cwd(str(project))
+    try:
+        cwd, _ = curiosity._workdir_and_backend()
+    finally:
+        set_session_cwd(None)
+    assert cwd == str(project)
+
+
+def test_ring_two_expands_a_home_relative_folder(tmp_path, monkeypatch):
+    (tmp_path / "proj").mkdir()
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("TERMINAL_CWD", "~/proj")
+    cwd, _ = curiosity._workdir_and_backend()
+    assert cwd == str(tmp_path / "proj")
