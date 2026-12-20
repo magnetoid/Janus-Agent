@@ -52,3 +52,20 @@ def test_platform_tools_never_include_cron_progress():
 
     for platform in ("cli", "cron", "telegram"):
         assert "cron_progress" not in _get_platform_tools({}, platform)
+
+
+def test_all_alias_and_default_tools_never_include_cron_progress():
+    from model_tools import _compute_tool_definitions, discover_builtin_tools
+    from toolsets import resolve_toolset
+
+    discover_builtin_tools()
+    for alias in ("all", "*"):
+        assert "cron_progress" not in resolve_toolset(alias)
+
+    def names(defs):
+        return {d["function"]["name"] for d in defs}
+
+    assert "cron_progress" not in names(_compute_tool_definitions(None, None, True))
+    assert "cron_progress" not in names(_compute_tool_definitions(["all"], None, True))
+    # Named explicitly (what the scheduler does for an opted-in run), it is there.
+    assert "cron_progress" in names(_compute_tool_definitions(["cron_progress"], None, True))

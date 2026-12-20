@@ -636,6 +636,12 @@ def get_toolset(name: str) -> Optional[Dict[str, Any]]:
     }
 
 
+# Toolsets reachable only when named explicitly: never part of "all"/"*" or
+# of the default "every toolset" set. cron_progress is given per run by the
+# cron scheduler to jobs that opted in to the reliability engine.
+EXPLICIT_ONLY_TOOLSETS = frozenset({"cron_progress"})
+
+
 def resolve_toolset(name: str, visited: Set[str] = None) -> List[str]:
     """
     Recursively resolve a toolset to get all tool names.
@@ -658,6 +664,8 @@ def resolve_toolset(name: str, visited: Set[str] = None) -> List[str]:
     if name in {"all", "*"}:
         all_tools: Set[str] = set()
         for toolset_name in get_toolset_names():
+            if toolset_name in EXPLICIT_ONLY_TOOLSETS:
+                continue
             # Use a fresh visited set per branch to avoid cross-branch contamination
             resolved = resolve_toolset(toolset_name, visited.copy())
             all_tools.update(resolved)
