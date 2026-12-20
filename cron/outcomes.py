@@ -55,10 +55,9 @@ def outcome_label(outcome: str | None) -> str:
 
 def reliability_enabled(cfg: dict | None) -> bool:
     """True only when ``cfg["cron"]["reliability"]["enabled"] is True``."""
-    try:
-        return cfg["cron"]["reliability"]["enabled"] is True  # type: ignore[index]
-    except (KeyError, TypeError, IndexError):
-        return False
+    cron_cfg = cfg.get("cron") if isinstance(cfg, dict) else None
+    rel = cron_cfg.get("reliability") if isinstance(cron_cfg, dict) else None
+    return isinstance(rel, dict) and rel.get("enabled") is True
 
 
 def unverified_outcome(success: bool) -> str:
