@@ -15314,11 +15314,9 @@ class GatewayRunner:
                     or (notify_mode == "error" and session.exit_code not in {0, None})
                 )
                 if should_notify:
-                    new_output = session.output_buffer[-1000:] if session.output_buffer else ""
-                    message_text = (
-                        f"[Background process {session_id} finished with exit code {session.exit_code}~ "
-                        f"Here's the final output:\n{new_output}]"
-                    )
+                    from gateway.process_notice import format_process_notice
+
+                    message_text = format_process_notice(session, finished=True, tail_chars=1000)
                     adapter = None
                     for p, a in self.adapters.items():
                         if p.value == platform_name:
@@ -15335,11 +15333,9 @@ class GatewayRunner:
             elif has_new_output and notify_mode == "all" and not agent_notify:
                 # New output available -- deliver status update (only in "all" mode)
                 # Skip periodic updates for agent_notify watchers (they only care about completion)
-                new_output = session.output_buffer[-500:] if session.output_buffer else ""
-                message_text = (
-                    f"[Background process {session_id} is still running~ "
-                    f"New output:\n{new_output}]"
-                )
+                from gateway.process_notice import format_process_notice
+
+                message_text = format_process_notice(session, finished=False, tail_chars=500)
                 adapter = None
                 for p, a in self.adapters.items():
                     if p.value == platform_name:
