@@ -667,6 +667,39 @@ cronjob(action="create", name="daily-digest",
 
 The referenced jobs' most recent completed outputs are injected above the prompt as context for this run. Each upstream entry must be a valid job ID or name (see `cronjob action="list"`). Note: chaining reads the *most recent completed* output — it does not wait for upstream jobs that are running in the same tick.
 
+## Run outcomes and history
+
+Janus can record what each run of a job ended as. This is off by default. Turn it on in `config.yaml`:
+
+```yaml
+cron:
+  reliability:
+    enabled: true
+```
+
+While it is on, every run gets an outcome and one line in the job's run history:
+
+| Outcome | Meaning |
+|---|---|
+| 🟢 COMPLETED | The run finished and its checks passed. |
+| 🟡 PARTIAL | Some of the work was done, not all of it. |
+| 🔵 RETRYING | The run failed and another attempt is scheduled. |
+| 🟠 BLOCKED | The run cannot go on without someone's help. |
+| 🔴 FAILED | The run failed, or the agent gave an empty answer. |
+| ⚪️ SKIPPED | There was nothing to do. |
+| unverified | The run finished, but the job declares no checks, so nobody confirmed the work. |
+
+For now only `unverified` and 🔴 FAILED appear. The other outcomes need per-job checks and retries, which come in later releases.
+
+The last outcome shows in `janus cron list`, in the `cronjob` tool's list, and as a badge on the dashboard's Cron page. To see a job's recent runs, newest first:
+
+```bash
+janus cron runs <job id or name>
+janus cron runs <job id or name> --limit 30
+```
+
+The history is stored in `~/.janus/cron/state/{job_id}/runs.jsonl` and keeps the last 200 runs. Removing a job removes its history. With the setting off, nothing is recorded and jobs behave exactly as before.
+
 ## Job storage
 
 Jobs are stored in `~/.janus/cron/jobs.json`. Output from job runs is saved to `~/.janus/cron/output/{job_id}/{timestamp}.md`.

@@ -1639,6 +1639,8 @@ export interface CronJob {
   last_run_at?: string | null;
   next_run_at?: string | null;
   last_error?: string | null;
+  last_outcome?: string | null;
+  last_outcome_at?: string | null;
 }
 
 export interface CronDeliveryTarget {
