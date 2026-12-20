@@ -198,6 +198,12 @@ TOOLSETS = {
         "includes": []
     },
     
+    "cron_progress": {
+        "description": "Record a scheduled job run's progress (only given to cron runs of jobs with checks)",
+        "tools": ["cron_progress"],
+        "includes": []
+    },
+
     "messaging": {
         "description": "Cross-platform messaging: send messages to Telegram, Discord, Slack, SMS, etc.",
         "tools": ["send_message"],
