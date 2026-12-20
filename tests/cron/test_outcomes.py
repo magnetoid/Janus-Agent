@@ -1,0 +1,91 @@
+"""Tests for cron/outcomes.py — outcome names, the reliability flag, and
+per-job run history."""
+
+import pytest
+
+from cron.outcomes import (
+    OUTCOME_EMOJI,
+    OUTCOMES,
+    outcome_label,
+    read_runs,
+    record_run,
+    reliability_enabled,
+    remove_job_state,
+    runs_file,
+    unverified_outcome,
+)
+
+
+@pytest.fixture()
+def tmp_cron_dir(tmp_path, monkeypatch):
+    """Redirect cron storage to a temp directory."""
+    monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+    monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+    monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+    return tmp_path
+
+
+def test_flag_default_is_off():
+    from janus_cli.config import DEFAULT_CONFIG
+
+    assert DEFAULT_CONFIG["cron"]["reliability"]["enabled"] is False
+
+
+def test_flag_reads_only_true():
+    assert reliability_enabled({"cron": {"reliability": {"enabled": True}}}) is True
+    for cfg in (None, {}, {"cron": None}, {"cron": {}}, {"cron": {"reliability": "yes"}},
+                {"cron": {"reliability": {"enabled": "true"}}}):
+        assert reliability_enabled(cfg) is False
+
+
+def test_unverified_outcome():
+    assert unverified_outcome(True) == "unverified"
+    assert unverified_outcome(False) == "failed"
+
+
+def test_outcome_label():
+    assert outcome_label("completed") == "🟢 COMPLETED"
+    assert outcome_label("skipped") == "⚪️ SKIPPED"
+    assert outcome_label("unverified") == "unverified"
+    assert outcome_label(None) == "" and outcome_label("bogus") == ""
+    assert set(OUTCOME_EMOJI) | {"unverified"} == set(OUTCOMES)
+
+
+def test_record_and_read_newest_first(tmp_cron_dir):
+    for i in range(3):
+        record_run("job1", {"run_id": str(i), "outcome": "unverified"})
+    assert [r["run_id"] for r in read_runs("job1")] == ["2", "1", "0"]
+    assert runs_file("job1").is_relative_to(tmp_cron_dir / "cron" / "state")
+
+
+def test_history_is_trimmed_to_keep(tmp_cron_dir):
+    for i in range(12):
+        record_run("job1", {"run_id": str(i)}, keep=5)
+    lines = runs_file("job1").read_text(encoding="utf-8").splitlines()
+    assert len(lines) <= 10  # trimmed at least once; never unbounded
+    assert read_runs("job1", limit=100)[0]["run_id"] == "11"
+
+
+def test_corrupt_line_is_skipped(tmp_cron_dir):
+    record_run("job1", {"run_id": "a"})
+    with runs_file("job1").open("a", encoding="utf-8") as f:
+        f.write('{"run_id": "half\n[1,2]\n')
+    record_run("job1", {"run_id": "b"})
+    assert [r["run_id"] for r in read_runs("job1")] == ["b", "a"]
+
+
+def test_unsafe_job_id_is_rejected(tmp_cron_dir):
+    for bad in ("../x", "a/b", "", ".."):
+        with pytest.raises(ValueError):
+            runs_file(bad)
+
+
+def test_read_missing_history_is_empty(tmp_cron_dir):
+    assert read_runs("nope") == []
+
+
+def test_remove_job_state(tmp_cron_dir):
+    record_run("job1", {"run_id": "a"})
+    remove_job_state("job1")
+    assert not runs_file("job1").parent.exists()
+    remove_job_state("../x")  # no exception
