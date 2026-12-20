@@ -264,6 +264,16 @@ class TestUnifiedCronjobTool:
         assert listing["jobs"][0]["name"] == "Server Check"
         assert listing["jobs"][0]["state"] == "scheduled"
 
+    def test_list_includes_last_outcome(self):
+        from cron.jobs import mark_job_run
+
+        created = json.loads(
+            cronjob(action="create", prompt="Check", schedule="every 1h", name="O")
+        )
+        mark_job_run(created["job_id"], True, outcome="unverified")
+        listing = json.loads(cronjob(action="list"))
+        assert listing["jobs"][0]["last_outcome"] == "unverified"
+
     def test_list_handles_partial_legacy_job_records(self):
         from cron.jobs import save_jobs
 

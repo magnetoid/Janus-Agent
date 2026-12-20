@@ -2784,3 +2784,93 @@ class TestApprovalNoticeInPrompt:
 
     def test_no_notice_when_cron_commands_are_approved(self, monkeypatch):
         assert "python -c" not in self._prompt(monkeypatch, "approve")
+
+
+class TestTickOutcomes:
+    ON = {"cron": {"wrap_response": False, "reliability": {"enabled": True}}}
+    OFF = {"cron": {"wrap_response": False}}
+
+    def _tick(self, tmp_path, cfg, run_result=None, run_side_effect=None,
+              rec_side_effect=None):
+        from cron.scheduler import tick
+
+        job = {
+            "id": "job-x",
+            "name": "outcome-test",
+            "prompt": "do something",
+            "schedule": "every 1h",
+            "enabled": True,
+            "next_run_at": "2020-01-01T00:00:00",
+            "deliver": "local",
+            "last_status": None,
+        }
+        run_kwargs = (
+            {"side_effect": run_side_effect} if run_side_effect is not None
+            else {"return_value": run_result}
+        )
+        with patch("cron.scheduler._janus_home", tmp_path), \
+             patch("cron.scheduler.load_config", return_value=cfg), \
+             patch("cron.scheduler.get_due_jobs", return_value=[job]), \
+             patch("cron.scheduler.advance_next_run"), \
+             patch("cron.scheduler.mark_job_run") as mock_mark, \
+             patch("cron.scheduler.record_run", side_effect=rec_side_effect) as rec, \
+             patch("cron.scheduler.save_job_output", return_value="/tmp/out/2026.md"), \
+             patch("cron.scheduler._resolve_origin", return_value=None), \
+             patch("cron.scheduler._deliver_result", return_value=None), \
+             patch("cron.scheduler.run_job", **run_kwargs):
+            tick(verbose=False)
+        return mock_mark, rec
+
+    def test_flag_off_changes_nothing(self, tmp_path):
+        from unittest.mock import call
+
+        mock_mark, rec = self._tick(tmp_path, self.OFF, (True, "output", "done", None))
+        assert mock_mark.call_args == call("job-x", True, None, delivery_error=None)
+        assert rec.call_count == 0
+
+    def test_success_is_unverified(self, tmp_path):
+        mock_mark, rec = self._tick(tmp_path, self.ON, (True, "output", "done", None))
+        assert mock_mark.call_args.kwargs["outcome"] == "unverified"
+        rec.assert_called_once()
+        job_id, entry = rec.call_args.args[:2]
+        assert job_id == "job-x"
+        assert entry["outcome"] == "unverified"
+        assert entry["status"] == "ok"
+        assert entry["attempt"] == 1
+        assert entry["started_at"] <= entry["finished_at"]
+        assert len(entry["run_id"]) == 12
+        assert entry["output_file"] == "2026.md"
+
+    def test_error_is_failed(self, tmp_path):
+        mock_mark, rec = self._tick(tmp_path, self.ON, (False, "out", "", "boom"))
+        assert mock_mark.call_args.kwargs["outcome"] == "failed"
+        entry = rec.call_args.args[1]
+        assert entry["outcome"] == "failed"
+        assert entry["status"] == "error"
+        assert entry["error"] == "boom"
+
+    def test_empty_answer_is_failed(self, tmp_path):
+        mock_mark, rec = self._tick(tmp_path, self.ON, (True, "out", "", None))
+        assert mock_mark.call_args.kwargs["outcome"] == "failed"
+        assert rec.call_args.args[1]["outcome"] == "failed"
+
+    def test_run_job_raising_is_failed(self, tmp_path):
+        mock_mark, rec = self._tick(
+            tmp_path, self.ON, run_side_effect=RuntimeError("Connection error.")
+        )
+        assert mock_mark.call_args.kwargs["outcome"] == "failed"
+        entry = rec.call_args.args[1]
+        assert entry["outcome"] == "failed"
+        assert "Connection error." in entry["error"]
+
+    def test_history_failure_does_not_break_the_tick(self, tmp_path):
+        mock_mark, rec = self._tick(
+            tmp_path, self.ON, (True, "output", "done", None),
+            rec_side_effect=ValueError("bad id"),
+        )
+        mock_mark.assert_called_once()
+        assert mock_mark.call_args.kwargs["outcome"] == "unverified"
+
+    def test_long_error_is_cut(self, tmp_path):
+        mock_mark, rec = self._tick(tmp_path, self.ON, (False, "out", "", "e" * 5000))
+        assert len(rec.call_args.args[1]["error"]) <= 500

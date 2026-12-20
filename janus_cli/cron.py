@@ -138,6 +138,11 @@ def cron_list(show_all: bool = False):
                 status_display = color(f"{last_status}: {job.get('last_error', '?')}", Colors.RED)
             print(f"    Last run:  {last_run}  {status_display}")
 
+        last_outcome = job.get("last_outcome")
+        if last_outcome:
+            from cron.outcomes import outcome_label
+            print(f"    Outcome:   {outcome_label(last_outcome) or last_outcome}")
+
         delivery_err = job.get("last_delivery_error")
         if delivery_err:
             print(f"    {color('⚠ Delivery failed:', Colors.YELLOW)} {delivery_err}")
@@ -152,6 +157,45 @@ def cron_list(show_all: bool = False):
         print(color("     Start it with: janus gateway install", Colors.DIM))
         print(color("                    sudo janus gateway install --system  # Linux servers", Colors.DIM))
         print()
+
+
+def cron_runs(args) -> int:
+    """Print a job's recent runs, newest first. Returns 1 if the job is unknown."""
+    from cron.jobs import resolve_job_ref
+    from cron.outcomes import outcome_label, read_runs
+
+    job = resolve_job_ref(args.job_id)
+    if not job:
+        print(color(f"Job not found: {args.job_id}", Colors.RED))
+        return 1
+    limit = getattr(args, "limit", None) or 10
+    try:
+        runs = read_runs(job["id"], limit=limit)
+    except ValueError as exc:
+        print(color(str(exc), Colors.RED))
+        return 1
+
+    print()
+    print(f"  {color(job.get('name') or job['id'], Colors.CYAN)}  ({job['id']})")
+    if not runs:
+        print(color(
+            "  No run history yet. History is recorded while "
+            "cron.reliability.enabled is true.",
+            Colors.DIM,
+        ))
+        print()
+        return 0
+    for run in runs:
+        outcome = run.get("outcome") or ""
+        label = outcome_label(outcome) or outcome or "?"
+        finished = run.get("finished_at") or "?"
+        attempt = run.get("attempt") or 1
+        print(f"  {finished}  {label}  (attempt {attempt})")
+        error = run.get("error")
+        if error:
+            print(color(f"      {str(error)[:120]}", Colors.DIM))
+    print()
+    return 0
 
 
 def cron_tick():
@@ -514,6 +558,9 @@ def cron_command(args):
     if subcmd == "suggest":
         return cron_suggest(args)
 
+    if subcmd == "runs":
+        return cron_runs(args)
+
     if subcmd == "pause":
         return _job_action("pause", args.job_id, "Paused")
 
@@ -527,5 +574,5 @@ def cron_command(args):
         return _job_action("remove", args.job_id, "Removed")
 
     print(f"Unknown cron command: {subcmd}")
-    print("Usage: janus cron [list|create|edit|pause|resume|run|remove|suggest|status|tick]")
+    print("Usage: janus cron [list|create|edit|pause|resume|run|runs|remove|suggest|status|tick]")
     sys.exit(1)

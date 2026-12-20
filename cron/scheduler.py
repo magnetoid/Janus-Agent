@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import uuid
 
 # fcntl is Unix-only; on Windows use msvcrt for file locking
 try:
@@ -153,6 +154,7 @@ _LEGACY_HOME_TARGET_ENV_VARS = {
 }
 
 from cron.jobs import get_due_jobs, mark_job_run, save_job_output, advance_next_run
+from cron.outcomes import record_run, reliability_enabled, unverified_outcome
 
 # Sentinel: when a cron agent has nothing new to report, it can start its
 # response with this marker to suppress delivery.  Output is still saved
@@ -2489,8 +2491,33 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                 _max_workers if _max_workers else "unbounded",
             )
 
+        def _record_history(job_id, started_at, outcome, success, error,
+                            delivery_error=None, output_file=None):
+            """Append one run to the job's history; never breaks the tick."""
+            try:
+                record_run(job_id, {
+                    "run_id": uuid.uuid4().hex[:12],
+                    "started_at": started_at,
+                    "finished_at": _janus_now().isoformat(),
+                    "attempt": 1,
+                    "outcome": outcome,
+                    "status": "ok" if success else "error",
+                    "error": str(error)[:500] if error else None,
+                    "delivery_error": (
+                        str(delivery_error)[:500] if delivery_error else None
+                    ),
+                    "output_file": Path(output_file).name if output_file else None,
+                })
+            except Exception as he:
+                logger.warning("Could not record run history for job %s: %s", job_id, he)
+
         def _process_job(job: dict) -> bool:
             """Run one due job end-to-end: execute, save, deliver, mark."""
+            started_at = _janus_now().isoformat()
+            try:
+                reliability_on = reliability_enabled(load_config() or {})
+            except Exception:
+                reliability_on = False
             try:
                 success, output, final_response, error = run_job(job)
 
@@ -2525,7 +2552,14 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                     success = False
                     error = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
 
-                mark_job_run(job["id"], success, error, delivery_error=delivery_error)
+                if reliability_on:
+                    outcome = unverified_outcome(success)
+                    mark_job_run(job["id"], success, error,
+                                 delivery_error=delivery_error, outcome=outcome)
+                    _record_history(job["id"], started_at, outcome, success, error,
+                                    delivery_error, output_file)
+                else:
+                    mark_job_run(job["id"], success, error, delivery_error=delivery_error)
                 try:
                     from agent.outbound_webhooks import emit_cron_complete
                     emit_cron_complete(
@@ -2540,7 +2574,11 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
 
             except Exception as e:
                 logger.error("Error processing job %s: %s", job['id'], e)
-                mark_job_run(job["id"], False, str(e))
+                if reliability_on:
+                    mark_job_run(job["id"], False, str(e), outcome="failed")
+                    _record_history(job["id"], started_at, "failed", False, str(e))
+                else:
+                    mark_job_run(job["id"], False, str(e))
                 try:
                     from agent.outbound_webhooks import emit_cron_complete
                     emit_cron_complete(

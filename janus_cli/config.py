@@ -2802,6 +2802,11 @@ DEFAULT_CONFIG = {
         # Default False: cron loads MEMORY.md (read-only) and last-run continuity.
         # Per-job skip_memory=True restores goldfish mode.
         "skip_memory": False,
+        # Cron reliability engine (outcomes, run history; later checks and
+        # retries). Off by default; see docs/user-guide/features/cron.md.
+        "reliability": {
+            "enabled": False,
+        },
     },
 
     # HMAC-signed outbound lifecycle webhooks. Disabled until a URL is set.

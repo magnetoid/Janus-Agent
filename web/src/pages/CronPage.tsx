@@ -42,6 +42,7 @@ import {
   ScheduleBuilder,
 } from "@/components/ScheduleBuilder";
 import { api } from "@/lib/api";
+import { cronOutcomeLabel, cronOutcomeTone } from "@/lib/cronOutcome";
 import type { CronDeliveryTarget, CronJob, ProfileInfo } from "@/lib/api";
 import {
   buildScheduleString,
@@ -173,6 +174,7 @@ function JobRow({
   const paused = isPausedState(state);
   const hasName = Boolean(getJobName(job));
   const promptText = getJobPrompt(job);
+  const outcomeLabel = cronOutcomeLabel(job.last_outcome);
   const KindIcon = job.schedule?.kind === "once" ? CalendarClock : Clock;
 
   const actions = (
@@ -251,6 +253,11 @@ function JobRow({
 
         <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-0.5 text-xs text-text-tertiary">
           <span className="font-mono-ui">{scheduleText}</span>
+          {outcomeLabel && (
+            <Badge tone={cronOutcomeTone(job.last_outcome)} className="shrink-0 text-xs">
+              {outcomeLabel}
+            </Badge>
+          )}
           {job.last_run_at && (
             <span className="shrink-0 tabular-nums">
               {labels.last}{" "}
