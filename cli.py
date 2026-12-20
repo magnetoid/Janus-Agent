@@ -9325,6 +9325,8 @@ class JanusCLI:
             self._handle_reasoning_command(cmd_original)
         elif canonical == "fast":
             self._handle_fast_command(cmd_original)
+        elif canonical == "curiosity":
+            self._handle_curiosity_command(cmd_original)
         elif canonical == "compress":
             self._manual_compress(cmd_original)
         elif canonical == "usage":
@@ -10616,6 +10618,20 @@ class JanusCLI:
             _cprint(f"  {_DIM}{behavior}{_RST}")
         else:
             _cprint(f"  {_ACCENT}✓ Busy input mode set to '{arg}' (session only){_RST}")
+
+    def _handle_curiosity_command(self, cmd: str):
+        """Handle /curiosity [on|off|status] for this conversation."""
+        from agent.curiosity_state import command_reply
+
+        parts = cmd.strip().split(maxsplit=1)
+        args = parts[1] if len(parts) > 1 else ""
+        try:
+            from janus_cli.config import load_config
+
+            config = load_config()
+        except Exception:
+            config = {}
+        _cprint(f"  {command_reply(self._session_db, self.session_id, args, config)}")
 
     def _handle_fast_command(self, cmd: str):
         """Handle /fast — toggle fast mode (OpenAI Priority Processing / Anthropic Fast Mode)."""

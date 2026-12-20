@@ -6265,6 +6265,9 @@ class GatewayRunner:
         if canonical == "fast":
             return await self._handle_fast_command(event)
 
+        if canonical == "curiosity":
+            return await self._handle_curiosity_command(event)
+
         if canonical == "verbose":
             return await self._handle_verbose_command(event)
 
@@ -11967,6 +11970,20 @@ class GatewayRunner:
         self._set_session_reasoning_override(session_key, parsed)
         self._evict_cached_agent(session_key)
         return t("gateway.reasoning.set_session", effort=effort)
+
+    async def _handle_curiosity_command(self, event: MessageEvent) -> str:
+        """Handle /curiosity [on|off|status] for this chat's conversation."""
+        from agent.curiosity_state import command_reply
+
+        session_key = self._session_key_for_source(event.source)
+        entry = None
+        if self.session_store is not None:
+            entry = self.session_store._entries.get(session_key)
+        session_id = getattr(entry, "session_id", None) if entry else None
+        return command_reply(
+            getattr(self, "_session_db", None), session_id,
+            event.get_command_args(), _load_gateway_config(),
+        )
 
     async def _handle_fast_command(self, event: MessageEvent) -> str:
         """Handle /fast — mirror the CLI Priority Processing toggle in gateway chats."""

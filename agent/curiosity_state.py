@@ -55,3 +55,26 @@ def set_on(db: Any, session_id: str, on: bool) -> None:
     stored = _model_config(row)
     stored[CURIOSITY_KEY] = bool(on)
     db.update_session_meta(session_id, json.dumps(stored))
+
+
+_USAGE = "Usage: /curiosity [on|off|status]"
+_NO_SESSION = "Send a message first, then switch curiosity mode on."
+
+
+def command_reply(db: Any, session_id: Optional[str], args: str,
+                  config: Optional[Dict[str, Any]] = None) -> str:
+    """Carry out ``/curiosity [on|off|status]`` and return the reply text."""
+    arg = (args or "").strip().lower() or "status"
+    if arg not in {"on", "off", "status"}:
+        return _USAGE
+    if not session_id or db is None or not db.get_session(session_id):
+        return _NO_SESSION
+    if arg != "status":
+        set_on(db, session_id, arg == "on")
+        return f"Curiosity mode is {arg} for this conversation."
+    from agent.curiosity_log import session_counts
+
+    counts = session_counts(session_id)
+    state = "on" if is_on(db, session_id, config) else "off"
+    return (f"Curiosity mode: {state}. This conversation: "
+            f"{counts['looks']} looks, {counts['notes']} notes added.")
