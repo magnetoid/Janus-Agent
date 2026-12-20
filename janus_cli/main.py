@@ -14290,6 +14290,14 @@ def _register_cron_command(subparsers):
     )
     cron_remove.add_argument("job_id", help="Job ID to remove")
 
+    cron_runs = cron_subparsers.add_parser(
+        "runs", help="Show a job's recent runs and their outcomes"
+    )
+    cron_runs.add_argument("job_id", help="Job ID or name")
+    cron_runs.add_argument(
+        "--limit", type=int, default=10, help="How many runs to show (default 10)"
+    )
+
     cron_suggest = cron_subparsers.add_parser(
         "suggest", help="Find jobs that could run from a script, without the model",
         description=(
