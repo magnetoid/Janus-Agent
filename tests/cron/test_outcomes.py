@@ -31,6 +31,24 @@ def test_flag_default_is_off():
     assert DEFAULT_CONFIG["cron"]["reliability"]["enabled"] is False
 
 
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        ("", False),
+        ("cron:\n  max_parallel_jobs: 2\n", False),
+        ("cron:\n  reliability:\n    enabled: false\n", False),
+        ("cron:\n  reliability:\n    enabled: true\n", True),
+    ],
+)
+def test_flag_through_real_load_config(tmp_path, monkeypatch, body, expected):
+    """The flag read against the real loader (YAML + DEFAULT_CONFIG merge)."""
+    (tmp_path / "config.yaml").write_text(body, encoding="utf-8")
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+    from janus_cli.config import load_config
+
+    assert reliability_enabled(load_config()) is expected
+
+
 def test_flag_reads_only_true():
     assert reliability_enabled({"cron": {"reliability": {"enabled": True}}}) is True
     for cfg in (None, {}, {"cron": None}, {"cron": {}}, {"cron": {"reliability": "yes"}},
