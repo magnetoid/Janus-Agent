@@ -700,6 +700,10 @@ janus cron runs <job id or name> --limit 30
 
 The history is stored in `~/.janus/cron/state/{job_id}/runs.jsonl` and keeps the last 200 runs. Removing a job removes its history. With the setting off, nothing is recorded and jobs behave exactly as before.
 
+### Recording progress
+
+A job that has a `verify` list gets the `cron_progress` tool while this setting is on. For now `verify` is set by editing `jobs.json`; the `cronjob` tool and the CLI learn to set it when checks arrive. The agent calls the tool right after each step it really finished, with what it made (a URL, ids, files, one call per mail recipient). It can also declare the run blocked (it needs you: a login, an approval, access) or skipped (nothing to do this time), with a reason. These records go into a receipt per run, `~/.janus/cron/state/{job_id}/{run_id}.json`; the newest 50 are kept. `janus cron runs` shows the recorded steps and any declaration under each run. No other agent or chat gets this tool.
+
 ## Job storage
 
 Jobs are stored in `~/.janus/cron/jobs.json`. Output from job runs is saved to `~/.janus/cron/output/{job_id}/{timestamp}.md`.
