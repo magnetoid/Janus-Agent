@@ -1465,6 +1465,15 @@ DEFAULT_CONFIG = {
             "timeout": 120,        # seconds — compression summarises large contexts; increase for local models
             "extra_body": {},
         },
+        # Curiosity mode's one call per look: keeps what helps from the found items.
+        "curiosity": {
+            "provider": "auto",
+            "model": "",
+            "base_url": "",
+            "api_key": "",
+            "timeout": 12,
+            "extra_body": {},
+        },
         # Note: session_search no longer uses an auxiliary LLM (PR #27590 —
         # single-shape tool returns DB content directly). The old
         # ``auxiliary.session_search.*`` block was removed here. Existing
@@ -2037,6 +2046,16 @@ DEFAULT_CONFIG = {
         # with `janus done-when confirm` is learned from as a success.
         "done_when_from_env": False,
     },
+    # Curiosity mode (/curiosity on|off): before a non-trivial task, look
+    # through what Janus knows and the working folder, and add one short fenced
+    # note of what helps. `enabled` is the default for new conversations; off.
+    "curiosity": {
+        "enabled": False,
+        "start_look": True,        # look before non-trivial tasks while on
+        "start_timeout_s": 12,     # a look that runs out adds nothing
+        "max_note_chars": 1500,
+    },
+
     # Self-learning reinforcement. When track_outcomes is on, each ended
     # session is classified success/failure (cheap aux model) and attributed to
     # the skills it used — the reward signal the curator/learning loop uses to
