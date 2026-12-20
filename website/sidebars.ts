@@ -92,6 +92,7 @@ const sidebars: SidebarsConfig = {
             'user-guide/features/evals',
             'user-guide/features/playbook',
             'user-guide/features/deliberation',
+            'user-guide/features/curiosity-mode',
             'user-guide/features/memory',
             'user-guide/features/memory-providers',
             'user-guide/features/honcho',
