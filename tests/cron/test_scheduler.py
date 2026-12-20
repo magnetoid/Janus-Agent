@@ -2874,3 +2874,105 @@ class TestTickOutcomes:
     def test_long_error_is_cut(self, tmp_path):
         mock_mark, rec = self._tick(tmp_path, self.ON, (False, "out", "", "e" * 5000))
         assert len(rec.call_args.args[1]["error"]) <= 500
+
+
+class TestProgressWiring:
+    ON = {"cron": {"wrap_response": False, "reliability": {"enabled": True}}}
+    OFF = {"cron": {"wrap_response": False}}
+
+    def _job(self, verify=True):
+        job = {
+            "id": "job-p",
+            "name": "progress-test",
+            "prompt": "do something",
+            "schedule": "every 1h",
+            "enabled": True,
+            "next_run_at": "2020-01-01T00:00:00",
+            "deliver": "local",
+            "last_status": None,
+        }
+        if verify:
+            job["verify"] = [{"type": "http_ok", "url": "https://x.test"}]
+        return job
+
+    def _tick(self, tmp_path, cfg, job, run_side_effect, patch_record=True):
+        from contextlib import ExitStack
+
+        from cron.scheduler import tick
+
+        with ExitStack() as stack:
+            stack.enter_context(patch("cron.scheduler._janus_home", tmp_path))
+            stack.enter_context(patch("cron.scheduler.load_config", return_value=cfg))
+            stack.enter_context(patch("cron.scheduler.get_due_jobs", return_value=[job]))
+            stack.enter_context(patch("cron.scheduler.advance_next_run"))
+            stack.enter_context(patch("cron.scheduler.mark_job_run"))
+            rec = (stack.enter_context(patch("cron.scheduler.record_run"))
+                   if patch_record else None)
+            stack.enter_context(patch("cron.scheduler.save_job_output", return_value="/tmp/o.md"))
+            stack.enter_context(patch("cron.scheduler._resolve_origin", return_value=None))
+            stack.enter_context(patch("cron.scheduler._deliver_result", return_value=None))
+            stack.enter_context(patch("cron.scheduler.run_job", side_effect=run_side_effect))
+            tick(verbose=False)
+        return rec
+
+    def test_run_id_reaches_run_job_impl_via_job_dict(self, tmp_path):
+        seen = {}
+
+        def fake_run(j):
+            seen.update(j)
+            return (True, "out", "done", None)
+
+        job = self._job()
+        rec = self._tick(tmp_path, self.ON, job, fake_run)
+        assert len(seen["_cron_run_id"]) == 12
+        assert rec.call_args.args[1]["run_id"] == seen["_cron_run_id"]
+        assert "_cron_run_id" not in job
+
+    def test_no_verify_no_run_id_key(self, tmp_path):
+        seen = {}
+
+        def fake_run(j):
+            seen.update(j)
+            return (True, "out", "done", None)
+
+        self._tick(tmp_path, self.ON, self._job(verify=False), fake_run)
+        assert "_cron_run_id" not in seen
+
+    def test_flag_off_no_run_id_key(self, tmp_path):
+        seen = {}
+
+        def fake_run(j):
+            seen.update(j)
+            return (True, "out", "done", None)
+
+        rec = self._tick(tmp_path, self.OFF, self._job(), fake_run)
+        assert "_cron_run_id" not in seen
+        assert rec.call_count == 0
+
+    def test_history_carries_receipt_summary(self, tmp_path, monkeypatch):
+        from cron.outcomes import read_runs
+        from cron.progress import record_progress
+
+        monkeypatch.setattr("cron.jobs.CRON_DIR", tmp_path / "cron")
+        monkeypatch.setattr("cron.jobs.JOBS_FILE", tmp_path / "cron" / "jobs.json")
+        monkeypatch.setattr("cron.jobs.OUTPUT_DIR", tmp_path / "cron" / "output")
+
+        def fake_run(j):
+            record_progress(j["id"], j["_cron_run_id"], step="publish", status="done")
+            return (True, "out", "done", None)
+
+        self._tick(tmp_path, self.ON, self._job(), fake_run, patch_record=False)
+        runs = read_runs("job-p")
+        assert runs[0]["steps_done"] == ["publish"]
+        assert runs[0]["declared"] is None
+
+
+def test_toolsets_for_opted_in_run():
+    from cron.scheduler import _cron_toolsets
+
+    cfg = {}
+    job = {"id": "j", "enabled_toolsets": ["terminal"]}
+    enabled, disabled = _cron_toolsets({**job, "_cron_run_id": "0123456789ab"}, cfg)
+    assert "cron_progress" in enabled and "cron_progress" not in disabled
+    enabled, disabled = _cron_toolsets(job, cfg)
+    assert "cron_progress" in disabled and "cron_progress" not in (enabled or [])
