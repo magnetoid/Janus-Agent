@@ -350,6 +350,12 @@ cron:
 
 Or set the `JANUS_CRON_SCRIPT_TIMEOUT` environment variable. The resolution order is: env var → config.yaml → 120s default.
 
+### Script environment
+
+A script runs with the same environment as the terminal tool: the keys and tokens Janus itself uses (model providers, messaging platforms, for example `OPENAI_API_KEY` or `TELEGRAM_BOT_TOKEN`) are removed. Your other variables are passed on.
+
+The removed variables cannot be brought back: `terminal.env_passthrough` refuses them on purpose. If a script has to call such a service itself, give it its own key under a different variable name (for example `REPORT_OPENAI_KEY`), or leave that part to the agent step of the job, where the credential stays in the main process.
+
 ## No-agent mode (script-only jobs)
 
 For recurring jobs that don't need LLM reasoning — classic watchdogs, disk/memory alerts, heartbeats, CI pings — pass `no_agent=True` at creation time. The scheduler runs your script on schedule and delivers its stdout directly, skipping the agent entirely:

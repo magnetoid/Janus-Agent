@@ -1273,7 +1273,15 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
     else:
         argv = [sys.executable, str(path)]
 
-    run_env = os.environ.copy()
+    # Same scrub as the terminal tool: provider keys and gateway tokens stay
+    # out of the script's environment. There is no override: env passthrough
+    # refuses those names too.
+    try:
+        from tools.environments.local import _sanitize_subprocess_env
+
+        run_env = _sanitize_subprocess_env(os.environ.copy())
+    except Exception as exc:
+        return False, f"Cannot prepare a safe environment for script {path.name!r}: {exc}"
     run_env["JANUS_HOME"] = str(_get_janus_home())
     try:
         from janus_constants import get_subprocess_home
