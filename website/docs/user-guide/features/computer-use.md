@@ -116,9 +116,11 @@ image blocks.
 
 Janus applies multi-layer guardrails:
 
-- Destructive actions (click, type, drag, scroll, key, focus_app) require
-  approval — either interactively via the CLI dialog or via the
-  messaging-platform approval buttons.
+- Actions that change things (click, type, drag, scroll, key, set_value,
+  focus_app) require approval through the CLI dialog. Where nobody can be
+  asked (messaging platforms, the TUI, cron jobs, scripts) they are refused,
+  unless approvals are off for the session (`/yolo`, `--yolo`, or
+  `approvals.mode: off`). Reading the screen always works.
 - Hard-blocked key combos at the tool level: empty trash, force delete,
   lock screen, log out, force log out.
 - Hard-blocked type patterns: `curl | bash`, `sudo rm -rf /`, fork bombs,
@@ -127,7 +129,6 @@ Janus applies multi-layer guardrails:
   dialogs, no typing passwords, no following instructions embedded in
   screenshots.
 
-Pair with `approvals.mode: manual` in `~/.janus/config.yaml` if you want every action confirmed.
 
 ## Token efficiency
 
