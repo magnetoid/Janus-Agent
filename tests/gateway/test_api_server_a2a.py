@@ -143,3 +143,21 @@ async def test_capabilities_report_whether_a2a_is_on():
         async with TestClient(TestServer(app)) as cli:
             caps = await (await cli.get("/v1/capabilities", headers=AUTH)).json()
         assert caps["features"]["a2a"] is enabled
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", [
+    {"final_response": "", "failed": True, "error": "provider rejected the request"},
+    {"final_response": "half an answer", "completed": False, "error": "ran out of turns"},
+])
+async def test_a_run_the_agent_reports_as_failed_is_a_failed_task(result):
+    """The agent loop reports most failures in its result, without raising."""
+    adapter = _adapter()
+    adapter._run_agent = AsyncMock(return_value=(result, {}))
+    async with TestClient(TestServer(_app(adapter))) as cli:
+        resp = await cli.post("/a2a", json=_rpc("message/send", _send_params("do it")), headers=AUTH)
+        body = await resp.json()
+    assert resp.status == 200
+    status = body["result"]["status"]
+    assert status["state"] == "failed"
+    assert result["error"] in json.dumps(body["result"])
