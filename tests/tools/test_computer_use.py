@@ -19,11 +19,17 @@ import pytest
 @pytest.fixture(autouse=True)
 def _reset_backend():
     """Tear down the cached backend between tests."""
+    from tools.computer_use import tool as cu
     from tools.computer_use.tool import reset_backend_for_tests
     reset_backend_for_tests()
+    # An operator who approves each action, as the CLI provides. Without a
+    # callback mutating actions are refused (TestApprovalWithoutACallback).
+    previous = cu._approval_callback
+    cu.set_approval_callback(lambda action, args, summary: "approve_once")
     # Force the noop backend.
     with patch.dict(os.environ, {"JANUS_COMPUTER_USE_BACKEND": "noop"}, clear=False):
         yield
+    cu.set_approval_callback(previous)
     reset_backend_for_tests()
 
 
@@ -1420,3 +1426,48 @@ class TestFocusAppFilterNoMatch:
         assert res.ok is True
         assert backend._active_pid == 200
         assert backend._active_window_id == 2
+
+
+class TestApprovalWithoutACallback:
+    """No approval callback (gateway, TUI, cron): a mutating action is refused."""
+
+    @pytest.fixture(autouse=True)
+    def _no_callback(self, monkeypatch):
+        from tools import approval
+        from tools.computer_use import tool as cu
+
+        monkeypatch.setattr(cu, "_approval_callback", None)
+        monkeypatch.setattr(cu, "_session_auto_approve", False)
+        monkeypatch.setattr(cu, "_always_allow", set())
+        monkeypatch.setattr(approval, "_YOLO_MODE_FROZEN", False)
+        monkeypatch.setattr(approval, "is_current_session_yolo_enabled", lambda: False)
+        monkeypatch.setattr(approval, "_get_approval_mode", lambda: "manual")
+
+    def test_a_click_is_refused(self, noop_backend):
+        from tools.computer_use.tool import handle_computer_use
+
+        out = json.loads(handle_computer_use({"action": "click", "coordinate": [10, 10]}))
+        assert "error" in out and "approv" in out["error"].lower()
+        assert not any(c[0] == "click" for c in noop_backend.calls)
+
+    def test_reading_the_screen_still_works(self, noop_backend):
+        from tools.computer_use.tool import handle_computer_use
+
+        out = handle_computer_use({"action": "capture", "mode": "ax"})
+        assert "approval" not in str(out).lower()
+
+    def test_yolo_allows_it(self, noop_backend, monkeypatch):
+        from tools import approval
+        from tools.computer_use.tool import handle_computer_use
+
+        monkeypatch.setattr(approval, "is_current_session_yolo_enabled", lambda: True)
+        out = json.loads(handle_computer_use({"action": "click", "coordinate": [10, 10]}))
+        assert "error" not in out
+
+    def test_approvals_off_allows_it(self, noop_backend, monkeypatch):
+        from tools import approval
+        from tools.computer_use.tool import handle_computer_use
+
+        monkeypatch.setattr(approval, "_get_approval_mode", lambda: "off")
+        out = json.loads(handle_computer_use({"action": "click", "coordinate": [10, 10]}))
+        assert "error" not in out

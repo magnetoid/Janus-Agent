@@ -270,9 +270,20 @@ def _request_approval(action: str, args: Dict[str, Any]) -> Optional[str]:
         return None
     cb = _approval_callback
     if cb is None:
-        # No CLI approval wired — default allow. Gateway approval is handled
-        # one layer out via the normal tool-approval infra.
-        return None
+        # Nobody can be asked here (gateway, TUI, cron, scripts): no surface
+        # but the CLI registers a callback, and no outer layer approves these
+        # actions. Refuse, unless the user turned approvals off for the run.
+        if _approvals_bypassed():
+            return None
+        return json.dumps({
+            "error": "approval required, and this session has no way to ask for it",
+            "action": action,
+            "hint": (
+                "computer_use actions that change things need an approval. "
+                "Run this from the Janus CLI, or turn approvals off for the "
+                "session (/yolo, --yolo, or approvals.mode: off)."
+            ),
+        })
     summary = _summarize_action(action, args)
     try:
         verdict = cb(action, args, summary)
@@ -287,6 +298,20 @@ def _request_approval(action: str, args: Dict[str, Any]) -> Optional[str]:
             _session_auto_approve = True
         return None
     return json.dumps({"error": "denied by user", "action": action})
+
+
+def _approvals_bypassed() -> bool:
+    """True under --yolo, a session /yolo, or approvals.mode: off."""
+    try:
+        from tools import approval
+
+        return bool(
+            approval._YOLO_MODE_FROZEN
+            or approval.is_current_session_yolo_enabled()
+            or approval._get_approval_mode() == "off"
+        )
+    except Exception:
+        return False
 
 
 def _summarize_action(action: str, args: Dict[str, Any]) -> str:
