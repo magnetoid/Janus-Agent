@@ -42,6 +42,7 @@ def report(*_args, **_kwargs):
     raise SystemExit(0)
 
 oneshot_mod.run_oneshot = report
+main_mod._has_any_provider_configured = lambda: True  # no setup wizard on a clean machine
 fake_cli = types.ModuleType("cli")
 fake_cli.main = report
 sys.modules["cli"] = fake_cli
