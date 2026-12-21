@@ -46,6 +46,7 @@ import time
 import webbrowser
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
+from collections.abc import Awaitable, Callable
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 from janus_constants import secure_parent_dir
@@ -361,7 +362,7 @@ def _make_callback_handler() -> tuple[type, dict]:
     OAuth redirect arrives.  Each call returns a fresh pair so concurrent
     flows don't stomp on each other.
     """
-    result: dict[str, Any] = {"auth_code": None, "state": None, "error": None}
+    result: dict[str, Any] = {"auth_code": None, "state": None, "error": None, "iss": None}
 
     class _Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:  # noqa: N802
@@ -370,6 +371,7 @@ def _make_callback_handler() -> tuple[type, dict]:
             state = params.get("state", [None])[0]
             error = params.get("error", [None])[0]
 
+            result["iss"] = params.get("iss", [None])[0]
             result["auth_code"] = code
             result["state"] = state
             result["error"] = error
@@ -448,8 +450,55 @@ async def _redirect_handler(authorization_url: str) -> None:
         print("  (Headless environment detected — open the URL manually.)\n", file=sys.stderr)
 
 
-async def _wait_for_callback() -> tuple[str, str | None]:
+def _check_issuer(returned: str | None, expected: str | None) -> None:
+    """Reject an authorization response that names a different issuer (RFC 9207).
+
+    A response from another authorization server than the one the request
+    went to is a mix-up attack. Nothing is checked when the response names no
+    issuer or none is known: the SDK's metadata model drops
+    ``authorization_response_iss_parameter_supported``, so a missing ``iss``
+    cannot be told from a server that does not send one.
+    """
+    if not returned or not expected:
+        return
+    # The SDK stores the issuer as a URL, which gains a trailing slash.
+    if returned.rstrip("/") != str(expected).rstrip("/"):
+        raise RuntimeError(
+            "OAuth authorization failed: the response names issuer "
+            f"{returned!r}, but the request went to {str(expected)!r}. "
+            "The authorization code was not used."
+        )
+
+
+def _expected_issuer(provider: Any) -> str | None:
+    """The issuer a provider discovered for its authorization server, if any."""
+    metadata = getattr(getattr(provider, "context", None), "oauth_metadata", None)
+    issuer = getattr(metadata, "issuer", None)
+    return str(issuer) if issuer else None
+
+
+def _callback_for(provider_ref: dict) -> Callable[[], Awaitable[tuple[str, str | None]]]:
+    """A callback handler that checks ``iss`` against ``provider_ref["provider"]``.
+
+    The provider takes its callback at construction, before it exists, so the
+    caller fills ``provider_ref`` right after building it.
+    """
+
+    async def _callback() -> tuple[str, str | None]:
+        return await _wait_for_callback(
+            expected_issuer=lambda: _expected_issuer(provider_ref.get("provider"))
+        )
+
+    return _callback
+
+
+async def _wait_for_callback(
+    expected_issuer: Callable[[], str | None] | None = None,
+) -> tuple[str, str | None]:
     """Wait for the OAuth callback to arrive on the local callback server.
+
+    ``expected_issuer`` returns the issuer the authorization request went to;
+    a response that names another one is rejected (see :func:`_check_issuer`).
 
     Uses the module-level ``_oauth_port`` which is set by ``build_oauth_auth``
     before this is ever called.  Polls for the result without blocking the
@@ -532,6 +581,7 @@ async def _wait_for_callback() -> tuple[str, str | None]:
             "Ensure you completed the browser authorization flow."
         )
 
+    _check_issuer(result.get("iss"), expected_issuer() if expected_issuer else None)
     return result["auth_code"], result["state"]
 
 
@@ -612,6 +662,7 @@ def _paste_callback_reader(result: dict) -> None:
     if result.get("auth_code") is not None or result.get("error") is not None:
         return
 
+    result["iss"] = params.get("iss", [None])[0]
     result["auth_code"] = code
     result["state"] = state
     result["error"] = error
@@ -766,11 +817,14 @@ def build_oauth_auth(
     client_metadata = _build_client_metadata(cfg)
     _maybe_preregister_client(storage, cfg, client_metadata)
 
-    return OAuthClientProvider(
+    provider_ref: dict = {}
+    provider = OAuthClientProvider(
         server_url=server_url,
         client_metadata=client_metadata,
         storage=storage,
         redirect_handler=_redirect_handler,
-        callback_handler=_wait_for_callback,
+        callback_handler=_callback_for(provider_ref),
         timeout=float(cfg.get("timeout", 300)),
     )
+    provider_ref["provider"] = provider
+    return provider
