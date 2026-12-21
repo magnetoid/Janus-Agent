@@ -26,7 +26,7 @@ Do not use it when one authoritative page settles the question. Look it up and a
 
 ## Prerequisites
 
-- The `web` toolset (`web_search`, `web_extract`).
+- The `web` toolset (`web_search`, `web_extract`). If these tools are missing, say so and stop. Do not fetch search engines or pages through `terminal` instead: that skips the checks the web tools make on addresses.
 - `delegate_task` for the parallel step. Without it, research the parts yourself, one after another.
 - `write_file` and `terminal` for the notes and the citation check. Without them, keep the notes in the conversation, check the citations by hand, and say so.
 
