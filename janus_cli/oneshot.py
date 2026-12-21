@@ -170,7 +170,7 @@ def run_oneshot(
     use_config_toolsets = _normalize_toolsets(toolsets) is None
 
     # Nobody can answer a prompt here, so approvals.headless_mode decides about
-    # risky tool calls. --yolo (see _apply_oneshot_yolo in main.py) bypasses it.
+    # risky tool calls. --yolo (see _yolo_flag_given in main.py) bypasses it.
     os.environ["JANUS_ACCEPT_HOOKS"] = "1"
 
     # Redirect stderr AND stdout to devnull for the entire call tree.

@@ -13102,6 +13102,21 @@ def _first_positional_argv() -> str | None:
     return None
 
 
+def _yolo_flag_given() -> bool:
+    """True when this is a chat or ``-z`` run with ``--yolo``.
+
+    Read from ``sys.argv`` because ``tools.approval`` freezes the setting when
+    it is imported, which happens before argparse runs.
+    """
+    argv = sys.argv[1:]
+    if "--" in argv:
+        argv = argv[:argv.index("--")]
+    if "--yolo" not in argv:
+        return False
+    oneshot = any(a in {"-z", "--oneshot"} or a.startswith("--oneshot=") for a in argv)
+    return oneshot or _first_positional_argv() in {None, "chat"}
+
+
 def _plugin_cli_discovery_needed() -> bool:
     """True when the CLI might be invoking a plugin-registered subcommand.
 
@@ -13170,16 +13185,6 @@ def _apply_headless_terminal_backend(args) -> None:
             os.environ["TERMINAL_ENV"] = backend
     except Exception:
         pass
-
-
-def _apply_oneshot_yolo(args) -> None:
-    """Honour --yolo for ``-z``, before anything can import tools.approval.
-
-    That module reads JANUS_YOLO_MODE once, at import, and a plugin loaded by
-    _prepare_agent_startup may import it. ``janus chat`` does this in cmd_chat.
-    """
-    if getattr(args, "oneshot", None) and getattr(args, "yolo", False):
-        os.environ["JANUS_YOLO_MODE"] = "1"
 
 
 def _prepare_agent_startup(args) -> None:
@@ -13305,7 +13310,6 @@ def _try_termux_fast_cli_launch() -> bool:
         return True
 
     if getattr(args, "oneshot", None):
-        _apply_oneshot_yolo(args)
         _prepare_agent_startup(args)
         from janus_cli.oneshot import run_oneshot
 
@@ -18337,6 +18341,10 @@ def main():
     except Exception:
         pass
 
+    # Before the tools load: that imports tools.approval, which reads this once.
+    if _yolo_flag_given():
+        os.environ["JANUS_YOLO_MODE"] = "1"
+
     # Discover built-in tools explicitly now that we removed the import-time side effect
     from tools.registry import discover_builtin_tools
     discover_builtin_tools()
@@ -18468,7 +18476,6 @@ def main():
     # so introspection/management commands (janus hooks list, cron
     # list, gateway status, mcp add, ...) don't pay discovery cost or
     # trigger consent prompts for hooks the user is still inspecting.
-    _apply_oneshot_yolo(args)
     _prepare_agent_startup(args)
 
     # Handle top-level --oneshot / -z: single-shot mode, stdout = final

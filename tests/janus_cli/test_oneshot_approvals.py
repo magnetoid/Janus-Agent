@@ -30,28 +30,48 @@ def test_run_oneshot_does_not_turn_yolo_on(monkeypatch, capsys):
     assert seen == {"yolo": None}
 
 
-@pytest.mark.parametrize("argv, expected", [
-    (["janus", "-z", "hello"], None),
-    (["janus", "--yolo", "-z", "hello"], "1"),
-    (["janus", "-z", "hello", "--yolo"], "1"),
+# Runs the real main() up to the point where the agent would start, and reports
+# the approval state that is in force there.
+_PROBE = """
+import sys, types
+import janus_cli.main as main_mod, janus_cli.oneshot as oneshot_mod
+
+def report(*_args, **_kwargs):
+    from tools import approval
+    print("bypass:", approval._YOLO_MODE_FROZEN)
+    raise SystemExit(0)
+
+oneshot_mod.run_oneshot = report
+fake_cli = types.ModuleType("cli")
+fake_cli.main = report
+sys.modules["cli"] = fake_cli
+sys.argv = ["janus", *sys.argv[1:]]
+main_mod.main()
+"""
+
+
+@pytest.mark.parametrize("argv, bypass", [
+    (["-z", "hello"], False),
+    (["--yolo", "-z", "hello"], True),
+    (["-z", "hello", "--yolo"], True),
+    (["--yolo", "chat", "-q", "hello"], True),
+    (["chat", "-q", "hello", "--yolo"], True),
+    (["chat", "-q", "hello"], False),
 ])
-@pytest.mark.parametrize("launch", ["main", "termux"])
-def test_yolo_flag_is_set_before_plugins_load(monkeypatch, launch, argv, expected):
-    """tools.approval reads the variable once, at import; a plugin may import it."""
-    seen = {}
-    monkeypatch.setattr(sys, "argv", argv)
-    monkeypatch.setattr(main_mod, "_prepare_agent_startup",
-                        lambda args: seen.setdefault("yolo", os.environ.get("JANUS_YOLO_MODE")))
-    monkeypatch.setattr(oneshot_mod, "run_oneshot", lambda *a, **k: 0)
-    if launch == "termux":
-        monkeypatch.setenv("TERMUX_VERSION", "1")
-        monkeypatch.delenv("JANUS_TUI", raising=False)
-    with pytest.raises(SystemExit):
-        main_mod._try_termux_fast_cli_launch() if launch == "termux" else main_mod.main()
-    assert seen == {"yolo": expected}
+def test_yolo_flag_is_in_force_when_the_agent_starts(argv, bypass):
+    """tools.approval freezes the setting at import, which startup triggers early."""
+    out = subprocess.run([sys.executable, "-c", _PROBE, *argv],
+                         capture_output=True, text=True, timeout=60)
+    assert f"bypass: {bypass}" in out.stdout, out.stderr
 
 
-def test_importing_the_cli_does_not_read_the_yolo_setting_early():
-    code = "import sys, janus_cli.main; print('tools.approval' in sys.modules)"
-    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=60)
-    assert out.stdout.strip() == "False", out.stderr
+@pytest.mark.parametrize("argv, wanted", [
+    (["--yolo"], True),
+    (["-m", "gpt-test", "--yolo", "chat"], True),
+    (["--yolo", "gateway", "run"], False),
+    (["send", "--yolo"], False),
+    (["chat", "--", "--yolo"], False),
+])
+def test_yolo_flag_counts_only_for_agent_runs(monkeypatch, argv, wanted):
+    monkeypatch.setattr(sys, "argv", ["janus", *argv])
+    assert main_mod._yolo_flag_given() is wanted
