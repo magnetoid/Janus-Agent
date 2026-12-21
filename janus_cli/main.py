@@ -13172,6 +13172,16 @@ def _apply_headless_terminal_backend(args) -> None:
         pass
 
 
+def _apply_oneshot_yolo(args) -> None:
+    """Honour --yolo for ``-z``, before anything can import tools.approval.
+
+    That module reads JANUS_YOLO_MODE once, at import, and a plugin loaded by
+    _prepare_agent_startup may import it. ``janus chat`` does this in cmd_chat.
+    """
+    if getattr(args, "oneshot", None) and getattr(args, "yolo", False):
+        os.environ["JANUS_YOLO_MODE"] = "1"
+
+
 def _prepare_agent_startup(args) -> None:
     """Discover plugins/MCP/hooks for commands that can run an agent turn."""
     _sub_attr, _sub_set = _AGENT_SUBCOMMANDS.get(args.command, (None, None))
@@ -13295,6 +13305,7 @@ def _try_termux_fast_cli_launch() -> bool:
         return True
 
     if getattr(args, "oneshot", None):
+        _apply_oneshot_yolo(args)
         _prepare_agent_startup(args)
         from janus_cli.oneshot import run_oneshot
 
@@ -18457,6 +18468,7 @@ def main():
     # so introspection/management commands (janus hooks list, cron
     # list, gateway status, mcp add, ...) don't pay discovery cost or
     # trigger consent prompts for hooks the user is still inspecting.
+    _apply_oneshot_yolo(args)
     _prepare_agent_startup(args)
 
     # Handle top-level --oneshot / -z: single-shot mode, stdout = final

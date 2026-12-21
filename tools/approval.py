@@ -1792,7 +1792,9 @@ def check_execute_code_guard(code: str, env_type: str) -> dict:
 
     is_gateway = _is_gateway_approval_context()
     is_ask = env_var_enabled("JANUS_EXEC_ASK")
-    is_cli = env_var_enabled("JANUS_INTERACTIVE")
+    # The CLI marks every process interactive, but nobody watches a kanban
+    # worker, and the script's own subprocess calls are never prompted for.
+    is_cli = env_var_enabled("JANUS_INTERACTIVE") and not os.getenv("JANUS_KANBAN_TASK")
 
     # Cron: no user is present to approve arbitrary code.
     if _is_cron_session():
