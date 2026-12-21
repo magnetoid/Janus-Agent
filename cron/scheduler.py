@@ -1274,8 +1274,8 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
         argv = [sys.executable, str(path)]
 
     # Same scrub as the terminal tool: provider keys and gateway tokens stay
-    # out of the script's environment. A script that needs one gets it through
-    # terminal.env_passthrough.
+    # out of the script's environment. There is no override: env passthrough
+    # refuses those names too.
     try:
         from tools.environments.local import _sanitize_subprocess_env
 

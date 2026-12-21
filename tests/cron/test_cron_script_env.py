@@ -39,10 +39,15 @@ def test_other_variables_and_janus_home_still_reach_the_script(script):
     assert "home present" in out
 
 
-def test_a_passthrough_variable_is_kept(script, monkeypatch):
-    monkeypatch.setattr("tools.env_passthrough.is_env_passthrough",
-                        lambda name: name == "OPENAI_API_KEY")
-    ok, out = _run_script_file(script)
+def test_passthrough_cannot_bring_a_janus_credential_back(script):
+    """The real passthrough registry refuses blocklisted names."""
+    from tools.env_passthrough import clear_env_passthrough, register_env_passthrough
+
+    register_env_passthrough(["OPENAI_API_KEY", "MY_SCRIPT_SETTING"])
+    try:
+        ok, out = _run_script_file(script)
+    finally:
+        clear_env_passthrough()
     assert ok, out
-    assert "provider present" in out
-    assert "gateway absent" in out
+    assert "provider absent" in out
+    assert "own present" in out
