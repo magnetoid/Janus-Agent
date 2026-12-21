@@ -153,7 +153,7 @@ _LEGACY_HOME_TARGET_ENV_VARS = {
     "QQBOT_HOME_CHANNEL": "QQ_HOME_CHANNEL",
 }
 
-from cron.jobs import get_due_jobs, mark_job_run, save_job_output, advance_next_run
+from cron.jobs import get_due_jobs, is_silent_response, mark_job_run, save_job_output, advance_next_run
 from cron.outcomes import record_run, reliability_enabled, unverified_outcome
 
 # Sentinel: when a cron agent has nothing new to report, it can start its
@@ -2293,7 +2293,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
         if final_response.strip() == "(No response generated)":
             final_response = ""
         # Use a separate variable for log display; keep final_response clean
-        # for delivery logic (empty response = no delivery).
+        # for delivery logic (an empty response is reported as a failed run).
         logged_response = final_response if final_response else "(No response generated)"
         
         output = f"""# Cron Job: {job_name}
@@ -2525,15 +2525,19 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                 if verbose:
                     logger.info("Output saved to: %s", output_file)
 
+                # An empty final_response is a soft failure, so last_status is
+                # not "ok" (issue #8585). Decided before delivery, so the user
+                # is told instead of hearing nothing.
+                if success and not final_response.strip():
+                    success = False
+                    error = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
+
                 # Deliver the final response to the origin/target chat.
-                # If the agent responded with [SILENT], skip delivery (but
+                # If the response starts with [SILENT], skip delivery (but
                 # output is already saved above).  Failed jobs always deliver.
                 deliver_content = final_response if success else f"⚠️ Cron job '{job.get('name', job['id'])}' failed:\n{error}"
-                # Treat whitespace-only final responses the same as empty
-                # responses: do not deliver a blank message, and let the
-                # empty-response guard below mark the run as a soft failure.
                 should_deliver = bool(deliver_content.strip())
-                if should_deliver and success and SILENT_MARKER in deliver_content.strip().upper():
+                if should_deliver and success and is_silent_response(deliver_content):
                     logger.info("Job '%s': agent returned %s — skipping delivery", job["id"], SILENT_MARKER)
                     should_deliver = False
 
@@ -2544,13 +2548,6 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                     except Exception as de:
                         delivery_error = str(de)
                         logger.error("Delivery failed for job %s: %s", job["id"], de)
-
-                # Treat empty final_response as a soft failure so last_status
-                # is not "ok" — the agent ran but produced nothing useful.
-                # (issue #8585)
-                if success and not final_response.strip():
-                    success = False
-                    error = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
 
                 if reliability_on:
                     outcome = unverified_outcome(success)

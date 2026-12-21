@@ -1908,9 +1908,24 @@ class TestSilentDelivery:
             tick(verbose=False)
         deliver_mock.assert_not_called()
 
-    def test_silent_trailing_suppresses_delivery(self):
-        """Agent appended [SILENT] after explanation text — must still suppress."""
-        response = "2 deals filtered out (like<10, reply<15).\n\n[SILENT]"
+    @pytest.mark.parametrize("response", [
+        "2 deals filtered out (like<10, reply<15).\n\n[SILENT]",
+        "The nginx job replied [SILENT] all week, but it was down on Tuesday.",
+    ])
+    def test_marker_after_the_start_does_not_swallow_the_report(self, response):
+        """Only a response that starts with [SILENT] is silent, as documented."""
+        with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
+             patch("cron.scheduler.run_job", return_value=(True, "# output", response, None)), \
+             patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
+             patch("cron.scheduler._deliver_result", return_value=None) as deliver_mock, \
+             patch("cron.scheduler.mark_job_run"):
+            from cron.scheduler import tick
+            tick(verbose=False)
+        deliver_mock.assert_called_once()
+        assert deliver_mock.call_args.args[1] == response
+
+    @pytest.mark.parametrize("response", ["**[SILENT]**", "`[SILENT]`", "\n  [SILENT]\n"])
+    def test_formatting_around_the_marker_is_still_silent(self, response):
         with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
              patch("cron.scheduler.run_job", return_value=(True, "# output", response, None)), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
@@ -1953,17 +1968,20 @@ class TestSilentDelivery:
         save_mock.assert_called_once_with("monitor-job", "# full output")
         deliver_mock.assert_not_called()
 
-    def test_whitespace_only_response_is_marked_failed_not_delivered(self):
-        """Whitespace-only final responses should behave like empty responses."""
+    @pytest.mark.parametrize("response", ["", "   \n\t  "])
+    def test_empty_response_is_marked_failed_and_reported(self, response):
+        """The user hears that the run gave no answer; a blank message is not sent."""
         with patch("cron.scheduler.get_due_jobs", return_value=[self._make_job()]), \
-             patch("cron.scheduler.run_job", return_value=(True, "# output", "   \n\t  ", None)), \
+             patch("cron.scheduler.run_job", return_value=(True, "# output", response, None)), \
              patch("cron.scheduler.save_job_output", return_value="/tmp/out.md"), \
-             patch("cron.scheduler._deliver_result") as deliver_mock, \
+             patch("cron.scheduler._deliver_result", return_value=None) as deliver_mock, \
              patch("cron.scheduler.mark_job_run") as mark_mock:
             from cron.scheduler import tick
             tick(verbose=False)
 
-        deliver_mock.assert_not_called()
+        deliver_mock.assert_called_once()
+        message = deliver_mock.call_args.args[1]
+        assert "monitor" in message and "empty response" in message
         mark_mock.assert_called_once_with(
             "monitor-job",
             False,

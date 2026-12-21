@@ -71,7 +71,7 @@ Set up the cron job:
 ```
 
 :::tip The [SILENT] Trick
-When the agent's final response contains `[SILENT]`, delivery is suppressed. This means you only get notified when something actually happens — no spam on quiet hours.
+When the agent's final response starts with `[SILENT]`, delivery is suppressed. This means you only get notified when something actually happens — no spam on quiet hours.
 :::
 
 ---
