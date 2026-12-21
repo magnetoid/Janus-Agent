@@ -188,6 +188,15 @@ def _read_output(path: Path) -> str:
         return ""
 
 
+def is_silent_response(text: str) -> bool:
+    """True when a job's answer starts with ``[SILENT]``: nothing to report.
+
+    A marker further on does not count, or a report that mentions it would be
+    lost. Markdown around the marker is ignored.
+    """
+    return text.lstrip(" \t\r\n*_`").upper().startswith("[SILENT]")
+
+
 def _without_prompt(text: str) -> tuple[str, str]:
     """``(kind, text)`` of a saved agent run, less the prompt saved with it.
 
@@ -212,7 +221,7 @@ def _without_prompt(text: str) -> tuple[str, str]:
     ran_at = next((ln for ln in header.splitlines() if ln.startswith("**Run Time:**")), "")
     if kind == "error":
         result = f"This run failed.\n\n{result}"
-    elif not result or result == "(No response generated)" or "[SILENT]" in result.upper():
+    elif not result or result == "(No response generated)" or is_silent_response(result):
         kind = "silent"
     return kind, f"{ran_at}\n\n{result}".strip()
 

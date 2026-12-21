@@ -336,7 +336,9 @@ Check if nginx is running. If everything is healthy, respond with only [SILENT].
 Otherwise, report the issue.
 ```
 
-Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced.
+Only a response that *starts* with `[SILENT]` is silenced. If the marker appears later, the response is delivered as it is.
+
+Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. A run that ends with an empty response counts as failed, and you get a message saying so.
 
 ## Script timeout
 
