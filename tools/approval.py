@@ -1523,11 +1523,14 @@ def check_all_command_guards(command: str, env_type: str,
     # Headless (not CLI, gateway, ask or cron): approvals.headless_mode
     # decides, as it does in check_dangerous_command. This function is the one
     # the terminal tool calls, so the setting has to be honoured here.
+    operator_required = False
     if not is_cli and not is_gateway and not is_ask:
         headless_mode = _get_headless_approval_mode()
         if headless_mode == "require_gateway":
-            # Route to the operator's approval queue below.
+            # Route to the operator's approval queue below. The setting asks
+            # for the operator, so smart approval may deny but not approve.
             is_ask = True
+            operator_required = True
         else:
             is_dangerous, _pk, description = detect_dangerous_command(command)
             if is_dangerous and headless_mode == "deny":
@@ -1597,7 +1600,7 @@ def check_all_command_guards(command: str, env_type: str,
     if approval_mode == "smart":
         combined_desc_for_llm = "; ".join(desc for _, desc, _ in warnings)
         verdict = _smart_approve(command, combined_desc_for_llm)
-        if verdict == "approve":
+        if verdict == "approve" and not operator_required:
             # Auto-approve and grant session-level approval for these patterns
             for key, _, _ in warnings:
                 approve_session(session_key, key)

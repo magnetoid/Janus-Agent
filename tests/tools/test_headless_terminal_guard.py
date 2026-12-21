@@ -55,3 +55,15 @@ def test_require_gateway_does_not_auto_approve(headless):
 def test_a_container_is_still_skipped(headless):
     with patch.object(approval, "_get_headless_approval_mode", return_value="deny"):
         assert check_all_command_guards("rm -rf /tmp/stuff", "docker")["approved"] is True
+
+
+def test_require_gateway_is_not_settled_by_smart_approval(headless):
+    """The operator decides; the auxiliary model must not approve in their place."""
+    with (
+        patch.object(approval, "_get_headless_approval_mode", return_value="require_gateway"),
+        patch.object(approval, "_get_approval_mode", return_value="smart"),
+        patch.object(approval, "_smart_approve", return_value="approve"),
+    ):
+        result = check_all_command_guards("rm -rf /tmp/stuff", "local")
+    assert result["approved"] is False
+    assert not result.get("smart_approved")
