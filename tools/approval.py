@@ -1520,10 +1520,34 @@ def check_all_command_guards(command: str, env_type: str,
                 }
         return {"approved": True, "message": None}
 
-    # Preserve the existing non-interactive behavior: outside CLI/gateway/ask
-    # flows, we do not block on approvals and we skip external guard work.
+    # Headless (not CLI, gateway, ask or cron): approvals.headless_mode
+    # decides, as it does in check_dangerous_command. This function is the one
+    # the terminal tool calls, so the setting has to be honoured here.
     if not is_cli and not is_gateway and not is_ask:
-        return {"approved": True, "message": None}
+        headless_mode = _get_headless_approval_mode()
+        if headless_mode == "require_gateway":
+            # Route to the operator's approval queue below.
+            is_ask = True
+        else:
+            is_dangerous, _pk, description = detect_dangerous_command(command)
+            if is_dangerous and headless_mode == "deny":
+                return {
+                    "approved": False,
+                    "message": (
+                        f"BLOCKED: Command flagged as dangerous ({description}) "
+                        "but the agent is running in a headless context without an "
+                        "operator present to approve it. "
+                        "To allow dangerous commands headlessly, set "
+                        "approvals.headless_mode: approve in config.yaml."
+                    ),
+                }
+            if is_dangerous:
+                logger.warning(
+                    "AUTO-APPROVED dangerous command in headless context "
+                    "(pattern: %s): %s — set approvals.headless_mode: deny to block.",
+                    description, command[:200],
+                )
+            return {"approved": True, "message": None}
 
     # --- Phase 1: Gather findings from both checks ---
 
