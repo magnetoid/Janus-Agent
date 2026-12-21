@@ -165,12 +165,15 @@ if ! answer=$(janus -z "summarize this" < /path/to/file.txt); then
 fi
 ```
 
+Nobody can answer an approval prompt in a `-z` run, so `approvals.headless_mode` decides about risky tool calls. The default, `deny`, blocks them and tells the agent why. Add `--yolo` to bypass approvals for one run, or set `approvals.headless_mode: approve` if you trust every scripted run.
+
 Per-run overrides (no mutation to `~/.janus/config.yaml`):
 
 | Flag | Equivalent env var | Purpose |
 |---|---|---|
 | `-m` / `--model <model>` | `JANUS_INFERENCE_MODEL` | Override the model for this run |
 | `--provider <provider>` | _(none)_ | Override the provider for this run |
+| `--yolo` | `JANUS_YOLO_MODE=1` | Bypass approvals for this run |
 
 ```bash
 janus -z "…" --provider openrouter --model openai/gpt-5.5

@@ -169,9 +169,8 @@ def run_oneshot(
         return 2
     use_config_toolsets = _normalize_toolsets(toolsets) is None
 
-    # Auto-approve any shell / tool approvals.  Non-interactive by
-    # definition — a prompt would hang forever.
-    os.environ["JANUS_YOLO_MODE"] = "1"
+    # Nobody can answer a prompt here, so approvals.headless_mode decides about
+    # risky tool calls. --yolo (see _yolo_flag_given in main.py) bypasses it.
     os.environ["JANUS_ACCEPT_HOOKS"] = "1"
 
     # Redirect stderr AND stdout to devnull for the entire call tree.
@@ -389,7 +388,7 @@ def _run_agent(
         #                JANUS_INTERACTIVE which we never set
         #   - shell-hook approval → auto-approved via JANUS_ACCEPT_HOOKS=1
         #                (set above); also falls back to deny on non-tty
-        #   - dangerous-command approval → bypassed via JANUS_YOLO_MODE=1
+        #   - dangerous-command approval → approvals.headless_mode, or --yolo
         #   - skill secret capture → returns gracefully when no callback set
         clarify_callback=_oneshot_clarify_callback,
     )
