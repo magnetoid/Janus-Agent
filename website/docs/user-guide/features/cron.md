@@ -350,6 +350,10 @@ cron:
 
 Or set the `JANUS_CRON_SCRIPT_TIMEOUT` environment variable. The resolution order is: env var → config.yaml → 120s default.
 
+### Script environment
+
+A script runs with the same environment as the terminal tool: model-provider keys and messaging tokens (for example `OPENAI_API_KEY` or `TELEGRAM_BOT_TOKEN`) are removed. Your other variables are passed on. If a script needs one of the removed variables, list it under `terminal.env_passthrough` in `config.yaml`.
+
 ## No-agent mode (script-only jobs)
 
 For recurring jobs that don't need LLM reasoning — classic watchdogs, disk/memory alerts, heartbeats, CI pings — pass `no_agent=True` at creation time. The scheduler runs your script on schedule and delivers its stdout directly, skipping the agent entirely:
