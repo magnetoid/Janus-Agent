@@ -1508,7 +1508,10 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
                 "## Previous run of this job\n"
                 "The following is the last report this cron job gave. "
                 "Use it as continuity — do not repeat "
-                "unchanged findings; report only what is new or different.\n\n"
+                "unchanged findings; report only what is new or different. "
+                "One exception: if this run is still blocked by the problem "
+                "reported there, say so in one or two lines, with what blocks "
+                "it and since when. Check first that it is still there.\n\n"
                 f"```\n{prior}\n```\n\n"
                 f"{prompt}"
             )
@@ -1531,6 +1534,9 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         f"{approvals}"
         "SILENT: If there is genuinely nothing new to report, respond "
         "with exactly \"[SILENT]\" (nothing else) to suppress delivery. "
+        "BLOCKED: A run that could not do what the job asks is not silence, "
+        "even when the reason has not changed since the last run: report it "
+        "in one or two lines. "
         "Never combine [SILENT] with content — either report your "
         "findings normally, or say [SILENT] and nothing more.]\n\n"
     )
