@@ -338,6 +338,8 @@ Otherwise, report the issue.
 
 Only a response that *starts* with `[SILENT]` is silenced. If the marker appears later, the response is delivered as it is.
 
+A run that could not do its task is told not to answer `[SILENT]`, even when the reason is the same as last time. It sends a line or two saying that it is still blocked, by what, and since when. This is an instruction to the model, so it is not enforced.
+
 Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. A run that ends with an empty response counts as failed, and you get a message saying so.
 
 ## Script timeout
