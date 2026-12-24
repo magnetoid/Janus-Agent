@@ -1525,16 +1525,14 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         "bash -c). To read, search or parse files, use read_file and search_files. "
         if _get_cron_approval_mode() == "deny" else ""
     )
-    try:
-        _markers_on = reliability_enabled(load_config() or {})
-    except Exception:
-        _markers_on = False
-    # Offered only while the scheduler reads the markers; otherwise they
-    # would be delivered as plain text and mean nothing.
+    # Offered only when the scheduler that runs this job reads the markers;
+    # otherwise they would be delivered as plain text and mean nothing. The
+    # scheduler says so on the job itself (see _process_job), because a job
+    # pinned to another profile builds this prompt under that profile's config.
     outcome_markers = (
         "Start that report with [BLOCKED] when someone has to act before the "
         "job can work, or with [FAILED] otherwise, then the details. "
-        if _markers_on else ""
+        if job.get("_outcome_markers") is True else ""
     )
     cron_hint = (
         "[IMPORTANT: You are running as a scheduled cron job. "
@@ -2545,7 +2543,11 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
             except Exception:
                 reliability_on = False
             try:
-                success, output, final_response, error = run_job(job)
+                # The stored job is never changed: the note rides on a copy,
+                # which also reaches a job that runs in its own process.
+                success, output, final_response, error = run_job(
+                    {**job, "_outcome_markers": True} if reliability_on else job
+                )
 
                 output_file = save_job_output(job["id"], output)
                 if verbose:

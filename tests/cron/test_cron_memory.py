@@ -203,10 +203,12 @@ def test_continuity_excepts_a_problem_that_still_stops_the_job(cron_home):
 
 def test_markers_are_offered_only_with_reliability_on(cron_home):
     job = create_job(prompt="Publish", schedule="every 1h")
+    rule = _silence_rule(_build_job_prompt({**job, "_outcome_markers": True}))
+    assert "[BLOCKED]" in rule and "[FAILED]" in rule
+    # The scheduler that reads the markers decides, not the config of the
+    # process that builds the prompt: a profile job builds it under the
+    # profile's own config.
     on = {"cron": {"reliability": {"enabled": True}}}
     with patch("cron.scheduler.load_config", return_value=on):
-        rule = _silence_rule(_build_job_prompt(job))
-    assert "[BLOCKED]" in rule and "[FAILED]" in rule
-    with patch("cron.scheduler.load_config", return_value={}):
         rule = _silence_rule(_build_job_prompt(job))
     assert "[BLOCKED]" not in rule and "[FAILED]" not in rule

@@ -2835,9 +2835,10 @@ class TestTickOutcomes:
              patch("cron.scheduler.save_job_output", return_value="/tmp/out/2026.md"), \
              patch("cron.scheduler._resolve_origin", return_value=None), \
              patch("cron.scheduler._deliver_result", return_value=None) as deliver, \
-             patch("cron.scheduler.run_job", **run_kwargs):
+             patch("cron.scheduler.run_job", **run_kwargs) as run:
             tick(verbose=False)
         self.delivered = [c.args[1] for c in deliver.call_args_list]
+        self.ran, self.due = run.call_args.args[0], job
         return mock_mark, rec
 
     # A run that says it could not do its task is not "ok" -------------------
@@ -2864,6 +2865,15 @@ class TestTickOutcomes:
         mock_mark, _ = self._tick(tmp_path, self.ON, (True, "out", "Published. Last week it was [BLOCKED].", None))
         assert mock_mark.call_args.args[1] is True
         assert mock_mark.call_args.kwargs["outcome"] == "unverified"
+
+    def test_the_run_is_told_whether_markers_are_read(self, tmp_path):
+        # One decision, made by the scheduler, travels with the job (also to a
+        # job that runs in its own process under another profile's config).
+        self._tick(tmp_path, self.ON, (True, "out", "done", None))
+        assert self.ran.get("_outcome_markers") is True
+        assert "_outcome_markers" not in self.due
+        self._tick(tmp_path, self.OFF, (True, "out", "done", None))
+        assert "_outcome_markers" not in self.ran
 
     def test_marker_is_ignored_with_the_flag_off(self, tmp_path):
         from unittest.mock import call
