@@ -3694,9 +3694,19 @@ class APIServerAdapter(BasePlatformAdapter):
         try:
             result, _usage = await self._run_agent(
                 user_message=text, conversation_history=history, session_id=context_id)
-            final = result.get("final_response", "") if isinstance(result, dict) else ""
-            task = a2a_protocol.build_task(context_id=context_id, user_message=message,
-                                           state="completed", text=final or "")
+            result = result if isinstance(result, dict) else {}
+            final = result.get("final_response") or ""
+            err_msg = result.get("error")
+            # The agent loop reports most failures in its result instead of
+            # raising; same test as the chat-completions finish_reason.
+            if result.get("failed") or (not result.get("completed", True) and err_msg):
+                detail = f"Agent run failed: {err_msg or 'no reason given'}"
+                task = a2a_protocol.build_task(
+                    context_id=context_id, user_message=message, state="failed",
+                    text=f"{final}\n\n{detail}" if final else detail)
+            else:
+                task = a2a_protocol.build_task(context_id=context_id, user_message=message,
+                                               state="completed", text=final)
         except Exception as exc:
             logger.warning("A2A message/send failed: %s", exc)
             task = a2a_protocol.build_task(context_id=context_id, user_message=message,

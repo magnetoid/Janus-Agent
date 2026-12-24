@@ -181,8 +181,8 @@ _LEGACY_HOME_TARGET_ENV_VARS = {
     "QQBOT_HOME_CHANNEL": "QQ_HOME_CHANNEL",
 }
 
-from cron.jobs import get_due_jobs, mark_job_run, save_job_output, advance_next_run
-from cron.outcomes import record_run, reliability_enabled, unverified_outcome
+from cron.jobs import get_due_jobs, is_silent_response, mark_job_run, save_job_output, advance_next_run
+from cron.outcomes import declared_outcome, record_run, reliability_enabled, unverified_outcome
 from cron.progress import (
     progress_enabled,
     prune_receipts,
@@ -1308,7 +1308,15 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
     else:
         argv = [sys.executable, str(path)]
 
-    run_env = os.environ.copy()
+    # Same scrub as the terminal tool: provider keys and gateway tokens stay
+    # out of the script's environment. There is no override: env passthrough
+    # refuses those names too.
+    try:
+        from tools.environments.local import _sanitize_subprocess_env
+
+        run_env = _sanitize_subprocess_env(os.environ.copy())
+    except Exception as exc:
+        return False, f"Cannot prepare a safe environment for script {path.name!r}: {exc}"
     run_env["JANUS_HOME"] = str(_get_janus_home())
     try:
         from janus_constants import get_subprocess_home
@@ -1535,7 +1543,10 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
                 "## Previous run of this job\n"
                 "The following is the last report this cron job gave. "
                 "Use it as continuity — do not repeat "
-                "unchanged findings; report only what is new or different.\n\n"
+                "unchanged findings; report only what is new or different. "
+                "One exception: if this run is still blocked by the problem "
+                "reported there, say so in one or two lines, with what blocks "
+                "it and since when. Check first that it is still there.\n\n"
                 f"```\n{prior}\n```\n\n"
                 f"{prompt}"
             )
@@ -1549,6 +1560,15 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         "bash -c). To read, search or parse files, use read_file and search_files. "
         if _get_cron_approval_mode() == "deny" else ""
     )
+    # Offered only when the scheduler that runs this job reads the markers;
+    # otherwise they would be delivered as plain text and mean nothing. The
+    # scheduler says so on the job itself (see _process_job), because a job
+    # pinned to another profile builds this prompt under that profile's config.
+    outcome_markers = (
+        "Start that report with [BLOCKED] when someone has to act before the "
+        "job can work, or with [FAILED] otherwise, then the details. "
+        if job.get("_outcome_markers") is True else ""
+    )
     cron_hint = (
         "[IMPORTANT: You are running as a scheduled cron job. "
         "DELIVERY: Your final response will be automatically delivered "
@@ -1558,6 +1578,10 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         f"{approvals}"
         "SILENT: If there is genuinely nothing new to report, respond "
         "with exactly \"[SILENT]\" (nothing else) to suppress delivery. "
+        "BLOCKED: A run that could not do what the job asks is not silence, "
+        "even when the reason has not changed since the last run: report it "
+        "in one or two lines. "
+        f"{outcome_markers}"
         "Never combine [SILENT] with content — either report your "
         "findings normally, or say [SILENT] and nothing more.]\n\n"
     )
@@ -2333,7 +2357,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
         if final_response.strip() == "(No response generated)":
             final_response = ""
         # Use a separate variable for log display; keep final_response clean
-        # for delivery logic (empty response = no delivery).
+        # for delivery logic (an empty response is reported as a failed run).
         logged_response = final_response if final_response else "(No response generated)"
         
         output = f"""# Cron Job: {job_name}
@@ -2570,24 +2594,32 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                 reliability_on = with_receipt = False
             run_id = uuid.uuid4().hex[:12]
             try:
-                # The stored job is never changed: the run id rides on a copy,
-                # which also reaches jobs that run in their own process.
-                run_target = {**job, "_cron_run_id": run_id} if with_receipt else job
+                # The stored job is never changed: these notes ride on a copy,
+                # which also reaches a job that runs in its own process.
+                run_target = job
+                if reliability_on:
+                    run_target = {**job, "_outcome_markers": True}
+                    if with_receipt:
+                        run_target["_cron_run_id"] = run_id
                 success, output, final_response, error = run_job(run_target)
 
                 output_file = save_job_output(job["id"], output)
                 if verbose:
                     logger.info("Output saved to: %s", output_file)
 
+                # An empty final_response is a soft failure, so last_status is
+                # not "ok" (issue #8585). Decided before delivery, so the user
+                # is told instead of hearing nothing.
+                if success and not final_response.strip():
+                    success = False
+                    error = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
+
                 # Deliver the final response to the origin/target chat.
-                # If the agent responded with [SILENT], skip delivery (but
+                # If the response starts with [SILENT], skip delivery (but
                 # output is already saved above).  Failed jobs always deliver.
                 deliver_content = final_response if success else f"⚠️ Cron job '{job.get('name', job['id'])}' failed:\n{error}"
-                # Treat whitespace-only final responses the same as empty
-                # responses: do not deliver a blank message, and let the
-                # empty-response guard below mark the run as a soft failure.
                 should_deliver = bool(deliver_content.strip())
-                if should_deliver and success and SILENT_MARKER in deliver_content.strip().upper():
+                if should_deliver and success and is_silent_response(deliver_content):
                     logger.info("Job '%s': agent returned %s — skipping delivery", job["id"], SILENT_MARKER)
                     should_deliver = False
 
@@ -2599,15 +2631,14 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                         delivery_error = str(de)
                         logger.error("Delivery failed for job %s: %s", job["id"], de)
 
-                # Treat empty final_response as a soft failure so last_status
-                # is not "ok" — the agent ran but produced nothing useful.
-                # (issue #8585)
-                if success and not final_response.strip():
-                    success = False
-                    error = "Agent completed but produced empty response (model error, timeout, or misconfiguration)"
-
                 if reliability_on:
                     outcome = unverified_outcome(success)
+                    if success:
+                        # The run itself says it could not do the task. It was
+                        # delivered as the job's own report; it is not "ok".
+                        declared, reason = declared_outcome(final_response)
+                        if declared:
+                            outcome, success, error = declared, False, reason
                     mark_job_run(job["id"], success, error,
                                  delivery_error=delivery_error, outcome=outcome)
                     _record_history(job["id"], started_at, outcome, success, error,

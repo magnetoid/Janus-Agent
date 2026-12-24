@@ -1520,10 +1520,37 @@ def check_all_command_guards(command: str, env_type: str,
                 }
         return {"approved": True, "message": None}
 
-    # Preserve the existing non-interactive behavior: outside CLI/gateway/ask
-    # flows, we do not block on approvals and we skip external guard work.
+    # Headless (not CLI, gateway, ask or cron): approvals.headless_mode
+    # decides, as it does in check_dangerous_command. This function is the one
+    # the terminal tool calls, so the setting has to be honoured here.
+    operator_required = False
     if not is_cli and not is_gateway and not is_ask:
-        return {"approved": True, "message": None}
+        headless_mode = _get_headless_approval_mode()
+        if headless_mode == "require_gateway":
+            # Route to the operator's approval queue below. The setting asks
+            # for the operator, so smart approval may deny but not approve.
+            is_ask = True
+            operator_required = True
+        else:
+            is_dangerous, _pk, description = detect_dangerous_command(command)
+            if is_dangerous and headless_mode == "deny":
+                return {
+                    "approved": False,
+                    "message": (
+                        f"BLOCKED: Command flagged as dangerous ({description}) "
+                        "but the agent is running in a headless context without an "
+                        "operator present to approve it. "
+                        "To allow dangerous commands headlessly, set "
+                        "approvals.headless_mode: approve in config.yaml."
+                    ),
+                }
+            if is_dangerous:
+                logger.warning(
+                    "AUTO-APPROVED dangerous command in headless context "
+                    "(pattern: %s): %s — set approvals.headless_mode: deny to block.",
+                    description, command[:200],
+                )
+            return {"approved": True, "message": None}
 
     # --- Phase 1: Gather findings from both checks ---
 
@@ -1573,7 +1600,7 @@ def check_all_command_guards(command: str, env_type: str,
     if approval_mode == "smart":
         combined_desc_for_llm = "; ".join(desc for _, desc, _ in warnings)
         verdict = _smart_approve(command, combined_desc_for_llm)
-        if verdict == "approve":
+        if verdict == "approve" and not operator_required:
             # Auto-approve and grant session-level approval for these patterns
             for key, _, _ in warnings:
                 approve_session(session_key, key)
@@ -1792,7 +1819,9 @@ def check_execute_code_guard(code: str, env_type: str) -> dict:
 
     is_gateway = _is_gateway_approval_context()
     is_ask = env_var_enabled("JANUS_EXEC_ASK")
-    is_cli = env_var_enabled("JANUS_INTERACTIVE")
+    # The CLI marks every process interactive, but nobody watches a kanban
+    # worker, and the script's own subprocess calls are never prompted for.
+    is_cli = env_var_enabled("JANUS_INTERACTIVE") and not os.getenv("JANUS_KANBAN_TASK")
 
     # Cron: no user is present to approve arbitrary code.
     if _is_cron_session():

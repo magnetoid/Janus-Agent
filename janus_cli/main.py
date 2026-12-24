@@ -13102,6 +13102,21 @@ def _first_positional_argv() -> str | None:
     return None
 
 
+def _yolo_flag_given() -> bool:
+    """True when this is a chat or ``-z`` run with ``--yolo``.
+
+    Read from ``sys.argv`` because ``tools.approval`` freezes the setting when
+    it is imported, which happens before argparse runs.
+    """
+    argv = sys.argv[1:]
+    if "--" in argv:
+        argv = argv[:argv.index("--")]
+    if "--yolo" not in argv:
+        return False
+    oneshot = any(a in {"-z", "--oneshot"} or a.startswith("--oneshot=") for a in argv)
+    return oneshot or _first_positional_argv() in {None, "chat"}
+
+
 def _plugin_cli_discovery_needed() -> bool:
     """True when the CLI might be invoking a plugin-registered subcommand.
 
@@ -18325,6 +18340,10 @@ def main():
         _cleanup_quarantined_exes()
     except Exception:
         pass
+
+    # Before the tools load: that imports tools.approval, which reads this once.
+    if _yolo_flag_given():
+        os.environ["JANUS_YOLO_MODE"] = "1"
 
     # Discover built-in tools explicitly now that we removed the import-time side effect
     from tools.registry import discover_builtin_tools

@@ -413,8 +413,8 @@ class MCPOAuthManager:
             _configure_callback_port,
             _is_interactive,
             _maybe_preregister_client,
+            _callback_for,
             _redirect_handler,
-            _wait_for_callback,
         )
 
         if not _OAUTH_AVAILABLE:
@@ -435,15 +435,18 @@ class MCPOAuthManager:
         client_metadata = _build_client_metadata(cfg)
         _maybe_preregister_client(storage, cfg, client_metadata)
 
-        return _JANUS_PROVIDER_CLS(
+        provider_ref: dict = {}
+        provider = _JANUS_PROVIDER_CLS(
             server_name=server_name,
             server_url=entry.server_url,
             client_metadata=client_metadata,
             storage=storage,
             redirect_handler=_redirect_handler,
-            callback_handler=_wait_for_callback,
+            callback_handler=_callback_for(provider_ref),
             timeout=float(cfg.get("timeout", 300)),
         )
+        provider_ref["provider"] = provider
+        return provider
 
     def remove(self, server_name: str) -> None:
         """Evict the provider from cache AND delete tokens from disk.

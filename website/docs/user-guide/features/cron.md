@@ -336,7 +336,11 @@ Check if nginx is running. If everything is healthy, respond with only [SILENT].
 Otherwise, report the issue.
 ```
 
-Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced.
+Only a response that *starts* with `[SILENT]` is silenced. If the marker appears later, the response is delivered as it is.
+
+A run that could not do its task is told not to answer `[SILENT]`, even when the reason is the same as last time. It sends a line or two saying that it is still blocked, by what, and since when. This is an instruction to the model, so it is not enforced.
+
+Failed jobs always deliver regardless of the `[SILENT]` marker — only successful runs can be silenced. A run that ends with an empty response counts as failed, and you get a message saying so.
 
 ## Script timeout
 
@@ -349,6 +353,12 @@ cron:
 ```
 
 Or set the `JANUS_CRON_SCRIPT_TIMEOUT` environment variable. The resolution order is: env var → config.yaml → 120s default.
+
+### Script environment
+
+A script runs with the same environment as the terminal tool: the keys and tokens Janus itself uses (model providers, messaging platforms, for example `OPENAI_API_KEY` or `TELEGRAM_BOT_TOKEN`) are removed. Your other variables are passed on.
+
+The removed variables cannot be brought back: `terminal.env_passthrough` refuses them on purpose. If a script has to call such a service itself, give it its own key under a different variable name (for example `REPORT_OPENAI_KEY`), or leave that part to the agent step of the job, where the credential stays in the main process.
 
 ## No-agent mode (script-only jobs)
 
@@ -689,7 +699,9 @@ While it is on, every run gets an outcome and one line in the job's run history:
 | ⚪️ SKIPPED | There was nothing to do. |
 | unverified | The run finished, but the job declares no checks, so nobody confirmed the work. |
 
-For now only `unverified` and 🔴 FAILED appear. The other outcomes need per-job checks and retries, which come in later releases.
+For now `unverified`, 🟠 BLOCKED and 🔴 FAILED appear. The other outcomes need per-job checks and retries, which come in later releases.
+
+A run can say itself that it did not do its task. While the setting is on, each job is told to start such a report with `[BLOCKED]` (someone has to act before the job can work) or `[FAILED]`. The marker counts only at the very start of the answer. The report is delivered as it is, the run gets that outcome, and the job's status is `error` with the first line of the report as the reason, so it no longer shows as `ok`. This depends on the model using the marker; a run that fails to do its task without saying so still ends as `unverified`.
 
 The last outcome shows in `janus cron list`, in the `cronjob` tool's list, and as a badge on the dashboard's Cron page. To see a job's recent runs, newest first:
 

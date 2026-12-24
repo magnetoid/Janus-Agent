@@ -219,14 +219,16 @@ class TestAcpExecAskGate:
             called_with.append((command, description))
             return "once"
 
-        # Without JANUS_INTERACTIVE: takes auto-approve path, callback NOT called
+        # Without JANUS_INTERACTIVE this is a headless run: approvals.headless_mode
+        # (default "deny") decides, and the callback is NOT consulted.
         result = check_all_command_guards(
             "rm -rf /tmp/test-exec-ask", "local", approval_callback=fake_cb,
         )
-        assert result["approved"] is True
+        assert result["approved"] is False
+        assert "headless_mode" in result["message"]
         assert called_with == [], (
-            "without JANUS_INTERACTIVE the non-interactive auto-approve "
-            "path should fire without consulting the callback"
+            "without JANUS_INTERACTIVE the headless policy decides "
+            "without consulting the callback"
         )
 
         # With JANUS_INTERACTIVE: callback IS called, approval flows through it
