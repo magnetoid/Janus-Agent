@@ -199,3 +199,14 @@ def test_continuity_excepts_a_problem_that_still_stops_the_job(cron_home):
     assert "still blocked" in note and "since when" in note
     # "Since when" needs a date to start from.
     assert "**Run Time:**" in prompt[prompt.index("## Previous run of this job"):]
+
+
+def test_markers_are_offered_only_with_reliability_on(cron_home):
+    job = create_job(prompt="Publish", schedule="every 1h")
+    on = {"cron": {"reliability": {"enabled": True}}}
+    with patch("cron.scheduler.load_config", return_value=on):
+        rule = _silence_rule(_build_job_prompt(job))
+    assert "[BLOCKED]" in rule and "[FAILED]" in rule
+    with patch("cron.scheduler.load_config", return_value={}):
+        rule = _silence_rule(_build_job_prompt(job))
+    assert "[BLOCKED]" not in rule and "[FAILED]" not in rule

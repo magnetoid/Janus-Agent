@@ -65,6 +65,26 @@ def unverified_outcome(success: bool) -> str:
     return "unverified" if success else "failed"
 
 
+_DECLARED = {"[BLOCKED]": "blocked", "[FAILED]": "failed"}
+
+
+def declared_outcome(text: str) -> tuple[str | None, str]:
+    """The outcome a run declared at the start of its answer, and why.
+
+    ``[BLOCKED]`` or ``[FAILED]`` counts only as the first thing in the
+    answer, like ``[SILENT]``: a report that mentions a marker further on is
+    an ordinary report. The reason is the first line after the marker, cut to
+    300 characters, or the outcome's name when there is none.
+    """
+    body = (text or "").lstrip(" \t\r\n*_`")
+    for marker, outcome in _DECLARED.items():
+        if body[:len(marker)].upper() == marker:
+            rest = body[len(marker):].lstrip(" \t\r\n*_`:-\u2013\u2014")
+            first = rest.splitlines()[0].strip() if rest else ""
+            return outcome, (first[:300] or outcome)
+    return None, ""
+
+
 def _state_dir(job_id: str) -> Path:
     # Same id validation as the output directory (raises ValueError).
     safe = _jobs._job_output_dir(job_id).name
