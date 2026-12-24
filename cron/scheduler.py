@@ -154,7 +154,7 @@ _LEGACY_HOME_TARGET_ENV_VARS = {
 }
 
 from cron.jobs import get_due_jobs, is_silent_response, mark_job_run, save_job_output, advance_next_run
-from cron.outcomes import record_run, reliability_enabled, unverified_outcome
+from cron.outcomes import declared_outcome, record_run, reliability_enabled, unverified_outcome
 
 # Sentinel: when a cron agent has nothing new to report, it can start its
 # response with this marker to suppress delivery.  Output is still saved
@@ -1525,6 +1525,15 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         "bash -c). To read, search or parse files, use read_file and search_files. "
         if _get_cron_approval_mode() == "deny" else ""
     )
+    # Offered only when the scheduler that runs this job reads the markers;
+    # otherwise they would be delivered as plain text and mean nothing. The
+    # scheduler says so on the job itself (see _process_job), because a job
+    # pinned to another profile builds this prompt under that profile's config.
+    outcome_markers = (
+        "Start that report with [BLOCKED] when someone has to act before the "
+        "job can work, or with [FAILED] otherwise, then the details. "
+        if job.get("_outcome_markers") is True else ""
+    )
     cron_hint = (
         "[IMPORTANT: You are running as a scheduled cron job. "
         "DELIVERY: Your final response will be automatically delivered "
@@ -1537,6 +1546,7 @@ def _build_job_prompt(job: dict, prerun_script: Optional[tuple] = None) -> str:
         "BLOCKED: A run that could not do what the job asks is not silence, "
         "even when the reason has not changed since the last run: report it "
         "in one or two lines. "
+        f"{outcome_markers}"
         "Never combine [SILENT] with content — either report your "
         "findings normally, or say [SILENT] and nothing more.]\n\n"
     )
@@ -2533,7 +2543,11 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
             except Exception:
                 reliability_on = False
             try:
-                success, output, final_response, error = run_job(job)
+                # The stored job is never changed: the note rides on a copy,
+                # which also reaches a job that runs in its own process.
+                success, output, final_response, error = run_job(
+                    {**job, "_outcome_markers": True} if reliability_on else job
+                )
 
                 output_file = save_job_output(job["id"], output)
                 if verbose:
@@ -2565,6 +2579,12 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
 
                 if reliability_on:
                     outcome = unverified_outcome(success)
+                    if success:
+                        # The run itself says it could not do the task. It was
+                        # delivered as the job's own report; it is not "ok".
+                        declared, reason = declared_outcome(final_response)
+                        if declared:
+                            outcome, success, error = declared, False, reason
                     mark_job_run(job["id"], success, error,
                                  delivery_error=delivery_error, outcome=outcome)
                     _record_history(job["id"], started_at, outcome, success, error,

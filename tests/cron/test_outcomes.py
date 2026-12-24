@@ -118,3 +118,25 @@ def test_split_multibyte_line_does_not_break_history(tmp_cron_dir):
     runs = read_runs("job1", limit=100)
     assert runs[0]["run_id"] == "11" and runs[0]["error"] == "greška ⚠️"
     assert len(runs_file("job1").read_bytes().splitlines()) <= 10
+
+
+@pytest.mark.parametrize("text,outcome,reason", [
+    ("[BLOCKED] The index is empty.\nMore.", "blocked", "The index is empty."),
+    ("  **[blocked]**\n\nNo access to the site.", "blocked", "No access to the site."),
+    ("[FAILED]: upload returned 500", "failed", "upload returned 500"),
+    ("[FAILED]", "failed", "failed"),
+    ("Published. Yesterday it was [BLOCKED].", None, ""),
+    ("[SILENT]", None, ""),
+    ("", None, ""),
+])
+def test_declared_outcome(text, outcome, reason):
+    from cron.outcomes import declared_outcome
+
+    assert declared_outcome(text) == (outcome, reason)
+
+
+def test_declared_reason_is_one_short_line():
+    from cron.outcomes import declared_outcome
+
+    _, reason = declared_outcome("[BLOCKED] " + "x" * 2000)
+    assert len(reason) <= 300 and "\n" not in reason
