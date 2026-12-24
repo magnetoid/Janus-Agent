@@ -1,5 +1,7 @@
 """Focused tests for API server session-control endpoints."""
 
+import json
+import threading
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -366,3 +368,58 @@ async def test_session_header_rejected_without_api_key(adapter, session_db):
         assert resp.status == 403
         data = await resp.json()
         assert "X-Janus-Session-Key requires API key" in data["error"]["message"]
+
+
+@pytest.mark.asyncio
+async def test_session_chat_stream_can_be_stopped_by_its_run_id(adapter, session_db):
+    """The run_id in the stream's events works with POST /v1/runs/{run_id}/stop: the agent itself is interrupted, not only its task."""
+    session_id = session_db.create_session("stop-session", "api_server")
+    interrupted = threading.Event()
+
+    class SlowAgent:
+        session_id = "stop-session"
+
+        def __init__(self, on_delta):
+            self.on_delta = on_delta
+
+        def interrupt(self, message=None):
+            interrupted.set()
+
+        def run_conversation(self, **kwargs):
+            self.on_delta("working")
+            interrupted.wait(10)
+            return {"final_response": "", "session_id": session_id}
+
+    app = _create_session_app(adapter)
+    app.router.add_post("/v1/runs/{run_id}/stop", adapter._handle_stop_run)
+    with patch.object(adapter, "_create_agent", side_effect=lambda **kw: SlowAgent(kw["stream_delta_callback"])):
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})
+            run_id, seen = None, ""
+            while "working" not in seen:
+                line = (await resp.content.readline()).decode()
+                seen += line
+                if line.startswith("data:"):
+                    run_id = json.loads(line[5:])["run_id"]
+            stop = await cli.post(f"/v1/runs/{run_id}/stop")
+            assert stop.status == 200
+            assert interrupted.is_set()
+            rest = (await resp.content.read()).decode()
+            assert "event: done" in rest and "event: run.completed" not in rest
+            assert (await cli.post(f"/v1/runs/{run_id}/stop")).status == 404
+    assert not adapter._active_run_agents and not adapter._active_run_tasks
+
+
+@pytest.mark.asyncio
+async def test_session_chat_stream_leaves_no_run_behind(adapter, session_db):
+    session_id = session_db.create_session("done-session", "api_server")
+
+    async def fake_run(**kwargs):
+        return {"final_response": "ok", "session_id": session_id}, {}
+
+    app = _create_session_app(adapter)
+    with patch.object(adapter, "_run_agent", side_effect=fake_run):
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "go"})
+            assert "event: run.completed" in await resp.text()
+    assert not adapter._active_run_tasks

@@ -1802,6 +1802,7 @@ class APIServerAdapter(BasePlatformAdapter):
                     stream_delta_callback=_delta,
                     tool_progress_callback=_tool_progress,
                     gateway_session_key=gateway_session_key,
+                    run_id=run_id,
                 )
                 final_response = result.get("final_response", "") if isinstance(result, dict) else ""
                 effective_session_id = result.get("session_id", session_id) if isinstance(result, dict) else session_id
@@ -1825,10 +1826,15 @@ class APIServerAdapter(BasePlatformAdapter):
                 logger.exception("[api_server] session chat stream failed")
                 await queue.put(_event_payload("error", {"message": str(exc)}))
             finally:
+                self._active_run_agents.pop(run_id, None)
+                self._active_run_tasks.pop(run_id, None)
+                self._run_statuses.pop(run_id, None)
                 await queue.put(_event_payload("done", {}))
                 await queue.put(None)
 
         task = asyncio.create_task(_run_and_signal())
+        # POST /v1/runs/{run_id}/stop reaches this run too. Closing the stream does not stop it.
+        self._active_run_tasks[run_id] = task
         try:
             self._background_tasks.add(task)
         except TypeError:
@@ -3716,6 +3722,7 @@ class APIServerAdapter(BasePlatformAdapter):
         tool_complete_callback=None,
         agent_ref: Optional[list] = None,
         gateway_session_key: Optional[str] = None,
+        run_id: Optional[str] = None,
     ) -> tuple:
         """
         Create an agent and run a conversation in a thread executor.
@@ -3727,6 +3734,9 @@ class APIServerAdapter(BasePlatformAdapter):
         at ``agent_ref[0]`` before ``run_conversation`` begins.  This allows
         callers (e.g. the SSE writer) to call ``agent.interrupt()`` from
         another thread to stop in-progress LLM calls.
+
+        If *run_id* is given, the agent is registered under it while the run's
+        task is, so ``POST /v1/runs/{run_id}/stop`` can interrupt it.
         """
         loop = asyncio.get_running_loop()
 
@@ -3742,6 +3752,10 @@ class APIServerAdapter(BasePlatformAdapter):
             )
             if agent_ref is not None:
                 agent_ref[0] = agent
+            if run_id is not None:
+                if run_id not in self._active_run_tasks:  # stopped before the agent was ready
+                    return {"final_response": "", "session_id": session_id}, {}
+                self._active_run_agents[run_id] = agent
             effective_task_id = session_id or str(uuid.uuid4())
             result = agent.run_conversation(
                 user_message=user_message,
