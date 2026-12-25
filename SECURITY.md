@@ -83,6 +83,14 @@ code-execution tool (spawned as a host subprocess), MCP subprocesses
 dispatch, and skill loading (all imported into the agent
 interpreter).
 
+On macOS the default `local` backend can be confined as well:
+`terminal.sandbox.mode: enforce` runs shell and file operations inside
+an OS sandbox that closes the Janus home and allows writes only in
+folders the operator lists. By default it covers unattended runs
+only. It does not limit the network, and it does not confine anything
+in the list above; code execution, cron scripts and inline skill shell
+are refused while it is on.
+
 Terminal-backend isolation is the right posture when the concern is
 LLM-emitted destructive shell or unwanted file-tool writes, and the
 operator is otherwise trusted.

@@ -1098,6 +1098,13 @@ def execute_code(
     from tools.terminal_tool import _get_env_config
     env_type = _get_env_config()["env_type"]
 
+    if env_type == "local":
+        from tools.environments.fence import refusal
+
+        refused = refusal("execute_code")
+        if refused:
+            return tool_error(refused)
+
     # execute_code runs arbitrary Python (subprocess/os.system/...) that never
     # passes through terminal()/DANGEROUS_PATTERNS, so guard the whole script
     # here before either dispatch path spawns it. Runs synchronously in the

@@ -6741,6 +6741,38 @@ def _worker_terminal_timeout_env(
     return str(desired)
 
 
+def _worker_sandbox_value(task: Task, workspace: str, worker_home: Optional[str]) -> str:
+    """``JANUS_TERMINAL_SANDBOX`` for a worker, "" when it is not fenced.
+
+    The dispatcher's settings and those of the worker's profile both count. The
+    workspace is writable only where Janus itself put it: an agent that creates a
+    task can name any folder in it. Raises ``FenceError``, so the worker does not
+    start.
+    """
+    from tools.delegation_worktree import git_dirs
+    from tools.environments.fence import value_for_run
+
+    value = value_for_run(worker_home)
+    if not value:
+        return ""
+    path = Path(workspace)
+    kind = task.workspace_kind or "scratch"
+    if kind == "scratch" and _is_managed_scratch_path(path):
+        # Only the parent is resolved: a link in place of the folder is refused.
+        parent, name = os.path.split(os.path.abspath(workspace))
+        own = os.path.join(os.path.realpath(parent), name)
+        return value_for_run(worker_home, own_folders=[own])
+    if kind == "worktree" and path == Path.cwd() / ".worktrees" / task.id:
+        # Not resolved: another run may have put a link there, and that is refused.
+        own = str(Path.cwd().resolve() / ".worktrees" / task.id)
+        repository = git_dirs(Path.cwd())
+        if repository:
+            # The worker runs `git worktree add` there; it cannot make the parent.
+            (Path.cwd() / ".worktrees").mkdir(exist_ok=True)
+        return value_for_run(worker_home, own_folders=[own], git_dirs=repository)
+    return value
+
+
 def _default_spawn(
     task: Task,
     workspace: str,
@@ -6800,6 +6832,9 @@ def _default_spawn(
             env["TERMINAL_ENV"] = _headless_backend
     except Exception:
         pass
+    sandbox = _worker_sandbox_value(task, workspace, env.get("JANUS_HOME"))
+    if sandbox:
+        env["JANUS_TERMINAL_SANDBOX"] = sandbox
     env["JANUS_KANBAN_WORKSPACE"] = workspace
     if task.branch_name:
         env["JANUS_KANBAN_BRANCH"] = task.branch_name
@@ -6899,6 +6934,10 @@ def _default_spawn(
 
     # Use 'a' so a re-run on unblock appends rather than overwrites.
     log_f = open(log_path, "ab")
+    from janus_cli.private_env import hidden
+
+    private = contextlib.ExitStack()
+    child_env, env_kwargs = private.enter_context(hidden(env)) if sandbox else (env, {})
     try:
         proc = subprocess.Popen(  # noqa: S603 -- argv is a fixed list built above
             cmd,
@@ -6906,9 +6945,10 @@ def _default_spawn(
             stdin=subprocess.DEVNULL,
             stdout=log_f,
             stderr=subprocess.STDOUT,
-            env=env,
+            env=child_env,
             start_new_session=True,
             creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+            **env_kwargs,
         )
     except FileNotFoundError:
         log_f.close()
@@ -6916,6 +6956,8 @@ def _default_spawn(
             "`janus` executable not found on PATH. "
             "Install Janus Agent or activate its venv before running the kanban dispatcher."
         )
+    finally:
+        private.close()
     # NOTE: we intentionally do NOT close log_f here — we want Popen's
     # child process to keep writing after this function returns.  The
     # handle is kept alive by the child's inheritance.  The parent's

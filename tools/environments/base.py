@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import IO, Callable, Protocol
 
 from janus_constants import get_janus_home
+from tools.environments.fence import FenceError
 from tools.interrupt import is_interrupted
 
 logger = logging.getLogger(__name__)
@@ -308,13 +309,17 @@ class BaseEnvironment(ABC):
         """
         return "/tmp"
 
+    def _session_files_dir(self) -> str:
+        """Folder for this shell's own saved state."""
+        return self.get_temp_dir()
+
     def __init__(self, cwd: str, timeout: int, env: dict = None):
         self.cwd = cwd
         self.timeout = timeout
         self.env = env or {}
 
         self._session_id = uuid.uuid4().hex[:12]
-        temp_dir = self.get_temp_dir().rstrip("/") or "/"
+        temp_dir = self._session_files_dir().rstrip("/") or "/"
         self._snapshot_path = f"{temp_dir}/janus-snap-{self._session_id}.sh"
         self._cwd_file = f"{temp_dir}/janus-cwd-{self._session_id}.txt"
         self._cwd_marker = _cwd_marker(self._session_id)
@@ -390,6 +395,8 @@ class BaseEnvironment(ABC):
                 self._session_id,
                 self.cwd,
             )
+        except FenceError:
+            raise  # a shell that cannot be fenced must not start in another way
         except Exception as exc:
             logger.warning(
                 "init_session failed (session=%s): %s — "

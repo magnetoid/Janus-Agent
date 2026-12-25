@@ -65,6 +65,10 @@ except ModuleNotFoundError:
 import os
 import sys
 
+from janus_cli.private_env import receive as _receive_private_env
+
+_receive_private_env()  # before anything reads the environment
+
 
 def _set_process_title() -> None:
     """Set the process title to 'janus' so tools like 'ps', 'top', and
@@ -13167,7 +13171,8 @@ def _should_background_mcp_startup(args) -> bool:
 
 
 def _apply_headless_terminal_backend(args) -> None:
-    """Sandbox unattended CLI entrypoints when configured (terminal.headless_backend).
+    """Sandbox unattended CLI entrypoints when configured (terminal.headless_backend,
+    terminal.sandbox).
 
     Covers ``janus cron run|tick`` and a TTY-less ``-z/--oneshot``. Interactive
     chat/TUI — anything with a human at a terminal — is never touched. The
@@ -13185,6 +13190,16 @@ def _apply_headless_terminal_backend(args) -> None:
             os.environ["TERMINAL_ENV"] = backend
     except Exception:
         pass
+
+    from tools.environments.fence import FenceError, value_for_run
+    try:
+        value = value_for_run()
+    except FenceError as exc:
+        print(f"janus: not started, the terminal sandbox could not be applied: {exc}",
+              file=sys.stderr)
+        raise SystemExit(2) from exc
+    if value:
+        os.environ["JANUS_TERMINAL_SANDBOX"] = value
 
 
 def _prepare_agent_startup(args) -> None:

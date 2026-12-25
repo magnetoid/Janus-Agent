@@ -272,6 +272,7 @@ def _profile_job_argv() -> list[str]:
     package_root = str(Path(__file__).resolve().parent.parent)
     bootstrap = (
         "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "from janus_cli.private_env import receive; receive(); "
         "from cron.profile_job import run; run()"
     )
     return [sys.executable, "-P", "-c", bootstrap, package_root]
@@ -282,6 +283,20 @@ _PROFILE_JOB_OUTPUT_TAIL = 2000
 
 # How often the scheduler checks whether a job process has written its result.
 _JOB_RESULT_POLL_S = 0.1
+
+
+def _sandbox_value(janus_home: Optional[Path] = None) -> str:
+    """``JANUS_TERMINAL_SANDBOX`` for a job of this scheduler. Raises ``FenceError``."""
+    from tools.environments.fence import value_for_run
+
+    return value_for_run(str(janus_home) if janus_home else None)
+
+
+def _child_env(env: dict):
+    """The environment of a job process, its keys out of sight of a sandboxed job."""
+    from janus_cli.private_env import hidden
+
+    return hidden(env) if env["JANUS_TERMINAL_SANDBOX"] else contextlib.nullcontext((env, {}))
 
 
 def _run_job_in_own_process(
@@ -303,7 +318,8 @@ def _run_job_in_own_process(
 
     env = dict(os.environ)
     env["JANUS_HOME"] = str(janus_home)
-    popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
+    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value(janus_home)
+    popen_kwargs: dict = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
     tmp = Path(tempfile.mkdtemp(prefix="janus-cron-"))
     result_path = tmp / "result.json"
     output_path = tmp / "output.log"
@@ -311,17 +327,19 @@ def _run_job_in_own_process(
     try:
         # The output goes to a file: a pipe nobody reads once the result is
         # in would block a child that keeps running and logging.
-        with open(output_path, "w", encoding="utf-8") as output_file:
+        with open(output_path, "w", encoding="utf-8") as output_file, \
+                _child_env(env) as (child_env, env_kwargs):
             proc = subprocess.Popen(
                 [*_profile_job_argv(), str(result_path)],
                 stdin=subprocess.PIPE,
                 stdout=output_file,
                 stderr=subprocess.STDOUT,
-                env=env,
+                env=child_env,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 **popen_kwargs,
+                **env_kwargs,
             )
         payload = json.dumps({"job": job, "cron_home": str(cron_storage_home())}, default=str)
         try:
@@ -1730,12 +1748,19 @@ def run_job(job: dict) -> tuple[bool, str, str, Optional[str]]:
     for as long as the job runs. A no_agent job's workdir is only the cwd its
     script process starts in, so that job runs here.
     """
-    profile_home = _job_profile_home(job["id"], job.get("profile"))
-    if profile_home is not None:
-        return _run_job_in_own_process(job, profile_home)
-    if (job.get("workdir") or "").strip() and not job.get("no_agent"):
-        return _run_job_in_own_process(job, _get_janus_home())
-    return _run_job_impl(job)
+    from tools.environments.fence import FenceError
+
+    try:
+        profile_home = _job_profile_home(job["id"], job.get("profile"))
+        if profile_home is not None:
+            return _run_job_in_own_process(job, profile_home)
+        if (job.get("workdir") or "").strip() and not job.get("no_agent"):
+            return _run_job_in_own_process(job, _get_janus_home())
+        return _run_job_impl(job)
+    except FenceError as exc:
+        error = f"Job not run: the terminal sandbox could not be applied: {exc}"
+        logger.error("Job '%s': %s", job["id"], error)
+        return False, "", "", error
 
 
 def _script_job_cwd(job: dict) -> Optional[str]:
@@ -1745,6 +1770,51 @@ def _script_job_cwd(job: dict) -> Optional[str]:
 
 
 def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
+    """Execute a single cron job in this process, under ``terminal.sandbox``.
+
+    The policy is set here, around everything: a skill's inline shell runs while
+    the prompt is still being built, long before the agent starts.
+    """
+    from gateway.session_context import _VAR_MAP
+    from tools.environments.fence import FenceError, refusal
+
+    try:
+        sandbox = _sandbox_value()
+    except FenceError as exc:
+        return False, "", "", f"Job not run: the terminal sandbox could not be applied: {exc}"
+    if not sandbox:
+        return _run_job_body(job)
+
+    token = _VAR_MAP["JANUS_TERMINAL_SANDBOX"].set(sandbox)
+    try:
+        _set_job_backend()
+        refused = refusal("the job's script") if job.get("script") else None
+        if refused:
+            logger.error("Job '%s': %s", job["id"], refused)
+            return False, "", "", refused
+        return _run_job_body(job)
+    finally:
+        _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
+        _VAR_MAP["JANUS_TERMINAL_SANDBOX"].reset(token)
+
+
+def _set_job_backend() -> None:
+    """Per-job terminal backend for UNATTENDED execution (terminal.headless_backend).
+
+    A contextvar, not os.environ: this thread shares the gateway process with
+    live interactive sessions that read the process-global TERMINAL_ENV.
+    """
+    from gateway.session_context import _VAR_MAP
+
+    try:
+        from janus_cli.config import load_config
+        from tools.environments.headless import resolve_headless_backend
+        _VAR_MAP["JANUS_TERMINAL_BACKEND"].set(resolve_headless_backend(load_config()) or "")
+    except Exception:
+        _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
+
+
+def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
     """
     Execute a single cron job.
     
@@ -1965,17 +2035,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     )
     for _var_name in _cron_delivery_vars:
         _VAR_MAP[_var_name].set("")
-    # Per-job terminal backend for UNATTENDED execution (terminal.headless_backend).
-    # A contextvar, not os.environ: this thread shares the gateway process with
-    # live interactive sessions that read the process-global TERMINAL_ENV.
-    try:
-        from janus_cli.config import load_config as _load_cfg_for_headless
-        from tools.environments.headless import resolve_headless_backend
-        _VAR_MAP["JANUS_TERMINAL_BACKEND"].set(
-            resolve_headless_backend(_load_cfg_for_headless()) or ""
-        )
-    except Exception:
-        _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
+    _set_job_backend()
 
     # Per-job working directory.  When set (and validated at create/update
     # time), we point TERMINAL_CWD at it so:

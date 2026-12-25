@@ -72,6 +72,10 @@ _CRON_AUTO_DELIVER_THREAD_ID: ContextVar = ContextVar("JANUS_CRON_AUTO_DELIVER_T
 # process-global TERMINAL_ENV that live interactive gateway sessions read.
 _TERMINAL_BACKEND: ContextVar = ContextVar("JANUS_TERMINAL_BACKEND", default=_UNSET)
 
+# Sandbox policy (JSON) of an unattended run, or "" for none. Carried like the
+# backend above; read through tools.environments.fence.active_policy().
+_TERMINAL_SANDBOX: ContextVar = ContextVar("JANUS_TERMINAL_SANDBOX", default=_UNSET)
+
 # Marks a cron job's own execution so the approval gates apply
 # approvals.cron_mode. Per task, not os.environ: the gateway and the desktop
 # backend run the cron ticker in-process, and a process-wide flag would turn
@@ -92,6 +96,7 @@ _VAR_MAP = {
     "JANUS_CRON_AUTO_DELIVER_CHAT_ID": _CRON_AUTO_DELIVER_CHAT_ID,
     "JANUS_CRON_AUTO_DELIVER_THREAD_ID": _CRON_AUTO_DELIVER_THREAD_ID,
     "JANUS_TERMINAL_BACKEND": _TERMINAL_BACKEND,
+    "JANUS_TERMINAL_SANDBOX": _TERMINAL_SANDBOX,
     "JANUS_CRON_SESSION": _CRON_SESSION,
 }
 

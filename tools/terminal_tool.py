@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 # The terminal tool polls this during command execution so it can kill
 # long-running subprocesses immediately instead of blocking until timeout.
 # ---------------------------------------------------------------------------
+from tools.environments.fence import FenceError, blocked_hint
 from tools.interrupt import is_interrupted, _interrupt_event  # noqa: F401 — re-exported
 # display_janus_home imported lazily at call site (stale-module safety during janus update)
 
@@ -963,6 +964,8 @@ def register_task_env_overrides(task_id: str, overrides: Dict[str, Any]):
         - modal_image: str -- Path to Dockerfile or Docker Hub image name
         - docker_image: str -- Docker image name
         - cwd: str -- Working directory inside the sandbox
+        - fence_folders: {"folders": [...], "git_dirs": [...]} -- folders Janus
+          made for the task, writable under ``terminal.sandbox``
 
     Args:
         task_id: The rollout's unique task identifier
@@ -983,9 +986,10 @@ def register_task_env_overrides(task_id: str, overrides: Dict[str, Any]):
     if isinstance(new_cwd, str) and new_cwd.strip():
         container_id = _resolve_container_task_id(task_id)
         with _env_lock:
-            env = _active_environments.get(container_id)
-        if env is not None and getattr(env, "cwd", None) is not None:
-            env.cwd = new_cwd
+            envs = [_active_environments[key] for key in _env_keys_of(container_id)]
+        for env in envs:
+            if getattr(env, "cwd", None) is not None:
+                env.cwd = new_cwd
 
 
 def clear_task_env_overrides(task_id: str):
@@ -1019,6 +1023,47 @@ def _resolve_container_task_id(task_id: Optional[str]) -> str:
     if task_id and task_id in _task_env_overrides:
         return task_id
     return "default"
+
+
+# Separates a task id from its sandbox policy in an environment key.
+_FENCE_MARK = "@fence:"
+
+
+def _env_key_and_fence(task_id: Optional[str]):
+    """``(key, policy)`` for the environment a call must use.
+
+    Fenced runs get their own shells: an unfenced run executes its shell's saved
+    state, so a fenced one must not be able to write it. Raises ``FenceError``.
+    """
+    from tools.environments.fence import active_policy
+
+    policy = active_policy(task_id)
+    plain = _resolve_container_task_id(task_id)
+    return (plain if policy is None else f"{plain}{_FENCE_MARK}{policy.key}"), policy
+
+
+def env_key(task_id: Optional[str]) -> str:
+    """Key of the call's environment in ``_active_environments`` and the caches."""
+    return _env_key_and_fence(task_id)[0]
+
+
+def find_by_env_key(mapping: Dict[str, Any], task_id: Optional[str]):
+    """The entry of the call's own environment, or None.
+
+    Falls back to the raw task id, but never hands a fenced run an unfenced shell.
+    """
+    try:
+        key, policy = _env_key_and_fence(task_id)
+    except FenceError:
+        return None
+    found = mapping.get(key)
+    return found if found is not None or policy is not None else mapping.get(task_id)
+
+
+def _env_keys_of(task_id: str) -> list:
+    """Existing keys of *task_id*: its plain environment and its fenced ones."""
+    return [key for key in _active_environments
+            if key == task_id or key.startswith(f"{task_id}{_FENCE_MARK}")]
 
 
 # Configuration from environment variables
@@ -1186,6 +1231,9 @@ def _create_environment(env_type: str, image: str, cwd: str, timeout: int,
     docker_extra_args = cc.get("docker_extra_args", [])
 
     if env_type == "local":
+        fence = (local_config or {}).get("fence")
+        if fence is not None:
+            return _LocalEnvironment(cwd=cwd, timeout=timeout, fence=fence)
         return _LocalEnvironment(cwd=cwd, timeout=timeout)
     
     elif env_type == "docker":
@@ -1279,7 +1327,7 @@ def _cleanup_inactive_envs(lifetime_seconds: int = 300):
     try:
         from tools.process_registry import process_registry
         for task_id in list(_last_activity.keys()):
-            if process_registry.has_active_processes(task_id):
+            if process_registry.has_active_processes(task_id.split(_FENCE_MARK)[0]):
                 _last_activity[task_id] = current_time  # Keep sandbox alive
     except ImportError:
         pass
@@ -1293,7 +1341,11 @@ def _cleanup_inactive_envs(lifetime_seconds: int = 300):
     with _env_lock:
         for task_id, last_time in list(_last_activity.items()):
             if current_time - last_time > lifetime_seconds:
-                env = _active_environments.pop(task_id, None)
+                env = _active_environments.get(task_id)
+                if getattr(env, "fence", None) is not None and getattr(env, "running", 0):
+                    _last_activity[task_id] = current_time
+                    continue
+                _active_environments.pop(task_id, None)
                 _last_activity.pop(task_id, None)
                 if env is not None:
                     envs_to_stop.append((task_id, env))
@@ -1371,9 +1423,8 @@ def _stop_cleanup_thread():
 
 def get_active_env(task_id: str):
     """Return the active BaseEnvironment for *task_id*, or None."""
-    lookup = _resolve_container_task_id(task_id)
     with _env_lock:
-        return _active_environments.get(lookup) or _active_environments.get(task_id)
+        return find_by_env_key(_active_environments, task_id)
 
 
 def is_persistent_env(task_id: str) -> bool:
@@ -1443,6 +1494,11 @@ def cleanup_vm(task_id: str, *, force_remove: bool = False):
     via this function), so persist-mode idle envs are similarly no-op'd —
     only the orphan reaper at next startup reclaims them.
     """
+    with _env_lock:
+        fenced = [key for key in _env_keys_of(task_id) if key != task_id]
+    for key in fenced:
+        cleanup_vm(key, force_remove=force_remove)
+
     # Remove from tracking dicts while holding the lock, but defer the
     # actual (potentially slow) env.cleanup() call to outside the lock
     # so other tool calls aren't blocked.
@@ -1801,6 +1857,7 @@ def terminal_tool(
         # every delegate_task child share one container; only task_ids with
         # a registered env override (RL benchmarks) get isolated sandboxes.
         effective_task_id = _resolve_container_task_id(task_id)
+        shell_key, fence = _env_key_and_fence(task_id)
 
         # Check per-task overrides (set by environments like TerminalBench2Env)
         # before falling back to global env var config
@@ -1853,9 +1910,9 @@ def terminal_tool(
         # task_id wait for the first one to finish creating the sandbox,
         # instead of each creating their own (wasting Modal resources).
         with _env_lock:
-            if effective_task_id in _active_environments:
-                _last_activity[effective_task_id] = time.time()
-                env = _active_environments[effective_task_id]
+            if shell_key in _active_environments:
+                _last_activity[shell_key] = time.time()
+                env = _active_environments[shell_key]
                 needs_creation = False
             else:
                 needs_creation = True
@@ -1863,16 +1920,16 @@ def terminal_tool(
         if needs_creation:
             # Per-task lock: only one thread creates the sandbox, others wait
             with _creation_locks_lock:
-                if effective_task_id not in _creation_locks:
-                    _creation_locks[effective_task_id] = threading.Lock()
-                task_lock = _creation_locks[effective_task_id]
+                if shell_key not in _creation_locks:
+                    _creation_locks[shell_key] = threading.Lock()
+                task_lock = _creation_locks[shell_key]
 
             with task_lock:
                 # Double-check after acquiring the per-task lock
                 with _env_lock:
-                    if effective_task_id in _active_environments:
-                        _last_activity[effective_task_id] = time.time()
-                        env = _active_environments[effective_task_id]
+                    if shell_key in _active_environments:
+                        _last_activity[shell_key] = time.time()
+                        env = _active_environments[shell_key]
                         needs_creation = False
 
                 if needs_creation:
@@ -1912,6 +1969,8 @@ def terminal_tool(
                             local_config = {
                                 "persistent": config.get("local_persistent", False),
                             }
+                            if fence is not None:
+                                local_config["fence"] = fence
 
                         new_env = _create_environment(
                             env_type=env_type,
@@ -1933,8 +1992,8 @@ def terminal_tool(
                         }, ensure_ascii=False)
 
                     with _env_lock:
-                        _active_environments[effective_task_id] = new_env
-                        _last_activity[effective_task_id] = time.time()
+                        _active_environments[shell_key] = new_env
+                        _last_activity[shell_key] = time.time()
                         env = new_env
                     logger.info("%s environment ready for task %s", env_type, effective_task_id[:8])
 
@@ -2028,6 +2087,7 @@ def terminal_tool(
                         session_key=session_key,
                         env_vars=env.env if hasattr(env, 'env') else None,
                         use_pty=effective_pty,
+                        **({"fence": fence} if fence is not None else {}),
                     )
                 else:
                     proc_session = process_registry.spawn_via_env(
@@ -2219,6 +2279,8 @@ def terminal_tool(
                     result_data["watch_patterns"] = proc_session.watch_patterns
 
                 return json.dumps(result_data, ensure_ascii=False)
+            except FenceError:
+                raise
             except Exception as e:
                 return json.dumps({
                     "output": "",
@@ -2242,6 +2304,8 @@ def terminal_tool(
                         ),
                     }
                     result = env.execute(command, **execute_kwargs)
+                except FenceError:
+                    raise  # refused, not a passing fault: answered below, no retry
                 except Exception as e:
                     error_str = str(e).lower()
                     if "timeout" in error_str:
@@ -2279,6 +2343,8 @@ def terminal_tool(
             # means our limit stopped it. Read before plugins can rewrite it.
             hit_our_timeout = returncode == 124 and output.rstrip().endswith(
                 f"[Command timed out after {effective_timeout}s]")
+
+            fence_hint = blocked_hint(fence, output, returncode)
 
             # Add helpful message for sudo failures in messaging context
             output = _handle_sudo_failure(output, env_type)
@@ -2341,9 +2407,20 @@ def terminal_tool(
                 result_dict["exit_code_meaning"] = exit_note
             if hit_our_timeout:
                 result_dict["hint"] = _timeout_hint(effective_timeout)
+            if fence_hint:
+                result_dict["hint"] = "\n\n".join(filter(None, [result_dict.get("hint"), fence_hint]))
 
             return json.dumps(result_dict, ensure_ascii=False)
 
+    except FenceError as e:
+        logger.warning("terminal_tool: command not run, sandbox unavailable: %s", e)
+        return json.dumps({
+            "output": "",
+            "exit_code": -1,
+            "error": ("Command not run: the terminal sandbox could not be applied: "
+                      f"{e}. Only the owner can change terminal.sandbox."),
+            "status": "blocked",
+        }, ensure_ascii=False)
     except Exception as e:
         import traceback
         tb_str = traceback.format_exc()
