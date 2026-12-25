@@ -7083,6 +7083,8 @@ def _list_repo_files(root: str) -> list[str]:
         if cached and now - cached[0] < _FUZZY_CACHE_TTL_S:
             return cached[1]
 
+    from tools.environments.fence import FenceError, run_as_current
+
     files: list[str] = []
     try:
         top_result = subprocess.run(
@@ -7093,7 +7095,8 @@ def _list_repo_files(root: str) -> list[str]:
         )
         if top_result.returncode == 0:
             top = top_result.stdout.decode("utf-8", "replace").strip()
-            list_result = subprocess.run(
+            # The repository's settings can name a program that this starts.
+            list_result = run_as_current(
                 [
                     "git",
                     "-C",
@@ -7122,7 +7125,7 @@ def _list_repo_files(root: str) -> list[str]:
                     files.append(rel)
                     if len(files) >= _FUZZY_CACHE_MAX_FILES:
                         break
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, FenceError):
         pass
 
     if not files:

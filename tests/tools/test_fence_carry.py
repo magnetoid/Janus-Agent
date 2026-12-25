@@ -296,3 +296,18 @@ def test_terminal_tool_reuses_only_its_own_kind_of_shell(monkeypatch, carry):
     assert run() == "other"
     carry("")
     assert run() == "plain"
+
+
+def test_tui_file_picker_lists_under_the_policy(monkeypatch, tmp_path):
+    """git ls-files starts the program that ``core.fsmonitor`` names."""
+    from tui_gateway import server
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    policy, seen = fence.FencePolicy(), []
+    monkeypatch.setattr(fence, "host_policy", lambda *_a: policy)
+    monkeypatch.setattr(fence, "fenced_argv", lambda argv, given, _dir: seen.append((argv, given)) or argv)
+    monkeypatch.setattr(server, "_fuzzy_cache", {})
+    assert server._list_repo_files(str(repo)) == ["a.txt"]
+    assert [(argv[0], "ls-files" in argv, given) for argv, given in seen] == [("git", True, policy)]
