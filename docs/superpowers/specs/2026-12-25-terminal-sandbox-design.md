@@ -83,7 +83,8 @@ terminal:
 
 - `unattended` means what it means for `headless_backend`: cron jobs, kanban
   workers and one-shot runs without a terminal. `all` adds chat, CLI and TUI.
-- It applies only when the effective backend is `local`.
+- It fences commands only when the effective backend is `local`. Cron scripts and
+  skill snippets always run on this machine, so they are refused with any backend.
 - `jobs` lives in `config.yaml`, not in the job, because the agent can edit jobs
   with its cron tool, while `config.yaml` is closed to it. A job's lists are added
   to the general ones; its `mode` replaces the general one.

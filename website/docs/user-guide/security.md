@@ -361,7 +361,7 @@ If the sandbox cannot start, or a setting has a mistake in it, the command is re
 
 With `scope: all`, the folder a chat was started in is writable as well, unless it is as wide as your home folder.
 
-**Not available under the sandbox in this version:** `execute_code`, cron jobs with a script, and shell snippets inside skills. They are refused. Look at your cron jobs before you turn it on: a job with a script will stop working.
+**Not available under the sandbox in this version:** `execute_code`, cron jobs with a script, and shell snippets inside skills. They are refused. Cron scripts and skill snippets always run on your own machine, so they are refused with the Docker and other remote backends too. Look at your cron jobs before you turn it on: a job with a script will stop working.
 
 While a run is sandboxed, Janus does not start language servers for its files, and runs its own `git` commands for subagent worktrees inside the same sandbox.
 

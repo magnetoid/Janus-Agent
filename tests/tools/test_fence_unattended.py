@@ -139,10 +139,19 @@ def test_job_with_script_is_refused_under_enforce(configure, monkeypatch, no_age
 def test_docker_backend_needs_no_fence(configure, monkeypatch):
     configure(ON)
     monkeypatch.setattr("tools.environments.headless.resolve_headless_backend", lambda c: "docker")
-    monkeypatch.setattr(sched, "_run_job_script", lambda *a, **kw: (True, "out"))
     seen = []
-    assert run({**JOB, "script": "s.py"}, probing_agent(seen))[0] is True
+    assert run(JOB, probing_agent(seen))[0] is True
     assert seen == [None]
+
+
+@pytest.mark.parametrize("no_agent", [True, False])
+def test_script_is_refused_with_docker_too(configure, monkeypatch, no_agent):
+    """The script runs on this machine, whatever the terminal backend is."""
+    configure(ON)
+    monkeypatch.setattr("tools.environments.headless.resolve_headless_backend", lambda c: "docker")
+    monkeypatch.setattr(sched, "_run_job_script", lambda *a, **kw: pytest.fail("script ran"))
+    ok, _doc, _final, error = run({**JOB, "script": "s.py", "no_agent": no_agent})
+    assert ok is False and "terminal.sandbox" in error
 
 
 def test_job_in_its_own_process_gets_the_schedulers_policy(configure, monkeypatch, tmp_path):
@@ -319,6 +328,30 @@ def test_inline_shell_is_refused(configure, carried, monkeypatch):
 
     monkeypatch.setattr(sp.subprocess, "run", lambda *a, **kw: pytest.fail("started"))
     assert "terminal.sandbox" in sp.run_inline_shell("echo hi", None, 5)
+
+
+def test_inline_shell_is_refused_with_docker_too(configure, carried, monkeypatch):
+    from agent import skill_preprocessing as sp
+
+    monkeypatch.setenv("TERMINAL_ENV", "docker")
+    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **kw: pytest.fail("started"))
+    assert "terminal.sandbox" in sp.run_inline_shell("echo hi", None, 5)
+
+
+@pytest.mark.parametrize("scope, refused", [("scope: all", True), ("scope all", True),
+                                            ("scope: unattended", False)])
+def test_chat_with_an_unreadable_config(configure, tmp_path, monkeypatch, scope, refused):
+    """The settings then come from an older copy, where the fence may be off."""
+    configure({})
+    config = tmp_path / "config.yaml"
+    config.write_text(f"terminal:\n  sandbox:\n    mode: enforce\n    {scope}\n  broken: [\n",
+                      encoding="utf-8")
+    monkeypatch.setattr("janus_cli.config.get_config_path", lambda: config)
+    if refused:
+        with pytest.raises(FenceError, match="cannot be read"):
+            fence.active_policy()
+    else:
+        assert fence.active_policy() is None
 
 
 def test_both_run_when_off(configure):

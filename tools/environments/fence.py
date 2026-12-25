@@ -259,8 +259,11 @@ def value_for_run(
     return value
 
 
-def _refuse_unreadable(config_path: Any) -> None:
-    """A file with a YAML mistake is replaced by an older copy, where the fence may be off."""
+def _refuse_unreadable(config_path: Any, *, chat: bool = False) -> None:
+    """A file with a YAML mistake is replaced by an older copy, where the fence may be off.
+
+    With *chat*, only a file that also asks for ``scope: all`` is refused.
+    """
     import yaml
 
     try:
@@ -269,6 +272,8 @@ def _refuse_unreadable(config_path: Any) -> None:
     except OSError:
         return
     if "sandbox" not in text or "enforce" not in text:
+        return
+    if chat and not re.search(r"\bscope\W+all\b", text):
         return
     try:
         yaml.safe_load(text)
@@ -288,21 +293,28 @@ def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     ``scope: all`` every other run gets one from the settings. Raises
     ``FenceError`` when the policy or the settings cannot be used.
     """
-    from gateway.session_context import get_session_env
-    from tools.terminal_tool import _resolve_terminal_env, _task_env_overrides
+    from tools.terminal_tool import _resolve_terminal_env
 
-    if _resolve_terminal_env() != "local":
-        return None
+    return _policy_here(task_id) if _resolve_terminal_env() == "local" else None
+
+
+def _policy_here(task_id: Optional[str] = None) -> Optional[FencePolicy]:
+    """``active_policy`` for what runs on this machine whatever the terminal backend is."""
+    from gateway.session_context import get_session_env
+    from tools.terminal_tool import _task_env_overrides
+
     overrides = _task_env_overrides.get(task_id or "", {})
     carried = get_session_env("JANUS_TERMINAL_SANDBOX", "")
     if carried:
         policy: Optional[FencePolicy] = FencePolicy.from_json(carried)
     else:
-        from janus_cli.config import load_config_readonly
+        from janus_cli.config import get_config_path, load_config_readonly
 
         config = load_config_readonly()
         policy = policy_from_config(config, unattended=False)
-        if policy is not None:
+        if policy is None:
+            _refuse_unreadable(get_config_path(), chat=True)
+        else:
             global _start_dir
             if _start_dir is None:
                 try:
@@ -320,9 +332,13 @@ def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
 
 
 def refusal(what: str) -> Optional[str]:
-    """Why *what* must not run now, or ``None``. For paths not fenced yet."""
+    """Why *what* must not run now, or ``None``.
+
+    For paths not fenced yet. They run on this machine also when the terminal
+    backend is Docker or the like, so the backend does not matter here.
+    """
     try:
-        if active_policy() is None:
+        if _policy_here() is None:
             return None
     except FenceError as exc:
         return f"{what} not run: the terminal sandbox could not be applied: {exc}"
