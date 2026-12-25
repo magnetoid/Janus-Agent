@@ -441,8 +441,10 @@ def test_job_is_read_in_the_home_it_runs_under(configure, monkeypatch, tmp_path)
     monkeypatch.setattr(sched.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(OSError()))
     with pytest.raises(OSError):
         sched._run_job_in_own_process(JOB, tmp_path)
-    run(JOB)
-    assert homes == [tmp_path, sched._get_janus_home()]
+    assert homes == [tmp_path]
+    homes.clear()
+    run(JOB)  # read at the start, and again before the agent gets it
+    assert set(homes) == {sched._get_janus_home()}
 
 
 def test_jobs_are_not_read_without_the_setting(configure, monkeypatch):
