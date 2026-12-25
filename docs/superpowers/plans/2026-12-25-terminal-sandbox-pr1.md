@@ -132,10 +132,8 @@ The last matching rule wins, so the order is fixed. These rules were tried on ma
 ; nobody else acts for the command
 (deny appleevent-send)
 (allow appleevent-send (appleevent-destination "com.apple.reminders"))                 ; each apple_events
-(deny mach-lookup (global-name "com.apple.coreservices.launchservicesd") (global-name-regex #"^com\.apple\.lsd"))
-(deny job-creation)
+(deny lsopen)                                                                          ; opening apps, files, links
 (deny user-preference-write)
-(deny process-exec (literal "/bin/launchctl") (literal "/usr/bin/crontab") (literal "/usr/bin/at"))
 (deny network-outbound (remote unix-socket))
 (allow network-outbound
   (remote unix-socket (path-literal "/private/var/run/mDNSResponder"))
@@ -147,6 +145,7 @@ The last matching rule wins, so the order is fixed. These rules were tried on ma
 - `TMP_n`: resolved `/tmp`, `tempfile.gettempdir()`, and `getconf DARWIN_USER_TEMP_DIR` and `DARWIN_USER_CACHE_DIR`, without duplicates.
 - When a profile home lies inside the root home, emit all home denies before all home allows, so the root's deny does not close the profile's readable folders.
 - An own folder inside the Janus home (kanban workspace, worktree) is in `write_roots` through `with_folders`. Emit its write and read allow after the home rules. `write_roots` from settings can never be there (Task 1).
+- `launchd` needs no rule: it refuses every process that runs inside a profile, even an open one. A test pins that. Blocking the app lookup service instead of `lsopen` made `osascript` hang.
 - `user-preference-write` matters: without it `defaults write` changed a preference file outside every allowed folder.
 
 - [ ] **Step 1: Write the failing tests**

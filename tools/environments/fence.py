@@ -13,6 +13,9 @@ import hashlib
 import json
 import os
 import re
+import subprocess
+import sys
+import threading
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, Iterable, Mapping, Optional
 
@@ -171,3 +174,36 @@ def policy_from_config(
         apple_events=_unique(apps),
         janus_homes=homes,
     )
+
+
+_started: set[str] = set()
+_started_lock = threading.Lock()
+
+
+def fenced_argv(argv: list[str], policy: FencePolicy, private_dir: str) -> list[str]:
+    """``argv`` wrapped so that it runs inside the fence.
+
+    Raises ``FenceError`` when the fence cannot start here. The first use of a
+    policy tries it on ``/usr/bin/true``, so the reason reaches the caller
+    instead of looking like the command's own failure.
+    """
+    if sys.platform != "darwin":
+        raise FenceError("terminal.sandbox works only on macOS in this version")
+    from tools.environments import fence_macos
+
+    if not os.access(fence_macos.SANDBOX_EXEC, os.X_OK):
+        raise FenceError(f"{fence_macos.SANDBOX_EXEC} is missing")
+    with _started_lock:
+        if policy.key not in _started:
+            try:
+                trial = subprocess.run(
+                    fence_macos.argv(["/usr/bin/true"], policy, private_dir),
+                    capture_output=True, text=True, timeout=15, check=False,
+                    stdin=subprocess.DEVNULL)
+            except (OSError, subprocess.SubprocessError) as exc:
+                raise FenceError(f"the sandbox did not start ({exc})") from exc
+            if trial.returncode != 0:
+                reason = " ".join(trial.stderr.split())[:300] or f"exit code {trial.returncode}"
+                raise FenceError(f"the sandbox did not start ({reason})")
+            _started.add(policy.key)
+    return fence_macos.argv(argv, policy, private_dir)
