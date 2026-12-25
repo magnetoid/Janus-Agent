@@ -6741,6 +6741,41 @@ def _worker_terminal_timeout_env(
     return str(desired)
 
 
+def _worker_sandbox_value(task: Task, workspace: str, worker_home: Optional[str]) -> str:
+    """``JANUS_TERMINAL_SANDBOX`` for a worker, "" when it is not fenced.
+
+    The dispatcher's settings and those of the worker's profile both count. The
+    workspace is writable only where Janus itself put it: an agent that creates a
+    task can name any folder in it. Raises ``FenceError``, so the worker does not
+    start.
+    """
+    from janus_cli.config import load_config
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+    from tools.delegation_worktree import git_dirs
+    from tools.environments.fence import unattended_value
+
+    configs = [load_config()]
+    token = set_janus_home_override(worker_home)
+    try:
+        if worker_home:
+            configs.append(load_config())
+        if not unattended_value(*configs):
+            return ""
+        path = Path(workspace)
+        kind = task.workspace_kind or "scratch"
+        if kind == "scratch" and _is_managed_scratch_path(path):
+            return unattended_value(*configs, own_folders=[workspace])
+        if kind == "worktree" and path == Path.cwd() / ".worktrees" / task.id:
+            repository = git_dirs(Path.cwd())
+            if repository:
+                # The worker runs `git worktree add` there; it cannot make the parent.
+                path.parent.mkdir(exist_ok=True)
+            return unattended_value(*configs, own_folders=[workspace], git_dirs=repository)
+        return unattended_value(*configs)
+    finally:
+        reset_janus_home_override(token)
+
+
 def _default_spawn(
     task: Task,
     workspace: str,
@@ -6800,6 +6835,9 @@ def _default_spawn(
             env["TERMINAL_ENV"] = _headless_backend
     except Exception:
         pass
+    sandbox = _worker_sandbox_value(task, workspace, env.get("JANUS_HOME"))
+    if sandbox:
+        env["JANUS_TERMINAL_SANDBOX"] = sandbox
     env["JANUS_KANBAN_WORKSPACE"] = workspace
     if task.branch_name:
         env["JANUS_KANBAN_BRANCH"] = task.branch_name

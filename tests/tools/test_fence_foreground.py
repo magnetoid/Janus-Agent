@@ -158,6 +158,7 @@ def test_failed_start_leaves_no_folder(monkeypatch):
 
 def test_hint_only_for_permission_errors():
     policy = FencePolicy(write_roots=("/w/a",))
+    assert "/own" in blocked_hint(policy.with_folders(["/own"]), "Operation not permitted", 1)
     text = blocked_hint(policy, "touch: /x: Operation not permitted", 1)
     assert "/w/a" in text and "terminal.sandbox" in text
     assert blocked_hint(policy, "touch: /x: Operation not permitted", 0) is None

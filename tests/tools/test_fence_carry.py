@@ -246,7 +246,7 @@ def test_worktree_child_may_write_its_checkout(monkeypatch, carry, tmp_path):
     monkeypatch.setattr(delegate_tool, "_release_child_worktree", lambda *a: "")
     carry(policy("/w"))
     delegate_tool._run_single_child(0, "goal", Child(), None)
-    assert str(tree.resolve()) in seen["child"].write_roots
+    assert str(tree.resolve()) in seen["child"].own_folders
     assert seen["child"].git_dirs == (str((repo / ".git").resolve()),)
     assert seen["parent"] == policy("/w")
 

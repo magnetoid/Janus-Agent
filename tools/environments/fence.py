@@ -38,9 +38,14 @@ class FenceError(RuntimeError):
 
 @dataclass(frozen=True)
 class FencePolicy:
-    """What a fenced command may do. All paths are absolute and resolved."""
+    """What a fenced command may do. All paths are absolute and resolved.
+
+    ``own_folders`` were made by Janus for this run and may lie inside the Janus
+    home; ``write_roots`` come from the settings and never do.
+    """
 
     write_roots: tuple[str, ...] = ()
+    own_folders: tuple[str, ...] = ()
     git_dirs: tuple[str, ...] = ()
     read_deny: tuple[str, ...] = ()
     apple_events: tuple[str, ...] = ()
@@ -71,8 +76,22 @@ class FencePolicy:
         """Add folders Janus itself made for the run (never ones the agent chose)."""
         return replace(
             self,
-            write_roots=_unique([*self.write_roots, *map(os.path.realpath, folders)]),
+            own_folders=_unique([*self.own_folders, *map(os.path.realpath, folders)]),
             git_dirs=_unique([*self.git_dirs, *map(os.path.realpath, git_dirs)]),
+        )
+
+
+    def stricter(self, other: "FencePolicy") -> "FencePolicy":
+        """What both allow. Folders Janus made for the run stay open."""
+        return FencePolicy(
+            write_roots=_unique(
+                [a for a in self.write_roots if any(is_inside(a, b) for b in other.write_roots)]
+                + [b for b in other.write_roots if any(is_inside(b, a) for a in self.write_roots)]),
+            own_folders=_unique([*self.own_folders, *other.own_folders]),
+            git_dirs=_unique([*self.git_dirs, *other.git_dirs]),
+            read_deny=_unique([*self.read_deny, *other.read_deny]),
+            apple_events=tuple(a for a in self.apple_events if a in other.apple_events),
+            janus_homes=_unique([*self.janus_homes, *other.janus_homes]),
         )
 
 
@@ -177,6 +196,27 @@ def policy_from_config(
     )
 
 
+def unattended_value(
+    *configs: Optional[Mapping[str, Any]],
+    own_folders: Iterable[str] = (),
+    git_dirs: Iterable[str] = (),
+) -> str:
+    """``JANUS_TERMINAL_SANDBOX`` for an unattended run: a policy's JSON, or "".
+
+    With several configurations, or a policy this process inherited, the run gets
+    only what all of them that ask for a fence allow. Raises ``FenceError``.
+    """
+    policies = [policy_from_config(config, unattended=True) for config in configs]
+    inherited = os.environ.get("JANUS_TERMINAL_SANDBOX", "")
+    if inherited:
+        policies.append(FencePolicy.from_json(inherited))
+    result: Optional[FencePolicy] = None
+    for policy in policies:
+        if policy is not None:
+            result = policy if result is None else result.stricter(policy)
+    return "" if result is None else result.with_folders(own_folders, git_dirs).to_json()
+
+
 # The folder this process started in, fixed at first use: a later change of
 # TERMINAL_CWD must not widen what commands may write.
 _start_dir: Optional[str] = None
@@ -213,6 +253,17 @@ def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     return policy
 
 
+def refusal(what: str) -> Optional[str]:
+    """Why *what* must not run now, or ``None``. For paths not fenced yet."""
+    try:
+        if active_policy() is None:
+            return None
+    except FenceError as exc:
+        return f"{what} not run: the terminal sandbox could not be applied: {exc}"
+    return (f"{what} not run: terminal.sandbox is on and does not cover it in this version. "
+            "Use the terminal tool instead, or ask the owner to change the setting.")
+
+
 def make_private_dir() -> str:
     """A fresh folder only one fenced shell or process may use.
 
@@ -227,7 +278,7 @@ def blocked_hint(policy: Optional[FencePolicy], output: str, returncode: int) ->
     """What to tell the agent when the fence probably stopped its command."""
     if policy is None or returncode == 0 or "Operation not permitted" not in output:
         return None
-    folders = ", ".join(policy.write_roots) or "none besides the temp folder"
+    folders = ", ".join((*policy.own_folders, *policy.write_roots)) or "none besides the temp folder"
     return ("The terminal sandbox is on and may be the cause. "
             f"Writable folders: {folders}. Only the owner can change this "
             "(terminal.sandbox in config.yaml).")

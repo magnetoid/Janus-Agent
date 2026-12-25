@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from functools import lru_cache
 
-from tools.environments.fence import JANUS_READABLE, JANUS_WRITABLE, FencePolicy, is_inside
+from tools.environments.fence import JANUS_READABLE, JANUS_WRITABLE, FencePolicy
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
@@ -58,9 +58,8 @@ def build(policy: FencePolicy, private_dir: str) -> tuple[str, dict[str, str]]:
         return f'(subpath (param "{name}"))'
 
     homes = named("HOME", policy.janus_homes)
-    own = [r for r in policy.write_roots if any(is_inside(r, h) for h in policy.janus_homes)]
-    roots = named("ROOT", [r for r in policy.write_roots if r not in own])
-    owned = named("OWN", own)
+    roots = named("ROOT", policy.write_roots)
+    owned = named("OWN", policy.own_folders)
     gits = named("GIT", policy.git_dirs)
     denied = named("DENY", policy.read_deny)
     temps = named("TMP", temp_dirs())

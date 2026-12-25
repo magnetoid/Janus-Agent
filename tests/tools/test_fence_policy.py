@@ -119,7 +119,7 @@ def test_json_round_trip_and_key(home):
     assert back == policy and back.key == policy.key
     wider = policy.with_folders(["/x/work"], ["/x/work/.git"])
     assert wider.key != policy.key
-    assert "/x/work" in wider.write_roots and wider.git_dirs == ("/x/work/.git",)
+    assert wider.own_folders == ("/x/work",) and wider.git_dirs == ("/x/work/.git",)
 
 
 @pytest.mark.parametrize("raw", ["{", "[]", "{}", '{"write_roots": "abc"}', "null"])
