@@ -256,6 +256,20 @@ def test_kanban_scratch_workspace_is_writable(configure, board):
     assert policy.own_folders == (str(workspace.resolve()),)
 
 
+def test_kanban_scratch_workspace_replaced_by_a_link(configure, board):
+    """Otherwise the worker could write in the folder of another task."""
+    configure(ON)
+    workspace, _policy = board()
+    other = workspace.parent / "other-task"
+    other.mkdir()
+    workspace.rmdir()
+    workspace.symlink_to(other)
+    started = len(board.started)
+    with pytest.raises(FenceError):
+        board(workspace_path=str(workspace))
+    assert len(board.started) == started
+
+
 @pytest.mark.parametrize("kind", ["dir", "scratch", "worktree"])
 def test_kanban_folder_chosen_in_the_task_is_not(configure, board, tmp_path, kind):
     configure(ON)

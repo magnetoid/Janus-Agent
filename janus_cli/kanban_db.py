@@ -6758,14 +6758,17 @@ def _worker_sandbox_value(task: Task, workspace: str, worker_home: Optional[str]
     path = Path(workspace)
     kind = task.workspace_kind or "scratch"
     if kind == "scratch" and _is_managed_scratch_path(path):
-        return value_for_run(worker_home, own_folders=[str(path.resolve())])
+        # Only the parent is resolved: a link in place of the folder is refused.
+        parent, name = os.path.split(os.path.abspath(workspace))
+        own = os.path.join(os.path.realpath(parent), name)
+        return value_for_run(worker_home, own_folders=[own])
     if kind == "worktree" and path == Path.cwd() / ".worktrees" / task.id:
         # Not resolved: another run may have put a link there, and that is refused.
         own = str(Path.cwd().resolve() / ".worktrees" / task.id)
         repository = git_dirs(Path.cwd())
         if repository:
             # The worker runs `git worktree add` there; it cannot make the parent.
-            path.parent.mkdir(exist_ok=True)
+            (Path.cwd() / ".worktrees").mkdir(exist_ok=True)
         return value_for_run(worker_home, own_folders=[own], git_dirs=repository)
     return value
 
@@ -6933,25 +6936,28 @@ def _default_spawn(
     log_f = open(log_path, "ab")
     from janus_cli.private_env import hidden
 
+    private = contextlib.ExitStack()
+    child_env, env_kwargs = private.enter_context(hidden(env)) if sandbox else (env, {})
     try:
-        with hidden(env) if sandbox else contextlib.nullcontext((env, {})) as (child_env, env_kwargs):
-            proc = subprocess.Popen(  # noqa: S603 -- argv is a fixed list built above
-                cmd,
-                cwd=workspace if os.path.isdir(workspace) else None,
-                stdin=subprocess.DEVNULL,
-                stdout=log_f,
-                stderr=subprocess.STDOUT,
-                env=child_env,
-                start_new_session=True,
-                creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
-                **env_kwargs,
-            )
+        proc = subprocess.Popen(  # noqa: S603 -- argv is a fixed list built above
+            cmd,
+            cwd=workspace if os.path.isdir(workspace) else None,
+            stdin=subprocess.DEVNULL,
+            stdout=log_f,
+            stderr=subprocess.STDOUT,
+            env=child_env,
+            start_new_session=True,
+            creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+            **env_kwargs,
+        )
     except FileNotFoundError:
         log_f.close()
         raise RuntimeError(
             "`janus` executable not found on PATH. "
             "Install Janus Agent or activate its venv before running the kanban dispatcher."
         )
+    finally:
+        private.close()
     # NOTE: we intentionally do NOT close log_f here — we want Popen's
     # child process to keep writing after this function returns.  The
     # handle is kept alive by the child's inheritance.  The parent's
