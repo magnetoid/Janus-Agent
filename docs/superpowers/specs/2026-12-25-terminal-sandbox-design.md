@@ -84,15 +84,15 @@ terminal:
 - `unattended` means what it means for `headless_backend`: cron jobs, kanban
   workers and one-shot runs without a terminal. `all` adds chat, CLI and TUI.
 - It fences commands only when the effective backend is `local`. Cron scripts and
-  skill snippets always run on this machine, so they are refused with any backend.
+  skill snippets always run on this machine, so they are fenced with any backend.
 - `jobs` lives in `config.yaml`, not in the job, because the agent can edit jobs
   with its cron tool, while `config.yaml` is closed to it. A job's lists are added
   to the general ones; its `mode` replaces the general one.
 - An entry in `jobs` is valid only for the job as the owner saw it. The owner
   writes it with `janus sandbox allow JOB ...`, which stores a fingerprint of the
   job's prompt, script (path and contents), working folder, profile and skills. If
-  any of them changes, the entry stops counting, the general settings apply, and
-  the owner gets one message. Otherwise the agent could put new instructions into
+  any of them changes, the entry opens nothing any more, the general settings
+  apply (but a `mode: enforce` in the entry stays), and the owner gets one message. Otherwise the agent could put new instructions into
   an exempted job.
 - For a job that runs under another profile, both configurations are read and the
   stricter result wins.
@@ -169,6 +169,21 @@ own fence is applied last, so a command cannot loosen it.
   shell, or given to an MCP server, stay visible. This is a known gap.
 - A misspelled setting name, or a `config.yaml` that cannot be read and mentions
   the sandbox, refuses the run.
+
+### Decided in the second pull request
+
+- A lapsed entry never loosens. `mode: enforce` in an entry always counts; the
+  rest of it counts only while the fingerprint matches. Otherwise an agent could
+  leave the sandbox by changing its own job.
+- The fingerprint covers contents: all files of the listed skills and bundles, and
+  the files of the scripts folder that the script names, directly or through
+  another. What cannot be found, or found twice, cannot be approved.
+- An exempted job carries the word `off`. An empty value means that nobody
+  decided, and `scope: all` would then fence the job.
+- Skills an exempted job opens on its own while running are not covered.
+  `mode: "off"` means that the owner trusts the job fully.
+- `janus sandbox allow` and `revoke` need a terminal and an answer. An agent's
+  terminal has to ask the owner before it may start them.
 
 ## Shared shells
 
@@ -282,9 +297,7 @@ One pull request each, no stacking:
 3. Report mode, `janus sandbox report`, doctor and posture lines.
 4. Linux through `bubblewrap`.
 
-User documentation goes with each. Until 2 is merged, `enforce` refuses
-`execute_code`, cron scripts and inline skill shell instead of running them bare,
-and refuses a `jobs` setting it cannot check yet.
+User documentation goes with each.
 
 Turning it on for the live jobs is separate, each step with the owner's OK:
 `report` for at least a week, so the weekly jobs run once; fill in the folders;
