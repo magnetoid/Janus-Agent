@@ -19,8 +19,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
-from typing import Any, Iterable, Mapping, Optional
+from typing import Any, Iterable, Iterator, Mapping, Optional
 
 # Inside a Janus home everything is closed except these. Closing by default is
 # deliberate: old copies of .env and config.yaml lie there under any name.
@@ -295,10 +296,10 @@ def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     """
     from tools.terminal_tool import _resolve_terminal_env
 
-    return _policy_here(task_id) if _resolve_terminal_env() == "local" else None
+    return host_policy(task_id) if _resolve_terminal_env() == "local" else None
 
 
-def _policy_here(task_id: Optional[str] = None) -> Optional[FencePolicy]:
+def host_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     """``active_policy`` for what runs on this machine whatever the terminal backend is."""
     from gateway.session_context import get_session_env
     from tools.terminal_tool import _task_env_overrides
@@ -338,7 +339,7 @@ def refusal(what: str) -> Optional[str]:
     backend is Docker or the like, so the backend does not matter here.
     """
     try:
-        if _policy_here() is None:
+        if host_policy() is None:
             return None
     except FenceError as exc:
         return f"{what} not run: the terminal sandbox could not be applied: {exc}"
@@ -346,25 +347,40 @@ def refusal(what: str) -> Optional[str]:
             "Use the terminal tool instead, or ask the owner to change the setting.")
 
 
+@contextmanager
+def wrapped(argv: list[str], env: Mapping[str, str],
+            policy: FencePolicy) -> Iterator[tuple[list[str], dict[str, str], str]]:
+    """The fenced argument list, its environment and the private folder of one process.
+
+    The folder is gone afterwards. Raises ``FenceError`` when the fence cannot start.
+    """
+    private = make_private_dir()
+    try:
+        yield fenced_argv(argv, policy, private), {**env, "TMPDIR": f"{private}/tmp"}, private
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
+
+
 def run_as_current(argv: list[str], *, policy: Optional[FencePolicy] = None,
+                   env: Optional[Mapping[str, str]] = None,
                    **kwargs: Any) -> "subprocess.CompletedProcess[str]":
     """``subprocess.run`` for a program Janus starts itself in a folder an agent may write.
 
     Git and the like take commands to run from files in that folder, so under a
     policy (given, or the current run's) they get the same fence and the same
-    environment without keys as the agent's own commands.
+    environment without keys as the agent's own commands, unless *env* is given.
     """
-    policy = policy or active_policy()
+    policy = policy or host_policy()
     if policy is None:
+        if env is not None:
+            kwargs["env"] = env
         return subprocess.run(argv, **kwargs)
-    from tools.environments.local import _make_run_env
+    if env is None:
+        from tools.environments.local import _make_run_env
 
-    private = make_private_dir()
-    try:
-        env = {**_make_run_env({}), "TMPDIR": f"{private}/tmp"}
-        return subprocess.run(fenced_argv(argv, policy, private), env=env, **kwargs)
-    finally:
-        shutil.rmtree(private, ignore_errors=True)
+        env = _make_run_env({})
+    with wrapped(argv, env, policy) as (argv, env, _private):
+        return subprocess.run(argv, env=env, **kwargs)
 
 
 def make_private_dir() -> str:

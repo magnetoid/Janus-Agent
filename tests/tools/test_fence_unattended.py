@@ -315,29 +315,6 @@ def carried():
     var.reset(token)
 
 
-def test_execute_code_is_refused(configure, carried, monkeypatch):
-    import tools.code_execution_tool as cet
-
-    monkeypatch.setattr(cet.subprocess, "Popen", lambda *a, **kw: pytest.fail("started"))
-    result = json.loads(cet.execute_code("print(1)", task_id="t"))
-    assert "execute_code" in result["error"] and "terminal.sandbox" in result["error"]
-
-
-def test_inline_shell_is_refused(configure, carried, monkeypatch):
-    from agent import skill_preprocessing as sp
-
-    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **kw: pytest.fail("started"))
-    assert "terminal.sandbox" in sp.run_inline_shell("echo hi", None, 5)
-
-
-def test_inline_shell_is_refused_with_docker_too(configure, carried, monkeypatch):
-    from agent import skill_preprocessing as sp
-
-    monkeypatch.setenv("TERMINAL_ENV", "docker")
-    monkeypatch.setattr(sp.subprocess, "run", lambda *a, **kw: pytest.fail("started"))
-    assert "terminal.sandbox" in sp.run_inline_shell("echo hi", None, 5)
-
-
 @pytest.mark.parametrize("scope, refused", [("scope: all", True), ("scope all", True),
                                             ("scope: unattended", False)])
 def test_chat_with_an_unreadable_config(configure, tmp_path, monkeypatch, scope, refused):

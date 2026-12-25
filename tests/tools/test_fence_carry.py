@@ -223,6 +223,26 @@ def test_running_process_keeps_the_fenced_shell(monkeypatch, carry):
     assert not env.cleaned
 
 
+@pytest.mark.parametrize("backend", ["local", "docker"])
+def test_worktree_is_made_under_the_policy(monkeypatch, carry, tmp_path, backend):
+    """Git runs on this machine with Docker too, so the checkout must be open to it."""
+    from tools import delegate_tool
+    from tools.delegation_worktree import WorktreeError
+
+    seen = {}
+
+    def create(*_a, fence=None, **_kw):
+        seen["fence"] = fence
+        raise WorktreeError("stop here")
+
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setattr("tools.delegation_worktree.create", create)
+    carry(policy("/w"))
+    with pytest.raises(WorktreeError):
+        delegate_tool._create_worktrees(tmp_path, 4, 1, None)
+    assert seen["fence"] == policy("/w")
+
+
 def test_worktree_child_may_write_its_checkout(monkeypatch, carry, tmp_path):
     from tools import delegate_tool
     from tools.delegation_worktree import ChildWorktree
