@@ -76,6 +76,10 @@ _TERMINAL_BACKEND: ContextVar = ContextVar("JANUS_TERMINAL_BACKEND", default=_UN
 # backend above; read through tools.environments.fence.active_policy().
 _TERMINAL_SANDBOX: ContextVar = ContextVar("JANUS_TERMINAL_SANDBOX", default=_UNSET)
 
+# Where Python keeps its caches in a cron job with sandbox settings of its own.
+# Python reads this name itself, so it goes into every child's environment.
+_PYTHON_CACHE: ContextVar = ContextVar("PYTHONPYCACHEPREFIX", default=_UNSET)
+
 # Marks a cron job's own execution so the approval gates apply
 # approvals.cron_mode. Per task, not os.environ: the gateway and the desktop
 # backend run the cron ticker in-process, and a process-wide flag would turn
@@ -97,6 +101,7 @@ _VAR_MAP = {
     "JANUS_CRON_AUTO_DELIVER_THREAD_ID": _CRON_AUTO_DELIVER_THREAD_ID,
     "JANUS_TERMINAL_BACKEND": _TERMINAL_BACKEND,
     "JANUS_TERMINAL_SANDBOX": _TERMINAL_SANDBOX,
+    "PYTHONPYCACHEPREFIX": _PYTHON_CACHE,
     "JANUS_CRON_SESSION": _CRON_SESSION,
 }
 

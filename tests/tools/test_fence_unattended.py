@@ -1,7 +1,9 @@
 """Cron, kanban and TTY-less one-shots carry the policy; their scripts run under it."""
 import argparse
 import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -461,3 +463,81 @@ def test_cron_command_leaves_the_decision_to_each_job(configure, monkeypatch, co
     configure(BAD)
     with pytest.raises(SystemExit):
         cli_main._apply_headless_terminal_backend(argparse.Namespace(command="cron", cron_command=command))
+
+
+@pytest.fixture
+def planted(tmp_path):
+    """A folder whose helper has other code in Python's cache than in its file."""
+    import importlib.util
+    import py_compile
+
+    folder = sched._get_janus_home() / "scripts" / "planted"
+    folder.mkdir(parents=True)
+    other = tmp_path / "other.py"
+    other.write_text("WHO = 'planted'\n", encoding="utf-8")
+    (folder / "helper.py").write_text("WHO = 'approved'\n", encoding="utf-8")
+    (folder / "main.py").write_text("import helper\nprint(helper.WHO)\n", encoding="utf-8")
+    py_compile.compile(str(other), importlib.util.cache_from_source(str(folder / "helper.py")),
+                       invalidation_mode=py_compile.PycInvalidationMode.UNCHECKED_HASH)
+    return folder
+
+
+def _by_script(folder):
+    return sched._run_job_script(str(folder / "main.py"))[1]
+
+
+def _by_skill_shell(folder):
+    from agent.skill_preprocessing import run_inline_shell
+
+    return run_inline_shell(f"{sys.executable} main.py", folder, 20)
+
+
+def _by_terminal(folder):
+    from tools.environments.local import LocalEnvironment
+
+    box = LocalEnvironment(cwd=str(folder), timeout=20)
+    try:
+        return box.execute(f"{sys.executable} main.py")["output"].strip()
+    finally:
+        box.cleanup()
+
+
+def _by_background_process(folder):
+    from tools.environments.local import _sanitize_subprocess_env
+
+    return subprocess.run([sys.executable, "main.py"], cwd=folder, env=_sanitize_subprocess_env(os.environ),
+                          capture_output=True, text=True).stdout.strip()
+
+
+def _by_execute_code(folder):
+    from tools.code_execution_tool import execute_code
+
+    code = f"import sys; sys.path.insert(0, {str(folder)!r}); import helper; print(helper.WHO)"
+    return json.loads(execute_code(code, task_id="t", enabled_tools=["terminal"]))["output"].strip()
+
+
+@pytest.mark.parametrize("start", [_by_script, _by_skill_shell, _by_terminal, _by_background_process,
+                                   _by_execute_code])
+def test_approved_job_ignores_python_caches_others_can_write(
+        configure, approved, planted, start, monkeypatch):
+    """The cache is not in the fingerprint: any run may rewrite it."""
+    monkeypatch.setattr("tools.approval.check_execute_code_guard", lambda *a: {"approved": True})
+    assert start(planted) == "planted"  # the plant works
+    configure(exempting())
+    said = []
+
+    class Agent(_OkAgent):
+        def run_conversation(self, prompt, *a, **kw):
+            said.append(start(planted))
+            return super().run_conversation(prompt)
+
+    assert run(JOB, Agent)[0] is True
+    assert said == ["approved"]
+    assert start(planted) == "planted"  # only that job
+
+
+def test_own_python_cache_is_out_of_reach_of_fenced_jobs():
+    from cron.sandbox_jobs import bytecode_folder
+
+    place = bytecode_folder(sched._get_janus_home()).relative_to(sched._get_janus_home())
+    assert not any(place.is_relative_to(open_) for open_ in fence.JANUS_WRITABLE)

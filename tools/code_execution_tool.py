@@ -1248,6 +1248,9 @@ def execute_code(
         child_env = _scrub_child_env(os.environ)
         child_env["JANUS_RPC_SOCKET"] = rpc_endpoint
         child_env["PYTHONDONTWRITEBYTECODE"] = "1"
+        from gateway.session_context import get_session_env
+        if _cache := get_session_env("PYTHONPYCACHEPREFIX"):
+            child_env["PYTHONPYCACHEPREFIX"] = _cache
         # Force UTF-8 for the child's stdio and default file encoding.
         #
         # Without this, on Windows sys.stdout is bound to the console code

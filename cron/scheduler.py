@@ -1822,11 +1822,16 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
 
     token = _VAR_MAP["JANUS_TERMINAL_SANDBOX"].set(sandbox)
     ref_token = _job_at_start.set(ref)
+    if ref is not None:
+        from cron.sandbox_jobs import bytecode_folder
+
+        _VAR_MAP["PYTHONPYCACHEPREFIX"].set(str(bytecode_folder(_get_janus_home())))
     try:
         _set_job_backend()
         return _run_job_body(job)
     finally:
         _job_at_start.reset(ref_token)
+        _VAR_MAP["PYTHONPYCACHEPREFIX"].set("")
         _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
         _VAR_MAP["JANUS_TERMINAL_SANDBOX"].reset(token)
 

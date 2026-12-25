@@ -206,7 +206,7 @@ def _inject_context_janus_home(env: dict) -> None:
 
 
 def _inject_context_cron_session(env: dict) -> None:
-    """Bridge a cron job's per-job JANUS_CRON_SESSION flag into subprocess env.
+    """Bridge a cron job's JANUS_CRON_SESSION flag and Python cache folder into subprocess env.
 
     The scheduler keeps the flag in a contextvar, not os.environ, because it
     shares the gateway process with live chats. A ``janus`` child started by a
@@ -215,12 +215,12 @@ def _inject_context_cron_session(env: dict) -> None:
     """
     try:
         from gateway.session_context import _UNSET, _VAR_MAP
-
-        value = _VAR_MAP["JANUS_CRON_SESSION"].get()
     except Exception:
         return
-    if value is not _UNSET and value:
-        env["JANUS_CRON_SESSION"] = value
+    for name in ("JANUS_CRON_SESSION", "PYTHONPYCACHEPREFIX"):
+        value = _VAR_MAP[name].get()
+        if value is not _UNSET and value:
+            env[name] = value
 
 
 def _sanitize_subprocess_env(base_env: dict | None, extra_env: dict | None = None) -> dict:

@@ -397,6 +397,8 @@ When any of these changes, also through you or an update of a skill, the job goe
 
 A new Python file beside the script also counts as a change. If you save many scripts, give the job's script a folder of its own inside `~/.janus/scripts`.
 
+Python's own caches (`__pycache__`) are neither remembered nor used: such a job keeps its caches in `~/.janus/cron/bytecode`, where sandboxed jobs cannot write. Its first run can therefore start a little slower.
+
 Not remembered: Janus's memory, the job's last report, the output of the jobs it reads from, and files it opens while it works. They can still influence what the job does.
 
 A job cannot be approved when one of its skills or its script is missing, when two skills have the same name, or when a skill's folder links to another folder. Skills from plugins cannot be approved either.

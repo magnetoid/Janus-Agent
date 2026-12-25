@@ -30,10 +30,20 @@ class _Unknown(Exception):
     """Part of the job cannot be found or read, so nobody can approve it."""
 
 
+def bytecode_folder(home: Path) -> Path:
+    """Where Python keeps its caches during a job with settings of its own.
+
+    Python runs a cache without comparing it to the source, and every run writes
+    some, so ``__pycache__`` cannot be part of the fingerprint. Such a job uses
+    this folder instead, where sandboxed runs may not write.
+    """
+    return home / "cron" / "bytecode"
+
+
 def _tree(folder: Path) -> Iterator[Path]:
     for path in sorted(folder.rglob("*")):
         if "__pycache__" in path.relative_to(folder).parts:
-            continue
+            continue  # not read during the job: bytecode_folder
         if path.is_symlink() and path.is_dir():
             raise _Unknown(f"{path} leads to another folder")
         if path.is_file():

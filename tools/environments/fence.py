@@ -462,8 +462,12 @@ def run_as_current(argv: list[str], *, policy: Optional[FencePolicy] = None,
     policy (given, or the current run's) they get the same fence and the same
     environment without keys as the agent's own commands, unless *env* is given.
     """
+    from gateway.session_context import get_session_env
+
     policy = policy or host_policy()
     if policy is None:
+        if env is None and (cache := get_session_env("PYTHONPYCACHEPREFIX")):
+            env = {**os.environ, "PYTHONPYCACHEPREFIX": cache}
         if env is not None:
             kwargs["env"] = env
         return subprocess.run(argv, **kwargs)
