@@ -2910,7 +2910,7 @@ def test_resolve_janus_argv_avoids_implicit_windows_batch_shim(monkeypatch, tmp_
     monkeypatch.setenv("PATHEXT", ".CMD")
     monkeypatch.setattr(kb, "_IS_WINDOWS", True)
 
-    assert kb._resolve_janus_argv() == [sys.executable, "-m", "janus_cli.main"]
+    assert kb._resolve_janus_argv() == [sys.executable, "-P", "-m", "janus_cli.main"]
 
 
 def test_resolve_janus_argv_honors_janus_bin_path_override(monkeypatch, tmp_path):
@@ -2957,7 +2957,7 @@ def test_resolve_janus_argv_janus_bin_bare_name_ignores_cwd(monkeypatch, tmp_pat
     monkeypatch.setenv("JANUS_BIN", "janus")
     monkeypatch.setattr(kb, "_IS_WINDOWS", True)
 
-    assert kb._resolve_janus_argv() == [sys.executable, "-m", "janus_cli.main"]
+    assert kb._resolve_janus_argv() == [sys.executable, "-P", "-m", "janus_cli.main"]
 
 
 def test_resolve_janus_argv_janus_bin_bare_cmd_uses_module_fallback(monkeypatch, tmp_path):
@@ -2973,7 +2973,7 @@ def test_resolve_janus_argv_janus_bin_bare_cmd_uses_module_fallback(monkeypatch,
     monkeypatch.setenv("JANUS_BIN", "janus")
     monkeypatch.setattr(kb, "_IS_WINDOWS", True)
 
-    assert kb._resolve_janus_argv() == [sys.executable, "-m", "janus_cli.main"]
+    assert kb._resolve_janus_argv() == [sys.executable, "-P", "-m", "janus_cli.main"]
 
 
 def test_resolve_janus_argv_janus_bin_unresolved_bare_name_falls_back(monkeypatch):
@@ -2984,7 +2984,7 @@ def test_resolve_janus_argv_janus_bin_unresolved_bare_name_falls_back(monkeypatc
     monkeypatch.setenv("PATH", "")
     monkeypatch.setenv("JANUS_BIN", "janus")
 
-    assert kb._resolve_janus_argv() == [sys.executable, "-m", "janus_cli.main"]
+    assert kb._resolve_janus_argv() == [sys.executable, "-P", "-m", "janus_cli.main"]
 
 
 def test_resolve_janus_argv_falls_back_to_module_form_when_no_path_shim(monkeypatch):
@@ -3002,7 +3002,7 @@ def test_resolve_janus_argv_falls_back_to_module_form_when_no_path_shim(monkeypa
     monkeypatch.delenv("JANUS_BIN", raising=False)
     monkeypatch.setattr(shutil, "which", lambda name: None)
     argv = kb._resolve_janus_argv()
-    assert argv == [sys.executable, "-m", "janus_cli.main"]
+    assert argv == [sys.executable, "-P", "-m", "janus_cli.main"]
 
 
 def test_resolve_janus_argv_module_actually_runs():

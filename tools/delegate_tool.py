@@ -1462,11 +1462,16 @@ def _run_single_child(
         return _run_child(task_index, goal, child, parent_agent)
 
     from agent.runtime_cwd import _SESSION_CWD, set_session_cwd
+    from tools.delegation_worktree import git_dirs
     from tools.terminal_tool import cleanup_vm, clear_task_env_overrides, register_task_env_overrides
 
     # A registered cwd override also gives the child its own terminal
     # environment instead of the parent's shared one.
-    register_task_env_overrides(task_id, {"cwd": str(worktree.path)})
+    register_task_env_overrides(task_id, {
+        "cwd": str(worktree.path),
+        "fence_folders": {"folders": [str(worktree.path.resolve())],
+                          "git_dirs": git_dirs(worktree.repo_root)},
+    })
     token = set_session_cwd(str(worktree.path))
     try:
         entry = _run_child(task_index, goal, child, parent_agent)
@@ -2317,6 +2322,28 @@ def _chosen_attempt(results) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _create_worktrees(repo: Any, cap: int, count: int, parent_agent: Any) -> Dict[int, Any]:
+    """One checkout per subagent, or an error and none at all.
+
+    Git runs on this machine whatever the terminal backend is, so it gets the
+    fence of this machine.
+    """
+    from tools.delegation_worktree import create, finalize
+    from tools.environments.fence import host_policy
+
+    session = str(getattr(parent_agent, "session_id", "") or "session")
+    fence = host_policy(getattr(parent_agent, "_current_task_id", None))
+    made: Dict[int, Any] = {}
+    try:
+        for i in range(count):
+            made[i] = create(repo, session, max_checkouts=cap, fence=fence)
+    except BaseException:
+        for worktree in made.values():
+            finalize(worktree, message="unused")
+        raise
+    return made
+
+
 def delegate_task(
     goal: Optional[str] = None,
     context: Optional[str] = None,
@@ -2545,15 +2572,12 @@ def delegate_task(
     # so a full cap refuses the whole batch instead of starting half of it.
     worktrees: Dict[int, Any] = {}
     if worktree_repo is not None:
-        from tools.delegation_worktree import WorktreeError, create, finalize
+        from tools.delegation_worktree import WorktreeError
+        from tools.environments.fence import FenceError
 
-        session = str(getattr(parent_agent, "session_id", "") or "session")
         try:
-            for i in range(n_tasks):
-                worktrees[i] = create(worktree_repo, session, max_checkouts=worktree_cap)
-        except WorktreeError as exc:
-            for wt in worktrees.values():
-                finalize(wt, message="unused")
+            worktrees = _create_worktrees(worktree_repo, worktree_cap, n_tasks, parent_agent)
+        except (WorktreeError, FenceError) as exc:
             return tool_error(f"isolation='worktree': {exc}")
 
     # Build all child agents on the main thread (thread-safe construction)

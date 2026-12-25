@@ -472,6 +472,9 @@ DANGEROUS_PATTERNS = [
     # terminates all running agents mid-work.
     (r'\bjanus\s+gateway\s+(stop|restart)\b', "stop/restart janus gateway (kills running agents)"),
     (r'\bjanus\s+update\b', "janus update (restarts gateway, kills running agents)"),
+    # Only the owner may open the terminal sandbox.
+    (r'\bjanus(_cli)?\b[^;|&\n]*\ssandbox\s+(allow|revoke)\b', "change what the terminal sandbox allows"),
+    (r'\bjanus(_cli)?\b[^;|&\n]*\sconfig\s+set\s+["\']?terminal\.sandbox', "change the terminal sandbox settings"),
     # Docker container lifecycle — any user with docker.sock mounted (a common
     # Docker Compose pattern) gives the agent the ability to restart/stop/kill
     # containers without approval.  These are agent-initiated lifecycle operations

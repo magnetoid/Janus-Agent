@@ -8,6 +8,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch as mock_patch
 
+import pytest
+
 import tools.approval as approval_module
 from tools.approval import (
     _get_approval_mode,
@@ -1622,3 +1624,12 @@ class TestShellEscapeBypass:
     def test_benign_command_not_flagged(self):
         from tools.approval import detect_dangerous_command
         assert detect_dangerous_command("ls -la")[0] is False
+
+
+@pytest.mark.parametrize("command, dangerous", [
+    ("janus sandbox allow x --mode off", True), ("janus -p work sandbox revoke x", True),
+    ("python -m janus_cli.main sandbox allow x", True), ("janus config set terminal.sandbox.mode off", True),
+    ("janus config set 'terminal.sandbox.mode' off", True), ("janus sandbox list", False),
+    ("janus config set terminal.cwd /w", False), ("janus status; ls sandbox allow", False)])
+def test_opening_the_sandbox_needs_approval(command, dangerous):
+    assert detect_dangerous_command(command)[0] is dangerous

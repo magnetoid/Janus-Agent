@@ -1660,7 +1660,7 @@ def _resolve_piper_voice_path(voice: str, download_dir: Path) -> str:
     logger.info("[Piper] Downloading voice '%s' to %s (first use)", voice, download_dir)
     try:
         result = subprocess.run(
-            [_sys.executable, "-m", "piper.download_voices", voice,
+            [_sys.executable, "-P", "-m", "piper.download_voices", voice,
              "--download-dir", str(download_dir)],
             capture_output=True, text=True, timeout=300,
         )

@@ -2503,7 +2503,7 @@ class GatewayRunner:
                 """
             ).strip()
             subprocess.Popen(
-                [sys.executable, "-c", watcher, str(current_pid), *cmd_argv],
+                [sys.executable, "-P", "-c", watcher, str(current_pid), *cmd_argv],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 **windows_detach_popen_kwargs(),
@@ -14249,7 +14249,7 @@ class GatewayRunner:
                 ).strip()
                 subprocess.Popen(
                     [
-                        sys.executable, "-c", helper,
+                        sys.executable, "-P", "-c", helper,
                         str(output_path), str(exit_code_path),
                         *janus_cmd, "update", "--gateway",
                     ],

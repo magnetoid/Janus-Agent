@@ -219,7 +219,7 @@ class _SlashWorker:
 
         argv = [
             sys.executable,
-            "-m",
+            "-P", "-m",
             "tui_gateway.slash_worker",
             "--session-key",
             session_key,
@@ -6632,7 +6632,7 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"blocked": True, "hint": hint, "code": -1, "output": ""})
     try:
         r = subprocess.run(
-            [sys.executable, "-m", "janus_cli.main", *argv],
+            [sys.executable, "-P", "-m", "janus_cli.main", *argv],
             capture_output=True,
             text=True,
             timeout=min(int(params.get("timeout", 240)), 600),
@@ -7083,6 +7083,8 @@ def _list_repo_files(root: str) -> list[str]:
         if cached and now - cached[0] < _FUZZY_CACHE_TTL_S:
             return cached[1]
 
+    from tools.environments.fence import FenceError, run_as_current
+
     files: list[str] = []
     try:
         top_result = subprocess.run(
@@ -7093,7 +7095,8 @@ def _list_repo_files(root: str) -> list[str]:
         )
         if top_result.returncode == 0:
             top = top_result.stdout.decode("utf-8", "replace").strip()
-            list_result = subprocess.run(
+            # The repository's settings can name a program that this starts.
+            list_result = run_as_current(
                 [
                     "git",
                     "-C",
@@ -7122,7 +7125,7 @@ def _list_repo_files(root: str) -> list[str]:
                     files.append(rel)
                     if len(files) >= _FUZZY_CACHE_MAX_FILES:
                         break
-    except (OSError, subprocess.TimeoutExpired):
+    except (OSError, subprocess.TimeoutExpired, FenceError):
         pass
 
     if not files:

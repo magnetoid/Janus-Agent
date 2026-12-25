@@ -8,9 +8,11 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
+from tools.environments import fence as _fence
 from tools.environments.base import BaseEnvironment, _pipe_stdin
 from janus_cli._subprocess_compat import windows_hide_flags
 
@@ -204,7 +206,7 @@ def _inject_context_janus_home(env: dict) -> None:
 
 
 def _inject_context_cron_session(env: dict) -> None:
-    """Bridge a cron job's per-job JANUS_CRON_SESSION flag into subprocess env.
+    """Bridge a cron job's JANUS_CRON_SESSION flag and Python cache folder into subprocess env.
 
     The scheduler keeps the flag in a contextvar, not os.environ, because it
     shares the gateway process with live chats. A ``janus`` child started by a
@@ -213,12 +215,12 @@ def _inject_context_cron_session(env: dict) -> None:
     """
     try:
         from gateway.session_context import _UNSET, _VAR_MAP
-
-        value = _VAR_MAP["JANUS_CRON_SESSION"].get()
     except Exception:
         return
-    if value is not _UNSET and value:
-        env["JANUS_CRON_SESSION"] = value
+    for name in ("JANUS_CRON_SESSION", "PYTHONPYCACHEPREFIX"):
+        value = _VAR_MAP[name].get()
+        if value is not _UNSET and value:
+            env[name] = value
 
 
 def _sanitize_subprocess_env(base_env: dict | None, extra_env: dict | None = None) -> dict:
@@ -459,13 +461,41 @@ class LocalEnvironment(BaseEnvironment):
     Spawn-per-call: every execute() spawns a fresh bash process.
     Session snapshot preserves env vars across calls.
     CWD persists via file-based read after each command.
+
+    With *fence* every process runs inside the OS sandbox, or ``FenceError`` is
+    raised. Such a shell keeps its state in its own folder, ``fence_dir``.
     """
 
-    def __init__(self, cwd: str = "", timeout: int = 60, env: dict = None):
+    def __init__(self, cwd: str = "", timeout: int = 60, env: dict = None,
+                 fence: "_fence.FencePolicy | None" = None):
         if cwd:
             cwd = os.path.expanduser(cwd)
-        super().__init__(cwd=cwd or os.getcwd(), timeout=timeout, env=env)
-        self.init_session()
+        self.fence = fence
+        self.running = 0  # commands in progress: their private folder must stay
+        self._busy_lock = threading.Lock()
+        self.fence_dir = _fence.make_private_dir() if fence is not None else None
+        try:
+            super().__init__(cwd=cwd or os.getcwd(), timeout=timeout, env=env)
+            self.init_session()
+        except BaseException:
+            self._remove_fence_dir()
+            raise
+
+    def execute(self, *args, **kwargs) -> dict:
+        with self._busy_lock:
+            self.running += 1
+        try:
+            return super().execute(*args, **kwargs)
+        finally:
+            with self._busy_lock:
+                self.running -= 1
+
+    def _session_files_dir(self) -> str:
+        return self.fence_dir or super()._session_files_dir()
+
+    def _remove_fence_dir(self) -> None:
+        if self.fence_dir:
+            shutil.rmtree(self.fence_dir, ignore_errors=True)
 
     def get_temp_dir(self) -> str:
         """Return a shell-safe writable temp dir for local execution.
@@ -531,6 +561,9 @@ class LocalEnvironment(BaseEnvironment):
                 cmd_string = _prepend_shell_init(cmd_string, init_files)
         args = [bash, "-l", "-c", cmd_string] if login else [bash, "-c", cmd_string]
         run_env = _make_run_env(self.env)
+        if self.fence is not None:
+            args = _fence.fenced_argv(args, self.fence, self.fence_dir)
+            run_env["TMPDIR"] = f"{self.fence_dir}/tmp"
 
         # Recover when the cwd has been deleted out from under us — usually by
         # a previous tool call that ran ``rm -rf`` on its own working dir
@@ -737,6 +770,7 @@ class LocalEnvironment(BaseEnvironment):
 
     def cleanup(self):
         """Clean up temp files."""
+        self._remove_fence_dir()
         for f in (self._snapshot_path, self._cwd_file):
             try:
                 os.unlink(f)

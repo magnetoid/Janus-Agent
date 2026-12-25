@@ -1731,7 +1731,8 @@ class ShellFileOperations(FileOperations):
             from tools.environments.local import LocalEnvironment
         except Exception:  # noqa: BLE001
             return False
-        return isinstance(env, LocalEnvironment)
+        # A language server runs project code on the host, outside the sandbox.
+        return isinstance(env, LocalEnvironment) and env.fence is None
 
     def _lsp_handles_extension(self, ext: str) -> bool:
         """Return True iff some registered LSP server claims this extension.

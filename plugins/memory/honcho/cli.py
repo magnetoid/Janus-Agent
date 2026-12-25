@@ -413,7 +413,7 @@ def _ensure_sdk_installed() -> bool:
     import subprocess
     print("  Installing honcho-ai...", flush=True)
     result = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "honcho-ai>=2.0.1"],
+        [sys.executable, "-P", "-m", "pip", "install", "honcho-ai>=2.0.1"],
         capture_output=True,
         text=True,
     )

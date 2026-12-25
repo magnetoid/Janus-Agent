@@ -360,6 +360,8 @@ A script runs with the same environment as the terminal tool: the keys and token
 
 The removed variables cannot be brought back: `terminal.env_passthrough` refuses them on purpose. If a script has to call such a service itself, give it its own key under a different variable name (for example `REPORT_OPENAI_KEY`), or leave that part to the agent step of the job, where the credential stays in the main process.
 
+With the [terminal sandbox](/user-guide/security#terminal-sandbox) on, a script can change files only in the folders you opened, in `~/.janus/cron/state` and in the temp folder. If it needs more, see [Settings for one cron job](/user-guide/security#terminal-sandbox-jobs).
+
 ## No-agent mode (script-only jobs)
 
 For recurring jobs that don't need LLM reasoning — classic watchdogs, disk/memory alerts, heartbeats, CI pings — pass `no_agent=True` at creation time. The scheduler runs your script on schedule and delivers its stdout directly, skipping the agent entirely:

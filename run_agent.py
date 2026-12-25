@@ -33,7 +33,9 @@ except ModuleNotFoundError:
 
 import asyncio
 import base64
+import contextvars
 import copy
+import functools
 import hashlib
 import json
 import logging
@@ -1423,6 +1425,11 @@ class AIAgent:
             review_memory=review_memory,
             review_skills=review_skills,
         )
+        from gateway.session_context import get_session_env
+        if get_session_env("JANUS_TERMINAL_SANDBOX"):
+            # A new thread starts with an empty context. The review loads skills,
+            # and their inline shell must not run outside the run's sandbox.
+            target = functools.partial(contextvars.copy_context().run, target)
         t = threading.Thread(target=target, daemon=True, name="bg-review")
         t.start()
 

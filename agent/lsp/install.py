@@ -342,7 +342,7 @@ def _install_pip(pkg: str, bin_name: str) -> Optional[str]:
     try:
         logger.info("[install] pip install --target %s %s", pip_target, pkg)
         proc = subprocess.run(
-            [sys.executable, "-m", "pip", "install", "--target", str(pip_target), "--quiet", pkg],
+            [sys.executable, "-P", "-m", "pip", "install", "--target", str(pip_target), "--quiet", pkg],
             check=False,
             capture_output=True,
             text=True,

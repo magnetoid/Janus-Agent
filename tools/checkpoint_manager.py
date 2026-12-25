@@ -298,6 +298,15 @@ def _run_git(
 
     env = _git_env(store, str(normalized_working_dir), index_file=index_file)
     cmd = ["git"] + list(args)
+    from tools.environments.fence import FenceError, host_policy
+
+    try:
+        fenced = host_policy() is not None
+    except FenceError:
+        fenced = True
+    if fenced:
+        # Asking a nested repository for its state runs programs it names.
+        cmd[1:1] = ["-c", "diff.ignoreSubmodules=all"]
     allowed_returncodes = allowed_returncodes or set()
     try:
         result = subprocess.run(

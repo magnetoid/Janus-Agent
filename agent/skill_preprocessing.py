@@ -66,8 +66,10 @@ def run_inline_shell(command: str, cwd: Path | None, timeout: int) -> str:
     Failures return a short ``[inline-shell error: ...]`` marker instead of
     raising, so one bad snippet can't wreck the whole skill message.
     """
+    from tools.environments.fence import run_as_current
+
     try:
-        completed = subprocess.run(
+        completed = run_as_current(
             ["bash", "-c", command],
             cwd=str(cwd) if cwd else None,
             capture_output=True,

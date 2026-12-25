@@ -808,7 +808,7 @@ def _install_neutts_deps() -> bool:
     print()
     try:
         subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-U", "neutts[all]", "--quiet"],
+            [sys.executable, "-P", "-m", "pip", "install", "-U", "neutts[all]", "--quiet"],
             check=True, timeout=300,
         )
         print_success("neutts installed successfully")
@@ -833,7 +833,7 @@ def _install_kittentts_deps() -> bool:
     print()
     try:
         subprocess.run(
-            [sys.executable, "-m", "pip", "install", "-U", wheel_url, "soundfile", "--quiet"],
+            [sys.executable, "-P", "-m", "pip", "install", "-U", wheel_url, "soundfile", "--quiet"],
             check=True, timeout=300,
         )
         print_success("kittentts installed successfully")
@@ -1274,7 +1274,7 @@ def setup_terminal_backend(config: dict):
                 )
             else:
                 result = subprocess.run(
-                    [sys.executable, "-m", "pip", "install", "modal"],
+                    [sys.executable, "-P", "-m", "pip", "install", "modal"],
                     capture_output=True,
                     text=True,
                 )
@@ -1327,7 +1327,7 @@ def setup_terminal_backend(config: dict):
                 )
             else:
                 result = subprocess.run(
-                    [sys.executable, "-m", "pip", "install", "daytona"],
+                    [sys.executable, "-P", "-m", "pip", "install", "daytona"],
                     capture_output=True,
                     text=True,
                 )
@@ -2055,7 +2055,7 @@ def _setup_matrix():
                     )
                 else:
                     result = subprocess.run(
-                        [sys.executable, "-m", "pip", "install", matrix_pkg],
+                        [sys.executable, "-P", "-m", "pip", "install", matrix_pkg],
                         capture_output=True, text=True,
                     )
                 if result.returncode == 0:

@@ -283,8 +283,10 @@ def _expand_git_reference(
     args: list[str],
     label: str,
 ) -> tuple[str | None, str | None]:
+    from tools.environments.fence import FenceError, run_as_current
+
     try:
-        result = subprocess.run(
+        result = run_as_current(
             ["git", *args],
             cwd=cwd,
             capture_output=True,
@@ -293,6 +295,8 @@ def _expand_git_reference(
         )
     except subprocess.TimeoutExpired:
         return f"{ref.raw}: git command timed out (30s)", None
+    except FenceError as exc:
+        return f"{ref.raw}: {exc}", None
     if result.returncode != 0:
         stderr = (result.stderr or "").strip() or "git command failed"
         return f"{ref.raw}: {stderr}", None

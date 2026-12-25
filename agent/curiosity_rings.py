@@ -227,10 +227,12 @@ def _file_hits(root: Path, words: Set[str], deadline: Optional[float]) -> List[I
 def _git_hits(root: Path, words: Set[str]) -> List[Item]:
     if not (root / ".git").exists():
         return []
+    from tools.environments.fence import FenceError, run_as_current
+
     try:
-        out = subprocess.run(["git", "log", "--format=%h %s", "-n", "200"], cwd=root,
+        out = run_as_current(["git", "log", "--format=%h %s", "-n", "200"], cwd=root,
                              capture_output=True, text=True, timeout=5, check=False).stdout
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError, FenceError):
         return []
     lines = [line for line in out.splitlines() if words & _tokens(line, 4)][:10]
     return [_item(2, "git", "git log", "\n".join(lines), f"git:{root}")] if lines else []

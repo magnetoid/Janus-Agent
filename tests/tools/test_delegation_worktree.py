@@ -143,7 +143,7 @@ def test_failing_commit_hooks_do_not_lose_the_childs_work(repo):
 def test_checkout_is_kept_when_its_changes_cannot_be_committed(repo, monkeypatch):
     wt = dw.create(repo, "s1", max_checkouts=8)
     (wt.path / "new.txt").write_text("child work\n", encoding="utf-8")
-    monkeypatch.setattr(dw, "_commit_all", lambda path, message: False)
+    monkeypatch.setattr(dw, "_commit_all", lambda *_a: False)
 
     report = dw.finalize(wt, message="save")
 
@@ -364,7 +364,7 @@ def test_an_attempt_whose_work_was_not_saved_is_not_chosen(repo, monkeypatch):
     for wt in (lost, saved):
         (wt.path / "new.txt").write_text("x", encoding="utf-8")
     commit = dw._commit_all
-    monkeypatch.setattr(dw, "_commit_all", lambda path, message: path != lost.path and commit(path, message))
+    monkeypatch.setattr(dw, "_commit_all", lambda path, *a: path != lost.path and commit(path, *a))
     results = [{"task_index": i, "verification": {"status": "pass"}, "worktree": dw.finalize(wt, message="m")}
                for i, wt in enumerate((lost, saved))]
     assert delegate_tool._chosen_attempt(results) == {"task_index": 1, "branch": saved.branch}
