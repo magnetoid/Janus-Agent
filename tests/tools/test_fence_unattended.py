@@ -312,3 +312,28 @@ def test_both_run_when_off(configure):
 
     assert fence.refusal("execute_code") is None
     assert run_inline_shell("echo hi", None, 5) == "hi"
+
+
+@pytest.mark.parametrize("fenced", [True, False])
+def test_background_review_keeps_the_policy(configure, monkeypatch, fenced):
+    """The review after a run loads skills, whose inline shell must stay fenced."""
+    import threading
+
+    import run_agent
+
+    seen, done = [], threading.Event()
+
+    def review():
+        seen.append(fence.active_policy())
+        done.set()
+
+    monkeypatch.setattr("agent.background_review.spawn_background_review_thread",
+                        lambda *a, **kw: (review, ""))
+    var = _VAR_MAP["JANUS_TERMINAL_SANDBOX"]
+    token = var.set(FencePolicy().to_json() if fenced else "")
+    try:
+        run_agent.AIAgent._spawn_background_review(object(), [])
+    finally:
+        var.reset(token)
+    assert done.wait(10)
+    assert seen == [FencePolicy() if fenced else None]
