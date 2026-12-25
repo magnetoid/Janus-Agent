@@ -107,7 +107,9 @@ def gui_toolset_label(label: str) -> str:
 # `janus tools` → X (Twitter) Search setup walks users through credential
 # setup. The tool's check_fn means the schema still won't appear to the
 # model if the credential later goes missing or expires.
-_DEFAULT_OFF_TOOLSETS = {"moa", "homeassistant", "spotify", "discord", "discord_admin", "video", "video_gen", "x_search"}
+# cron_progress is given only to cron runs of jobs that opted in to the
+# reliability engine (cron/scheduler.py adds it per run); never by default.
+_DEFAULT_OFF_TOOLSETS = {"moa", "homeassistant", "spotify", "discord", "discord_admin", "video", "video_gen", "x_search", "cron_progress"}
 
 
 def _xai_credentials_present() -> bool:

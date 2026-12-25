@@ -363,8 +363,10 @@ def _compute_tool_definitions(
                 print(f"⚠️  Unknown toolset: {toolset_name}")
     else:
         # Default: start with everything
-        from toolsets import get_all_toolsets
+        from toolsets import EXPLICIT_ONLY_TOOLSETS, get_all_toolsets
         for ts_name in get_all_toolsets():
+            if ts_name in EXPLICIT_ONLY_TOOLSETS:
+                continue
             tools_to_include.update(resolve_toolset(ts_name))
 
     # Always apply disabled toolsets as a subtraction step at the end.

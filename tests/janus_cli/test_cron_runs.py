@@ -61,3 +61,21 @@ def test_runs_empty_history_mentions_flag(tmp_cron_dir, capsys):
 
 def test_runs_unknown_job(tmp_cron_dir, capsys):
     assert cron_runs(Namespace(job_id="missing", limit=10)) == 1
+
+
+def test_runs_shows_steps_and_declared(tmp_cron_dir, capsys):
+    job = create_job(prompt="x", schedule="every 1h")
+    record_run(job["id"], {"run_id": "a", "outcome": "unverified",
+                           "steps_done": ["images", "publish"],
+                           "declared": {"status": "blocked", "reason": "login expired"}})
+    assert cron_runs(Namespace(job_id=job["id"], limit=10)) == 0
+    out = capsys.readouterr().out
+    assert "images, publish" in out
+    assert "blocked" in out and "login expired" in out
+
+
+def test_runs_without_receipt_has_no_steps_line(tmp_cron_dir, capsys):
+    job = create_job(prompt="x", schedule="every 1h")
+    record_run(job["id"], {"run_id": "a", "outcome": "unverified"})
+    cron_runs(Namespace(job_id=job["id"], limit=10))
+    assert "Steps:" not in capsys.readouterr().out

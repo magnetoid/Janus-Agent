@@ -116,6 +116,34 @@ def _resolve_cron_enabled_toolsets(job: dict, cfg: dict) -> list[str] | None:
         )
         return None
 
+def _cron_toolsets(job: dict, cfg: dict) -> tuple[list[str] | None, list[str]]:
+    """Enabled and disabled toolsets for a cron agent run.
+
+    ``cron_progress`` is given only to a run the scheduler marked with
+    ``_cron_run_id`` (reliability on and the job has checks). Every other run
+    has it disabled, so even ``enabled_toolsets=None`` (all toolsets) never
+    exposes it.
+    """
+    enabled = _resolve_cron_enabled_toolsets(job, cfg)
+    disabled = _resolve_cron_disabled_toolsets(cfg)
+    if job.get("_cron_run_id"):
+        if enabled is None:
+            # None means "every toolset", and that set leaves explicit-only
+            # toolsets out. Spell it out so cron_progress can be added.
+            from toolsets import EXPLICIT_ONLY_TOOLSETS, get_all_toolsets
+
+            enabled = [t for t in get_all_toolsets() if t not in EXPLICIT_ONLY_TOOLSETS]
+        if "cron_progress" not in enabled:
+            enabled = [*enabled, "cron_progress"]
+        disabled = [t for t in disabled if t != "cron_progress"]
+    else:
+        if enabled is not None:
+            enabled = [t for t in enabled if t != "cron_progress"]
+        if "cron_progress" not in disabled:
+            disabled = [*disabled, "cron_progress"]
+    return enabled, disabled
+
+
 # Valid delivery platforms — used to validate user-supplied platform names
 # in cron delivery targets, preventing env var enumeration via crafted names.
 _KNOWN_DELIVERY_PLATFORMS = frozenset({
@@ -155,6 +183,13 @@ _LEGACY_HOME_TARGET_ENV_VARS = {
 
 from cron.jobs import get_due_jobs, is_silent_response, mark_job_run, save_job_output, advance_next_run
 from cron.outcomes import declared_outcome, record_run, reliability_enabled, unverified_outcome
+from cron.progress import (
+    progress_enabled,
+    prune_receipts,
+    read_receipt,
+    receipt_summary,
+    run_context,
+)
 
 # Sentinel: when a cron agent has nothing new to report, it can start its
 # response with this marker to suppress delivery.  Output is still saved
@@ -2056,6 +2091,10 @@ def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
     # agent, tool and execute_code RPC threads all copy this context, and local
     # terminal subprocesses get the flag through their env (environments/local).
     _cron_session_token = _VAR_MAP["JANUS_CRON_SESSION"].set("1")
+    # Reliability engine: the run the cron_progress tool records into.
+    _progress_ctx = contextlib.ExitStack()
+    if job.get("_cron_run_id"):
+        _progress_ctx.enter_context(run_context(job["id"], job["_cron_run_id"]))
 
     # Cron execution is an internal scheduler context, not a live inbound
     # gateway message. Do not seed JANUS_SESSION_* contextvars from the
@@ -2282,6 +2321,7 @@ def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
                 job_id, _mcp_exc,
             )
 
+        _cron_enabled, _cron_disabled = _cron_toolsets(job, _cfg)
         agent = AIAgent(
             model=model,
             api_key=runtime.get("api_key"),
@@ -2300,8 +2340,8 @@ def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
             providers_order=pr.get("order"),
             provider_sort=pr.get("sort"),
             openrouter_min_coding_score=(_cfg.get("openrouter") or {}).get("min_coding_score"),
-            enabled_toolsets=_resolve_cron_enabled_toolsets(job, _cfg),
-            disabled_toolsets=_resolve_cron_disabled_toolsets(_cfg),
+            enabled_toolsets=_cron_enabled,
+            disabled_toolsets=_cron_disabled,
             quiet_mode=True,
             # Cron jobs should always inherit the user's SOUL.md identity from
             # JANUS_HOME. When a workdir is configured, also inject project
@@ -2492,6 +2532,7 @@ def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
             _VAR_MAP[_var_name].set("")
         _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
         _VAR_MAP["JANUS_CRON_SESSION"].reset(_cron_session_token)
+        _progress_ctx.close()
         if _session_db:
             # Title the cron session from the job (name → short prompt → id) so
             # sidebars/history show a meaningful label instead of the injected
@@ -2631,11 +2672,13 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
             )
 
         def _record_history(job_id, started_at, outcome, success, error,
-                            delivery_error=None, output_file=None):
+                            delivery_error=None, output_file=None, *,
+                            run_id=None, with_receipt=False):
             """Append one run to the job's history; never breaks the tick."""
             try:
-                record_run(job_id, {
-                    "run_id": uuid.uuid4().hex[:12],
+                run_id = run_id or uuid.uuid4().hex[:12]
+                entry = {
+                    "run_id": run_id,
                     "started_at": started_at,
                     "finished_at": _janus_now().isoformat(),
                     "attempt": 1,
@@ -2646,7 +2689,12 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                         str(delivery_error)[:500] if delivery_error else None
                     ),
                     "output_file": Path(output_file).name if output_file else None,
-                })
+                }
+                if with_receipt:
+                    entry.update(receipt_summary(read_receipt(job_id, run_id)))
+                record_run(job_id, entry)
+                if with_receipt:
+                    prune_receipts(job_id)
             except Exception as he:
                 logger.warning("Could not record run history for job %s: %s", job_id, he)
 
@@ -2654,16 +2702,22 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
             """Run one due job end-to-end: execute, save, deliver, mark."""
             started_at = _janus_now().isoformat()
             try:
-                reliability_on = reliability_enabled(load_config() or {})
+                _rcfg = load_config() or {}
+                reliability_on = reliability_enabled(_rcfg)
+                with_receipt = reliability_on and progress_enabled(job, _rcfg)
             except Exception:
-                reliability_on = False
+                reliability_on = with_receipt = False
+            run_id = uuid.uuid4().hex[:12]
             _tell_if_sandbox_lapsed(job, adapters, loop)
             try:
-                # The stored job is never changed: the note rides on a copy,
+                # The stored job is never changed: these notes ride on a copy,
                 # which also reaches a job that runs in its own process.
-                success, output, final_response, error = run_job(
-                    {**job, "_outcome_markers": True} if reliability_on else job
-                )
+                run_target = job
+                if reliability_on:
+                    run_target = {**job, "_outcome_markers": True}
+                    if with_receipt:
+                        run_target["_cron_run_id"] = run_id
+                success, output, final_response, error = run_job(run_target)
 
                 output_file = save_job_output(job["id"], output)
                 if verbose:
@@ -2704,7 +2758,8 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                     mark_job_run(job["id"], success, error,
                                  delivery_error=delivery_error, outcome=outcome)
                     _record_history(job["id"], started_at, outcome, success, error,
-                                    delivery_error, output_file)
+                                    delivery_error, output_file,
+                                    run_id=run_id, with_receipt=with_receipt)
                 else:
                     mark_job_run(job["id"], success, error, delivery_error=delivery_error)
                 try:
@@ -2723,7 +2778,8 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                 logger.error("Error processing job %s: %s", job['id'], e)
                 if reliability_on:
                     mark_job_run(job["id"], False, str(e), outcome="failed")
-                    _record_history(job["id"], started_at, "failed", False, str(e))
+                    _record_history(job["id"], started_at, "failed", False, str(e),
+                                    run_id=run_id, with_receipt=with_receipt)
                 else:
                     mark_job_run(job["id"], False, str(e))
                 try:

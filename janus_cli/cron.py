@@ -194,6 +194,13 @@ def cron_runs(args) -> int:
         error = run.get("error")
         if error:
             print(color(f"      {str(error)[:120]}", Colors.DIM))
+        steps = run.get("steps_done")
+        if isinstance(steps, list) and steps:
+            print(f"      Steps: {', '.join(str(s) for s in steps)}")
+        declared = run.get("declared")
+        if isinstance(declared, dict) and declared.get("status"):
+            reason = str(declared.get("reason") or "")[:120]
+            print(f"      Declared: {declared['status']} — {reason}")
     print()
     return 0
 
