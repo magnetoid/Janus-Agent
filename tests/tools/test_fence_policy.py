@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tools.environments.fence import FenceError, FencePolicy, policy_from_config
+from tools.environments.fence import FenceError, FencePolicy, JobRef, entry_state, policy_from_config
 
 _REPO = Path(__file__).resolve().parents[2]
 
@@ -43,7 +43,7 @@ def test_unattended_scope_leaves_people_alone(home):
     ({"mode": True}, "mode"),
     ({"mode": "report"}, "not available"),
     ({"mode": "enforce", "scope": "cron"}, "scope"),
-    ({"mode": "enforce", "jobs": {"a": {}}}, "not available"),
+    ({"mode": "enforce", "jobs": ["a"]}, "jobs"),
     ({"mode": "enforce", "write_roots": "~/Work"}, "write_roots"),
     ({"mode": "enforce", "write_roots": ["relative/dir"]}, "write_roots"),
     ({"mode": "enforce", "write_roots": [None]}, "write_roots"),
@@ -141,3 +141,70 @@ def test_sandbox_declared_identically_in_both_loaders():
         if isinstance(key, ast.Constant) and key.value == "sandbox"
     ]
     assert found == [declared]
+
+
+# ── settings for one job ─────────────────────────────────────────────────
+
+A = JobRef("a", "f1")
+
+
+def for_job(entry, job=A, **general):
+    general.setdefault("mode", "enforce")
+    general = {"write_roots": ["/w/x"], "apple_events": ["com.x"], **general}
+    return policy_from_config(cfg(**general, jobs={"a": entry}), unattended=True, job=job)
+
+
+def test_approved_entry_adds_to_the_general_lists():
+    policy = for_job({"write_roots": ["/w/a"], "apple_events": ["com.a"], "approved": "f1"})
+    assert policy.write_roots == ("/w/x", "/w/a") and policy.apple_events == ("com.x", "com.a")
+
+
+@pytest.mark.parametrize("off", ["off", False])  # YAML reads a bare off as False
+def test_approved_off_gives_no_policy(off):
+    assert for_job({"mode": off, "approved": "f1"}) is None
+
+
+@pytest.mark.parametrize("job", [JobRef("b", "f1"), None])
+def test_an_entry_is_for_its_own_job(job):
+    assert for_job({"mode": "off", "write_roots": ["/w/a"], "approved": "f1"}, job) == for_job({}, job)
+
+
+@pytest.mark.parametrize("approved, now", [("f1", "f2"), ("f1", None), (None, "f1"), (None, None)])
+def test_lapsed_entry_opens_nothing(approved, now):
+    entry = {"mode": "off", "write_roots": ["/w/a"], "apple_events": ["com.a"]}
+    if approved:
+        entry["approved"] = approved
+    assert for_job(entry, JobRef("a", now)) == for_job({})
+
+
+@pytest.mark.parametrize("now", ["f1", "f2", None])
+@pytest.mark.parametrize("general", ["off", False, None])
+def test_enforce_in_an_entry_always_counts(now, general):
+    """Else an agent could leave the sandbox by changing its own job."""
+    policy = for_job({"mode": "enforce", "write_roots": ["/w/a"], "approved": "f1"},
+                     JobRef("a", now), mode=general)
+    assert policy.write_roots == (("/w/x", "/w/a") if now == "f1" else ("/w/x",))
+    assert for_job({"mode": "enforce", "approved": "f1"}, JobRef("b", "f1"), mode=general) is None
+
+
+@pytest.mark.parametrize("bad", [
+    {"mode": "report"}, {"mode": "of"}, {"mode": True}, {"roots": []}, {"write_roots": ["~"]},
+    {"write_roots": "/w/a"}, {"apple_events": ["x y"]}, {"approved": 3}, "off", None])
+@pytest.mark.parametrize("job", [A, JobRef("b", "f1"), None])
+@pytest.mark.parametrize("general", ["enforce", "off"])
+def test_a_bad_entry_refuses_every_run(bad, job, general):
+    with pytest.raises(FenceError, match=r"terminal\.sandbox\.jobs\.a"):
+        for_job(bad, job, mode=general)
+
+
+@pytest.mark.parametrize("jobs", [["a"], "a"])
+def test_jobs_must_be_a_group(jobs):
+    with pytest.raises(FenceError, match=r"terminal\.sandbox\.jobs"):
+        policy_from_config(cfg(mode="off", jobs=jobs), unattended=True)
+
+
+def test_state_of_an_entry():
+    config = cfg(jobs={"a": {"approved": "f1"}})
+    assert entry_state(config, A) == "approved"
+    assert entry_state(config, JobRef("a", "f2")) == entry_state(config, JobRef("a", None)) == "lapsed"
+    assert entry_state(config, JobRef("b", "f1")) is entry_state({}, A) is None

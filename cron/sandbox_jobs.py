@@ -1,0 +1,139 @@
+"""What the owner approved about one cron job's sandbox settings.
+
+An entry under ``terminal.sandbox.jobs`` counts only for the job as the owner saw
+it. The agent can edit jobs, skills and scripts, so the entry stores a
+fingerprint of all of them; ``tools.environments.fence`` compares it.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+from typing import Any, Iterator, Mapping, Optional
+
+from tools.environments.fence import JobRef, has_entry
+
+_FIELDS = ("prompt", "workdir", "profile", "script")
+
+
+class _Unknown(Exception):
+    """Part of the job cannot be found or read, so nobody can approve it."""
+
+
+def _tree(folder: Path) -> Iterator[Path]:
+    for path in sorted(folder.rglob("*")):
+        if "__pycache__" in path.relative_to(folder).parts:
+            continue
+        if path.is_symlink() and path.is_dir():
+            raise _Unknown(f"{path} leads to another folder")
+        if path.is_file():
+            yield path
+
+
+def script_files(job: Mapping[str, Any], home: Path) -> list[Path]:
+    """The job's script and every file of the scripts folder it names, also through another."""
+    name = str(job.get("script") or "").strip()
+    if not name:
+        return []
+    folder = (home / "scripts").resolve()
+    script = (folder / Path(name).expanduser()).resolve()
+    if not script.is_file() or folder not in script.parents:
+        raise _Unknown(f"the script {name} is not in {folder}")
+    others = [p for p in _tree(folder) if p.resolve() != script]
+    found = [script]
+    for path in found:  # grows while it is read
+        text = path.read_bytes().decode("utf-8", "ignore")
+        for other in list(others):
+            if re.search(rf"(?<!\w){re.escape(other.stem)}(?!\w)", text):
+                found.append(other)
+                others.remove(other)
+    return found
+
+
+def _skill_files(name: str) -> list[Path]:
+    """All files of a skill. Looked up as ``skill_view`` does, which refuses a double."""
+    from agent.skill_utils import get_all_skills_dirs, iter_skill_index_files
+
+    if Path(name).is_absolute() or ".." in Path(name).parts:
+        raise _Unknown(f"the skill {name} has a path that leaves the skills folder")
+    found: dict[Path, Path] = {}
+    for base in map(Path, get_all_skills_dirs()):
+        if not base.is_dir():
+            continue
+        for index in iter_skill_index_files(base, "SKILL.md"):
+            if name in (index.parent.name, index.parent.relative_to(base).as_posix()):
+                found[index.resolve()] = index.parent
+        for flat in base.rglob(f"{Path(name).name}.md"):
+            inside = flat.relative_to(base)
+            if any((base / d / "SKILL.md").exists() for d in inside.parents):
+                continue  # another skill's own file
+            if name in (flat.stem, inside.with_suffix("").as_posix()):
+                found.setdefault(flat.resolve(), flat)
+    if len(found) != 1:
+        raise _Unknown(f"the skill {name} was {'found more than once' if found else 'not found'}")
+    place = next(iter(found.values()))
+    return list(_tree(place)) if place.is_dir() else [place]
+
+
+def _listed_files(name: str) -> list[Path]:
+    """Files of a skill, or of a bundle and all its skills."""
+    from agent.skill_bundles import _iter_bundle_files, _load_bundle_file, _slugify
+
+    files = []
+    for path in _iter_bundle_files():
+        bundle = _load_bundle_file(path)
+        if bundle and _slugify(str(bundle.get("name") or "")) == _slugify(name.lstrip("/")):
+            files.append(path)
+            for member in bundle.get("skills") or ():
+                files += _skill_files(str(member).strip())
+    return files or _skill_files(name)
+
+
+def describe(job: Mapping[str, Any], home: Path) -> tuple[Optional[str], str]:
+    """The job's fingerprint, or ``None`` and what stands in the way.
+
+    ``home`` is the Janus home the job runs under. Everything the agent could
+    change to make an approved job do something else is part of it.
+    """
+    from cron.jobs import _normalize_skill_list
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+
+    token = set_janus_home_override(str(home))
+    try:
+        skills = _normalize_skill_list(job.get("skill"), job.get("skills"))
+        files = [(str(p), hashlib.sha256(p.read_bytes()).hexdigest())
+                 for paths in (script_files(job, home), *(_listed_files(s) for s in skills))
+                 for p in paths]
+    except _Unknown as exc:
+        return None, str(exc)
+    except OSError as exc:
+        return None, f"a file of the job cannot be read ({exc})"
+    finally:
+        reset_janus_home_override(token)
+    seen = {name: str(job.get(name) or "") for name in _FIELDS}
+    text = json.dumps({**seen, "no_agent": bool(job.get("no_agent")), "skills": skills,
+                       "context_from": job.get("context_from") or None, "files": files},
+                      sort_keys=True, default=str)
+    return hashlib.sha256(text.encode("utf-8")).hexdigest(), ""
+
+
+def job_ref(job: Mapping[str, Any], home: Path) -> JobRef:
+    return JobRef(str(job["id"]), describe(job, home)[0])
+
+
+def ref_if_listed(job: Mapping[str, Any], home: Path) -> Optional[JobRef]:
+    """``job_ref`` when the settings of this process or of *home* have an entry for it.
+
+    Without one the job's files need not be read.
+    """
+    from janus_cli.config import load_config
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+
+    configs = [load_config()]
+    token = set_janus_home_override(str(home))
+    try:
+        configs.append(load_config())
+    finally:
+        reset_janus_home_override(token)
+    return job_ref(job, home) if any(has_entry(c, str(job["id"])) for c in configs) else None

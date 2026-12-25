@@ -32,11 +32,23 @@ JANUS_READABLE = JANUS_WRITABLE + (
 )
 
 _SETTINGS = frozenset({"mode", "scope", "write_roots", "read_deny", "apple_events", "jobs"})
+_JOB_SETTINGS = frozenset({"mode", "write_roots", "apple_events", "approved"})
+# What a run carries when the owner took its job out of the sandbox. Not "": that
+# means nobody decided, and ``scope: all`` would then decide.
+EXEMPT = "off"
 _BUNDLE_ID = re.compile(r"[A-Za-z0-9.-]+")
 
 
 class FenceError(RuntimeError):
     """The fence cannot be applied, so the command must not run."""
+
+
+@dataclass(frozen=True)
+class JobRef:
+    """A cron job as it is now; no fingerprint when part of it cannot be found."""
+
+    id: str
+    fingerprint: Optional[str]
 
 
 @dataclass(frozen=True)
@@ -125,20 +137,23 @@ def _too_wide(path: str, janus_homes: Iterable[str]) -> bool:
         is_inside(home, path) or is_inside(path, home) for home in janus_homes)
 
 
-def _texts(section: Mapping[str, Any], name: str) -> list[str]:
+_WHERE = "terminal.sandbox"
+
+
+def _texts(section: Mapping[str, Any], name: str, where: str = _WHERE) -> list[str]:
     value = section.get(name)
     if value is None:
         return []
     if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) and v.strip() for v in value):
-        raise FenceError(f"terminal.sandbox.{name} must be a list of texts")
+        raise FenceError(f"{where}.{name} must be a list of texts")
     return [v.strip() for v in value]
 
 
-def _paths(section: Mapping[str, Any], name: str) -> list[str]:
-    paths = [os.path.expanduser(v) for v in _texts(section, name)]
+def _paths(section: Mapping[str, Any], name: str, where: str = _WHERE) -> list[str]:
+    paths = [os.path.expanduser(v) for v in _texts(section, name, where)]
     for path in paths:
         if not os.path.isabs(path):
-            raise FenceError(f"terminal.sandbox.{name}: {path!r} must start with / or ~")
+            raise FenceError(f"{where}.{name}: {path!r} must start with / or ~")
     if name == "write_roots":
         # One inside another adds nothing, and a command could turn it into a link.
         plain = [os.path.normpath(path) for path in paths]
@@ -146,16 +161,105 @@ def _paths(section: Mapping[str, Any], name: str) -> list[str]:
     return [os.path.realpath(path) for path in paths]
 
 
+def _roots(section: Mapping[str, Any], homes: Iterable[str], where: str = _WHERE) -> list[str]:
+    roots = _paths(section, "write_roots", where)
+    for root in roots:
+        if _too_wide(root, homes):
+            raise FenceError(f"{where}.write_roots: {root!r} is too wide or inside the Janus home")
+    return roots
+
+
+def _apps(section: Mapping[str, Any], where: str = _WHERE) -> list[str]:
+    apps = _texts(section, "apple_events", where)
+    for app in apps:
+        if not _BUNDLE_ID.fullmatch(app):
+            raise FenceError(f"{where}.apple_events: {app!r} is not an app id")
+    return apps
+
+
+def _enforced(section: Mapping[str, Any], where: str = _WHERE) -> Optional[bool]:
+    """Whether ``mode`` asks for the fence; ``None`` when it is not set."""
+    mode = section.get("mode")
+    if mode is None:
+        return None
+    if mode is False or mode == "off":  # YAML reads a bare ``off`` as False
+        return False
+    if mode == "report":
+        raise FenceError(f"{where}.mode: report is not available in this version")
+    if mode != "enforce":
+        raise FenceError(f"{where}.mode: {mode!r} is unknown (off or enforce)")
+    return True
+
+
+@dataclass(frozen=True)
+class _JobEntry:
+    enforced: Optional[bool]
+    write_roots: list[str]
+    apple_events: list[str]
+    approved: Optional[str]
+
+
+def _job_entries(section: Mapping[str, Any], homes: Iterable[str]) -> dict[str, _JobEntry]:
+    """``terminal.sandbox.jobs``, checked. A mistake in one entry refuses every run."""
+    jobs = section.get("jobs")
+    if jobs is None:
+        return {}
+    if not isinstance(jobs, Mapping):
+        raise FenceError("terminal.sandbox.jobs must be a group of jobs")
+    entries = {}
+    for job_id, entry in jobs.items():
+        where = f"{_WHERE}.jobs.{job_id}"
+        if not isinstance(entry, Mapping):
+            raise FenceError(f"{where} must be a group of settings")
+        unknown = sorted(set(map(str, entry)) - _JOB_SETTINGS)
+        if unknown:
+            raise FenceError(f"{where}: unknown setting {', '.join(unknown)}")
+        approved = entry.get("approved")
+        if approved is not None and not isinstance(approved, str):
+            raise FenceError(f"{where}.approved must be a text")
+        entries[str(job_id)] = _JobEntry(
+            _enforced(entry, where), _roots(entry, homes, where), _apps(entry, where), approved)
+    return entries
+
+
+def _counts(entry: _JobEntry, job: JobRef) -> bool:
+    """Whether the job is still the one the owner approved."""
+    return bool(entry.approved) and entry.approved == job.fingerprint
+
+
+def has_entry(config: Optional[Mapping[str, Any]], job_id: str) -> bool:
+    """Whether the settings mention the job, without checking them."""
+    terminal = (config or {}).get("terminal")
+    section = terminal.get("sandbox") if isinstance(terminal, Mapping) else None
+    jobs = section.get("jobs") if isinstance(section, Mapping) else None
+    return isinstance(jobs, Mapping) and job_id in map(str, jobs)
+
+
+def entry_state(config: Optional[Mapping[str, Any]], job: JobRef) -> Optional[str]:
+    """"approved", "lapsed", or ``None`` when the job has no entry."""
+    terminal = (config or {}).get("terminal")
+    section = terminal.get("sandbox") if isinstance(terminal, Mapping) else None
+    entry = _job_entries(section, _janus_homes()).get(job.id) if isinstance(section, Mapping) else None
+    if entry is None:
+        return None
+    return "approved" if _counts(entry, job) else "lapsed"
+
+
 def policy_from_config(
     config: Optional[Mapping[str, Any]],
     *,
     unattended: bool,
     start_dir: Optional[str] = None,
+    job: Optional[JobRef] = None,
 ) -> Optional[FencePolicy]:
     """The policy for a run, or ``None`` when it is not fenced.
 
     ``start_dir`` counts only for a run a person started: a cron job's folder can
     be changed by the agent, so it must lie inside ``write_roots``.
+
+    An entry for *job* counts as a whole only while the job is what the owner
+    approved. After a change it opens nothing, but its ``mode: enforce`` stays:
+    otherwise an agent could leave the fence by changing its own job.
     """
     terminal = (config or {}).get("terminal")
     for name, value in terminal.items() if isinstance(terminal, Mapping) else ():
@@ -171,31 +275,25 @@ def policy_from_config(
     unknown = sorted(set(map(str, section)) - _SETTINGS)
     if unknown:
         raise FenceError(f"terminal.sandbox: unknown setting {', '.join(unknown)}")
-    # YAML reads a bare ``off`` as False.
-    mode = section.get("mode")
-    if mode is None or mode is False or mode == "off":
+    homes = _janus_homes()
+    enforced = _enforced(section)
+    entries = _job_entries(section, homes)
+    entry = entries.get(job.id) if job else None
+    approved = entry is not None and job is not None and _counts(entry, job)
+    if entry is not None and (approved or entry.enforced) and entry.enforced is not None:
+        enforced = entry.enforced
+    if not enforced:
         return None
-    if mode == "report":
-        raise FenceError("terminal.sandbox.mode: report is not available in this version")
-    if mode != "enforce":
-        raise FenceError(f"terminal.sandbox.mode: {mode!r} is unknown (off or enforce)")
-    if section.get("jobs"):
-        raise FenceError("terminal.sandbox.jobs is not available in this version")
     scope = section.get("scope") or "unattended"
     if scope not in ("unattended", "all"):
         raise FenceError(f"terminal.sandbox.scope: {scope!r} is unknown (unattended or all)")
 
-    homes = _janus_homes()
-    roots = _paths(section, "write_roots")
-    for root in roots:
-        if _too_wide(root, homes):
-            raise FenceError(
-                f"terminal.sandbox.write_roots: {root!r} is too wide or inside the Janus home")
+    roots = _roots(section, homes)
     read_deny = _paths(section, "read_deny")
-    apps = _texts(section, "apple_events")
-    for app in apps:
-        if not _BUNDLE_ID.fullmatch(app):
-            raise FenceError(f"terminal.sandbox.apple_events: {app!r} is not an app id")
+    apps = _apps(section)
+    if approved and entry is not None:
+        roots += entry.write_roots
+        apps += entry.apple_events
 
     if not unattended:
         if scope != "all":
@@ -216,21 +314,26 @@ def unattended_value(
     *configs: Optional[Mapping[str, Any]],
     own_folders: Iterable[str] = (),
     git_dirs: Iterable[str] = (),
+    job: Optional[JobRef] = None,
 ) -> str:
-    """``JANUS_TERMINAL_SANDBOX`` for an unattended run: a policy's JSON, or "".
+    """``JANUS_TERMINAL_SANDBOX`` for an unattended run: a policy's JSON, "" or ``EXEMPT``.
 
     With several configurations, or a policy this process inherited, the run gets
     only what all of them that ask for a fence allow. Raises ``FenceError``.
     """
-    policies = [policy_from_config(config, unattended=True) for config in configs]
+    policies = [policy_from_config(config, unattended=True, job=job) for config in configs]
     inherited = os.environ.get("JANUS_TERMINAL_SANDBOX", "")
-    if inherited:
+    if inherited not in ("", EXEMPT):
         policies.append(FencePolicy.from_json(inherited))
     result: Optional[FencePolicy] = None
     for policy in policies:
         if policy is not None:
             result = policy if result is None else result.stricter(policy)
-    return "" if result is None else result.with_folders(own_folders, git_dirs).to_json()
+    if result is not None:
+        return result.with_folders(own_folders, git_dirs).to_json()
+    taken_out = job is not None and any(
+        policy_from_config(config, unattended=True) is not None for config in configs)
+    return EXEMPT if taken_out or inherited == EXEMPT else ""
 
 
 def value_for_run(
@@ -238,6 +341,7 @@ def value_for_run(
     *,
     own_folders: Iterable[str] = (),
     git_dirs: Iterable[str] = (),
+    job: Optional[JobRef] = None,
 ) -> str:
     """``unattended_value`` for this process's settings and those of *janus_home*."""
     from janus_cli.config import get_config_path, load_config
@@ -253,8 +357,9 @@ def value_for_run(
             loaded.append(load())
         finally:
             reset_janus_home_override(token)
-    value = unattended_value(*(c for c, _ in loaded), own_folders=own_folders, git_dirs=git_dirs)
-    if not value:
+    value = unattended_value(
+        *(c for c, _ in loaded), own_folders=own_folders, git_dirs=git_dirs, job=job)
+    if value in ("", EXEMPT):
         for _, path in loaded:
             _refuse_unreadable(path)
     return value
@@ -306,6 +411,8 @@ def host_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
 
     overrides = _task_env_overrides.get(task_id or "", {})
     carried = get_session_env("JANUS_TERMINAL_SANDBOX", "")
+    if carried == EXEMPT:
+        return None
     if carried:
         policy: Optional[FencePolicy] = FencePolicy.from_json(carried)
     else:
@@ -330,21 +437,6 @@ def host_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     if policy is not None and own:
         policy = policy.with_folders(own.get("folders", ()), own.get("git_dirs", ()))
     return policy
-
-
-def refusal(what: str) -> Optional[str]:
-    """Why *what* must not run now, or ``None``.
-
-    For paths not fenced yet. They run on this machine also when the terminal
-    backend is Docker or the like, so the backend does not matter here.
-    """
-    try:
-        if host_policy() is None:
-            return None
-    except FenceError as exc:
-        return f"{what} not run: the terminal sandbox could not be applied: {exc}"
-    return (f"{what} not run: terminal.sandbox is on and does not cover it in this version. "
-            "Use the terminal tool instead, or ask the owner to change the setting.")
 
 
 @contextmanager

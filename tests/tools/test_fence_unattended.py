@@ -1,4 +1,4 @@
-"""Cron, kanban and TTY-less one-shots carry the policy; uncovered paths are refused."""
+"""Cron, kanban and TTY-less one-shots carry the policy; their scripts run under it."""
 import argparse
 import json
 import subprocess
@@ -128,12 +128,26 @@ def test_bad_setting_fails_the_job_before_anything_runs(configure, monkeypatch, 
     assert ok is False and "terminal.sandbox.mode" in error
 
 
+@pytest.mark.parametrize("backend", ["local", "docker"])
 @pytest.mark.parametrize("no_agent", [True, False])
-def test_job_with_script_is_refused_under_enforce(configure, monkeypatch, no_agent):
+def test_job_script_runs_under_the_policy(configure, monkeypatch, no_agent, backend):
+    """It runs on this machine, whatever the terminal backend is."""
+    configure(on("/w/a"))
+    monkeypatch.setattr("tools.environments.headless.resolve_headless_backend", lambda c: backend)
+    seen = []
+    monkeypatch.setattr(sched, "_run_job_script",
+                        lambda *a, **kw: seen.append(fence.host_policy()) or (True, "data"))
+    ok, _doc, final, _error = run({**JOB, "script": "s.py", "no_agent": no_agent})
+    assert ok is True and seen[0].write_roots == ("/w/a",)
+    if no_agent:
+        assert final == "data"
+
+
+def test_blocked_script_fails_the_job(configure, monkeypatch):
     configure(ON)
-    monkeypatch.setattr(sched, "_run_job_script", lambda *a, **kw: pytest.fail("script ran"))
-    ok, _doc, _final, error = run({**JOB, "script": "s.py", "no_agent": no_agent})
-    assert ok is False and "terminal.sandbox" in error
+    monkeypatch.setattr(sched, "_run_job_script", lambda *a, **kw: (False, "sandbox stopped it"))
+    ok, _doc, final, error = run({**JOB, "script": "s.py", "no_agent": True})
+    assert ok is False and "sandbox stopped it" in error and "sandbox stopped it" in final
 
 
 def test_docker_backend_needs_no_fence(configure, monkeypatch):
@@ -142,16 +156,6 @@ def test_docker_backend_needs_no_fence(configure, monkeypatch):
     seen = []
     assert run(JOB, probing_agent(seen))[0] is True
     assert seen == [None]
-
-
-@pytest.mark.parametrize("no_agent", [True, False])
-def test_script_is_refused_with_docker_too(configure, monkeypatch, no_agent):
-    """The script runs on this machine, whatever the terminal backend is."""
-    configure(ON)
-    monkeypatch.setattr("tools.environments.headless.resolve_headless_backend", lambda c: "docker")
-    monkeypatch.setattr(sched, "_run_job_script", lambda *a, **kw: pytest.fail("script ran"))
-    ok, _doc, _final, error = run({**JOB, "script": "s.py", "no_agent": no_agent})
-    assert ok is False and "terminal.sandbox" in error
 
 
 def test_job_in_its_own_process_gets_the_schedulers_policy(configure, monkeypatch, tmp_path):
@@ -307,14 +311,6 @@ def test_kanban_worker_does_not_start_on_bad_setting(configure, board):
 # ── not covered yet ──────────────────────────────────────────────────────
 
 
-@pytest.fixture
-def carried():
-    var = _VAR_MAP["JANUS_TERMINAL_SANDBOX"]
-    token = var.set(FencePolicy().to_json())
-    yield
-    var.reset(token)
-
-
 @pytest.mark.parametrize("scope, refused", [("scope: all", True), ("scope all", True),
                                             ("scope: unattended", False)])
 def test_chat_with_an_unreadable_config(configure, tmp_path, monkeypatch, scope, refused):
@@ -331,10 +327,9 @@ def test_chat_with_an_unreadable_config(configure, tmp_path, monkeypatch, scope,
         assert fence.active_policy() is None
 
 
-def test_both_run_when_off(configure):
+def test_snippets_run_when_off(configure):
     from agent.skill_preprocessing import run_inline_shell
 
-    assert fence.refusal("execute_code") is None
     assert run_inline_shell("echo hi", None, 5) == "hi"
 
 
@@ -361,3 +356,106 @@ def test_background_review_keeps_the_policy(configure, monkeypatch, fenced):
         var.reset(token)
     assert done.wait(10)
     assert seen == [FencePolicy() if fenced else None]
+
+
+# ── a job the owner took out ─────────────────────────────────────────────
+
+
+@pytest.fixture
+def approved(monkeypatch):
+    """The job's fingerprint is always f1."""
+    monkeypatch.setattr("cron.sandbox_jobs.describe", lambda job, home: ("f1", ""))
+
+
+def exempting(**general):
+    return {"terminal": {"sandbox": {"mode": "enforce", **general,
+                                     "jobs": {"j1": {"mode": "off", "approved": "f1"}}}}}
+
+
+REF = fence.JobRef("j1", "f1")
+
+
+@pytest.mark.parametrize("scope", ["unattended", "all"])
+def test_exempt_job_carries_a_word(configure, approved, scope):
+    configure(exempting(scope=scope))
+    assert fence.value_for_run(job=REF) == fence.EXEMPT
+    seen = []
+    assert run(JOB, probing_agent(seen))[0] is True
+    assert seen == [None]
+    seen.clear()
+    run({**JOB, "id": "j2"}, probing_agent(seen))
+    assert seen[0] is not None
+
+
+def test_nothing_is_carried_when_nobody_asked_for_a_fence():
+    assert fence.unattended_value({}, job=REF) == ""
+    off = exempting()
+    off["terminal"]["sandbox"]["mode"] = "off"
+    assert fence.unattended_value(off, job=REF) == ""
+
+
+def test_inherited_policy_beats_an_exemption(monkeypatch):
+    monkeypatch.setenv("JANUS_TERMINAL_SANDBOX", fence.unattended_value(on("/w/a")))
+    assert FencePolicy.from_json(fence.unattended_value(exempting(), job=REF)).write_roots == ("/w/a",)
+
+
+def test_the_other_configuration_beats_an_exemption():
+    for pair in ((exempting(), on("/w/a")), (on("/w/a"), exempting())):
+        assert FencePolicy.from_json(fence.unattended_value(*pair, job=REF)).write_roots == ("/w/a",)
+
+
+def test_exemption_is_inherited_but_not_by_a_fenced_run(monkeypatch):
+    monkeypatch.setenv("JANUS_TERMINAL_SANDBOX", fence.EXEMPT)
+    assert fence.unattended_value({}) == fence.EXEMPT
+    assert FencePolicy.from_json(fence.unattended_value(on("/w/a"))).write_roots == ("/w/a",)
+
+
+def test_exempt_job_is_refused_with_an_unreadable_config(configure, monkeypatch, tmp_path):
+    configure(exempting())
+    config = tmp_path / "config.yaml"
+    config.write_text("terminal:\n  sandbox:\n    mode: enforce\n  broken: [\n", encoding="utf-8")
+    monkeypatch.setattr("janus_cli.config.get_config_path", lambda: config)
+    with pytest.raises(FenceError, match="cannot be read"):
+        fence.value_for_run(job=REF)
+
+
+def test_own_process_gets_the_exemption_and_hides_its_keys(configure, approved, monkeypatch, tmp_path):
+    configure(exempting())
+    monkeypatch.setenv("SOME_API_KEY", "k-123")
+    seen = {}
+
+    def popen(*a, env=None, **kw):
+        seen.update(env)
+        raise OSError("stop here")
+
+    monkeypatch.setattr(sched.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        sched._run_job_in_own_process(JOB, tmp_path)
+    assert seen["JANUS_TERMINAL_SANDBOX"] == fence.EXEMPT and "k-123" not in seen.values()
+
+
+def test_job_is_read_in_the_home_it_runs_under(configure, monkeypatch, tmp_path):
+    configure(exempting())
+    homes = []
+    monkeypatch.setattr("cron.sandbox_jobs.describe", lambda job, home: homes.append(home) or ("f1", ""))
+    monkeypatch.setattr(sched.subprocess, "Popen", lambda *a, **kw: (_ for _ in ()).throw(OSError()))
+    with pytest.raises(OSError):
+        sched._run_job_in_own_process(JOB, tmp_path)
+    run(JOB)
+    assert homes == [tmp_path, sched._get_janus_home()]
+
+
+def test_jobs_are_not_read_without_the_setting(configure, monkeypatch):
+    monkeypatch.setattr("cron.sandbox_jobs.describe", lambda *a: pytest.fail("read"))
+    assert run(JOB)[0] is True
+
+
+@pytest.mark.parametrize("command", ["run", "tick"])
+def test_cron_command_leaves_the_decision_to_each_job(configure, monkeypatch, command):
+    configure(exempting())
+    monkeypatch.setattr(cli_main.os, "environ", dict(cli_main.os.environ))
+    cli_main._apply_headless_terminal_backend(argparse.Namespace(command="cron", cron_command=command))
+    assert "JANUS_TERMINAL_SANDBOX" not in cli_main.os.environ
+    configure(BAD)
+    with pytest.raises(SystemExit):
+        cli_main._apply_headless_terminal_backend(argparse.Namespace(command="cron", cron_command=command))

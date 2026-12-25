@@ -285,11 +285,13 @@ _PROFILE_JOB_OUTPUT_TAIL = 2000
 _JOB_RESULT_POLL_S = 0.1
 
 
-def _sandbox_value(janus_home: Optional[Path] = None) -> str:
-    """``JANUS_TERMINAL_SANDBOX`` for a job of this scheduler. Raises ``FenceError``."""
+def _sandbox_value(job: dict, janus_home: Optional[Path] = None) -> str:
+    """``JANUS_TERMINAL_SANDBOX`` for *job*. Raises ``FenceError``."""
+    from cron.sandbox_jobs import ref_if_listed
     from tools.environments.fence import value_for_run
 
-    return value_for_run(str(janus_home) if janus_home else None)
+    ref = ref_if_listed(job, janus_home or _get_janus_home())
+    return value_for_run(str(janus_home) if janus_home else None, job=ref)
 
 
 def _child_env(env: dict):
@@ -318,7 +320,7 @@ def _run_job_in_own_process(
 
     env = dict(os.environ)
     env["JANUS_HOME"] = str(janus_home)
-    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value(janus_home)
+    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value(job, janus_home)
     popen_kwargs: dict = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
     tmp = Path(tempfile.mkdtemp(prefix="janus-cron-"))
     result_path = tmp / "result.json"
@@ -1310,9 +1312,11 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
     except Exception:
         pass
 
+    from tools.environments.fence import FenceError, blocked_hint, host_policy, run_as_current
+
     try:
         popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
-        result = subprocess.run(
+        result = run_as_current(
             argv,
             capture_output=True,
             text=True,
@@ -1324,8 +1328,10 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
         stdout = (result.stdout or "").strip()
         stderr = (result.stderr or "").strip()
 
-        from agent.script_runs import record as record_script_run
-        record_script_run(path, result.returncode, stderr)
+        hint = blocked_hint(host_policy(), stderr + stdout, result.returncode)
+        if not hint:  # else the sandbox failed, not the script
+            from agent.script_runs import record as record_script_run
+            record_script_run(path, result.returncode, stderr)
 
         # Redact secrets from both stdout and stderr before any return path.
         try:
@@ -1341,12 +1347,16 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
                 parts.append(f"stderr:\n{stderr}")
             if stdout:
                 parts.append(f"stdout:\n{stdout}")
+            if hint:
+                parts.append(hint)
             return False, "\n".join(parts)
 
         return True, stdout
 
     except subprocess.TimeoutExpired:
         return False, f"Script timed out after {script_timeout}s: {path}"
+    except FenceError as exc:
+        return False, f"Script not run: the terminal sandbox could not be applied: {exc}"
     except Exception as exc:
         return False, f"Script execution failed: {exc}"
 
@@ -1776,10 +1786,10 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     the prompt is still being built, long before the agent starts.
     """
     from gateway.session_context import _VAR_MAP
-    from tools.environments.fence import FenceError, refusal
+    from tools.environments.fence import FenceError
 
     try:
-        sandbox = _sandbox_value()
+        sandbox = _sandbox_value(job)
     except FenceError as exc:
         return False, "", "", f"Job not run: the terminal sandbox could not be applied: {exc}"
     if not sandbox:
@@ -1788,10 +1798,6 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     token = _VAR_MAP["JANUS_TERMINAL_SANDBOX"].set(sandbox)
     try:
         _set_job_backend()
-        refused = refusal("the job's script") if job.get("script") else None
-        if refused:
-            logger.error("Job '%s': %s", job["id"], refused)
-            return False, "", "", refused
         return _run_job_body(job)
     finally:
         _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
