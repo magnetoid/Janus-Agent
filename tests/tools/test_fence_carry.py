@@ -244,6 +244,8 @@ def test_worktree_child_may_write_its_checkout(monkeypatch, carry, tmp_path):
 
     monkeypatch.setattr(delegate_tool, "_run_child", run)
     monkeypatch.setattr(delegate_tool, "_release_child_worktree", lambda *a: "")
+    # Only what the child is given matters here; the fence itself exists on macOS only.
+    monkeypatch.setattr(fence, "fenced_argv", lambda argv, *_a: argv)
     carry(policy("/w"))
     delegate_tool._run_single_child(0, "goal", Child(), None)
     assert str(tree.resolve()) in seen["child"].own_folders
