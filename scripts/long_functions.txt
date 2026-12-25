@@ -48,7 +48,7 @@ cli.py::load_cli_config
 cli.py::main
 cron/scheduler.py::_build_job_prompt
 cron/scheduler.py::_deliver_result
-cron/scheduler.py::_run_job_impl
+cron/scheduler.py::_run_job_body
 cron/scheduler.py::tick
 gateway/config.py::_apply_env_overrides
 gateway/config.py::load_gateway_config

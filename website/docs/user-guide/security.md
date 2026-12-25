@@ -367,7 +367,7 @@ While a run is sandboxed, Janus does not start language servers for its files, a
 
 **Keys in other programs.** macOS lets any program of yours read the environment that another one was started with, also from inside the sandbox. Janus hides the keys of the processes it starts for cron jobs and kanban tasks. It cannot do that for keys you `export` in a shell, or for MCP servers that get a key in `env`.
 
-**Not covered:** the network, stopping other programs of yours, computers reached over `ssh`, your SSH keys, MCP servers, plugins, hooks, the browser tool, and the Codex and Copilot runtimes. Commands still go through the [approval checks](#dangerous-command-approval), exactly as without the sandbox.
+**Not covered:** the network, stopping other programs of yours, computers reached over `ssh`, your SSH keys and Keychain, MCP servers, plugins, hooks, the browser tool, and the Codex and Copilot runtimes. Commands still go through the [approval checks](#dangerous-command-approval), exactly as without the sandbox.
 
 When a command fails with `Operation not permitted`, the agent is told that the sandbox may be the cause and which folders are open. Only you can change the setting: a sandboxed command cannot write to `config.yaml`.
 
