@@ -26,7 +26,10 @@ import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, Iterator, Optional
+from typing import TYPE_CHECKING, Any, Dict, Iterator, Optional
+
+if TYPE_CHECKING:
+    from tools.environments.fence import FencePolicy
 
 try:
     import fcntl
@@ -62,6 +65,8 @@ class ChildWorktree:
     branch: str
     repo_root: Path
     base: str
+    # The child's sandbox (terminal.sandbox), or None. Git runs in it too.
+    fence: Optional["FencePolicy"] = None
 
 
 def settings(delegation_cfg: Optional[dict]) -> tuple[bool, int]:
@@ -81,10 +86,16 @@ def worktrees_root() -> Path:
     return get_janus_home() / "worktrees"
 
 
-def _git(cwd: Path, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run(
-        ["git", *args], cwd=cwd, capture_output=True, text=True, timeout=_GIT_TIMEOUT
-    )
+def _git(cwd: Path, *args: str, fence: "Optional[FencePolicy]" = None) -> subprocess.CompletedProcess:
+    from tools.environments.fence import FenceError, run_as_current
+
+    try:
+        return run_as_current(
+            ["git", *args], policy=fence, cwd=cwd, capture_output=True, text=True, timeout=_GIT_TIMEOUT
+        )
+    except FenceError as exc:
+        # Never without it: the folder's own files tell git what to run.
+        return subprocess.CompletedProcess(["git", *args], 128, "", str(exc))
 
 
 def repo_root_for(path: str | Path) -> Optional[Path]:
@@ -98,13 +109,24 @@ def repo_root_for(path: str | Path) -> Optional[Path]:
 
 
 def git_dirs(repo_root: Path) -> list[str]:
-    """The repository's shared ``.git`` folder, where a worktree keeps its commits."""
+    """The repository's shared ``.git`` folder, where a worktree keeps its commits.
+
+    Empty when ``.git`` points somewhere that does not point back: an agent can
+    write that file, and the result becomes writable for the child.
+    """
+    root = Path(repo_root).resolve()
     try:
-        result = _git(Path(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir")
-    except (OSError, subprocess.SubprocessError):
+        result = _git(root, "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir")
+        own, common = (Path(p).resolve() for p in result.stdout.split("\n")[:2])
+        if result.returncode != 0:
+            return []
+        if common == root / ".git":
+            return [str(common)]
+        back = Path((own / "gitdir").read_text(encoding="utf-8").strip())
+        linked = own.parent == common / "worktrees" and back.resolve() == root / ".git"
+    except (OSError, ValueError, subprocess.SubprocessError):
         return []
-    found = result.stdout.strip() if result.returncode == 0 else ""
-    return [found] if found else []
+    return [str(common)] if linked else []
 
 
 def _segment(text: str) -> str:
@@ -178,10 +200,32 @@ def _make_room(max_checkouts: int) -> None:
         )
 
 
+def _write_owner(path: Path, pid: Optional[int], fence: "Optional[FencePolicy]") -> None:
+    owner: Dict[str, Any] = {} if pid is None else {"pid": pid}
+    if fence is not None:
+        owner["fence"] = fence.to_json()
+    _owner_file(path).write_text(json.dumps(owner), encoding="utf-8")
+
+
+def _recorded_fence(path: Path) -> "Optional[FencePolicy]":
+    """The sandbox the checkout's child ran in. Raises ``FenceError`` when unreadable."""
+    from tools.environments.fence import FencePolicy
+
+    try:
+        raw = json.loads(_owner_file(path).read_text(encoding="utf-8")).get("fence")
+    except (OSError, ValueError, AttributeError):
+        return None
+    return FencePolicy.from_json(raw) if raw else None
+
+
 def _forget(path: Path) -> None:
     with _active_lock:
         _active.discard(str(path))
     try:
+        fence = _recorded_fence(path) if path.is_dir() else None
+        if fence is not None:
+            _write_owner(path, None, fence)  # a kept checkout is still the child's work
+            return
         _owner_file(path).unlink()
     except OSError:
         pass
@@ -197,24 +241,43 @@ def _evict(path: Path) -> bool:
     Returns False (and leaves the checkout alone) when the work cannot be
     saved.
     """
-    common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    from tools.environments.fence import FenceError
+
+    try:
+        fence = _recorded_fence(path)
+    except FenceError:
+        return False
+    common = _git(path, "rev-parse", "--path-format=absolute", "--git-common-dir", fence=fence)
+    if fence is not None and common.returncode != 0:
+        return False
     if common.returncode == 0 and common.stdout.strip():
-        if not _commit_all(path, "janus: save work from an abandoned subagent worktree"):
+        if not _commit_all(path, "janus: save work from an abandoned subagent worktree", fence):
             return False
         repo = Path(common.stdout.strip())
         repo = repo.parent if repo.name == ".git" else repo
-        _git(repo, "worktree", "remove", "--force", str(path))
-        _git(repo, "worktree", "prune")
+        _git(repo, "worktree", "remove", "--force", str(path), fence=fence)
+        if fence is not None:
+            shutil.rmtree(path, ignore_errors=True)
+        _git(repo, "worktree", "prune", fence=fence)
     if path.exists():
         shutil.rmtree(path, ignore_errors=True)
     _forget(path)
     return True
 
 
-def create(repo_root: Path, session_id: str, *, max_checkouts: int = DEFAULT_MAX_CHECKOUTS) -> ChildWorktree:
-    """Check out the repo's HEAD on a fresh branch for one child."""
+def create(
+    repo_root: Path,
+    session_id: str,
+    *,
+    max_checkouts: int = DEFAULT_MAX_CHECKOUTS,
+    fence: "Optional[FencePolicy]" = None,
+) -> ChildWorktree:
+    """Check out the repo's HEAD on a fresh branch for one child.
+
+    *fence* is the parent's sandbox; the child gets it with its checkout added.
+    """
     repo_root = Path(repo_root).resolve()
-    head = _git(repo_root, "rev-parse", "HEAD")
+    head = _git(repo_root, "rev-parse", "HEAD", fence=fence)
     if head.returncode != 0:
         raise WorktreeError(f"{repo_root} has no commit to branch from")
     base = head.stdout.strip()
@@ -225,50 +288,55 @@ def create(repo_root: Path, session_id: str, *, max_checkouts: int = DEFAULT_MAX
     with _admission_lock():
         _make_room(max_checkouts)
         path.parent.mkdir(parents=True, exist_ok=True)
-        result = _git(repo_root, "worktree", "add", "-q", "-b", branch, str(path), base)
+        if fence is not None:
+            path = path.resolve()
+            fence = fence.with_folders([str(path)], git_dirs(repo_root))
+            _write_owner(path, os.getpid(), fence)
+        result = _git(repo_root, "worktree", "add", "-q", "-b", branch, str(path), base, fence=fence)
         if result.returncode != 0:
             _forget(path)
             raise WorktreeError(f"git worktree add failed: {result.stderr.strip() or result.stdout.strip()}")
-        _owner_file(path).write_text(json.dumps({"pid": os.getpid()}), encoding="utf-8")
+        _write_owner(path, os.getpid(), fence)
         with _active_lock:
             _active.add(str(path))
-    return ChildWorktree(path=path, branch=branch, repo_root=repo_root, base=base)
+    return ChildWorktree(path=path, branch=branch, repo_root=repo_root, base=base, fence=fence)
 
 
-def _commit_all(path: Path, message: str) -> bool:
+def _commit_all(path: Path, message: str, fence: "Optional[FencePolicy]" = None) -> bool:
     """Commit everything in *path*; False when that did not work."""
-    if _git(path, "add", "-A").returncode != 0:
+    if _git(path, "add", "-A", fence=fence).returncode != 0:
         return False
-    staged = _git(path, "diff", "--cached", "--quiet").returncode
+    staged = _git(path, "diff", "--cached", "--quiet", fence=fence).returncode
     if staged == 0:
         return True
     if staged != 1:
         return False
-    identity = () if _git(path, "config", "user.email").stdout.strip() else _FALLBACK_IDENTITY
-    return _git(path, *_COMMIT_FLAGS, *identity, "commit", "-q", "--no-verify", "-m", message).returncode == 0
+    identity = () if _git(path, "config", "user.email", fence=fence).stdout.strip() else _FALLBACK_IDENTITY
+    done = _git(path, *_COMMIT_FLAGS, *identity, "commit", "-q", "--no-verify", "-m", message, fence=fence)
+    return done.returncode == 0
 
 
 def finalize(wt: ChildWorktree, *, message: str) -> Dict[str, Any]:
     """Commit leftover changes, remove the checkout, keep the branch if it has work."""
     report: Dict[str, Any] = {"branch": None, "commits": 0}
     try:
-        if wt.path.is_dir() and not _commit_all(wt.path, message):
+        if wt.path.is_dir() and not _commit_all(wt.path, message, wt.fence):
             report.update(
                 branch=wt.branch,
                 kept_checkout=str(wt.path),
                 error=f"could not commit the child's changes; its checkout was kept at {wt.path}",
             )
             return report
-        count = _git(wt.repo_root, "rev-list", "--count", f"{wt.base}..{wt.branch}")
+        count = _git(wt.repo_root, "rev-list", "--count", f"{wt.base}..{wt.branch}", fence=wt.fence)
         commits = int(count.stdout.strip()) if count.returncode == 0 else 0
-        removed = _git(wt.repo_root, "worktree", "remove", "--force", str(wt.path))
+        removed = _git(wt.repo_root, "worktree", "remove", "--force", str(wt.path), fence=wt.fence)
         if removed.returncode != 0 and wt.path.exists():
             shutil.rmtree(wt.path, ignore_errors=True)
-            _git(wt.repo_root, "worktree", "prune")
+            _git(wt.repo_root, "worktree", "prune", fence=wt.fence)
         if commits:
             report.update(branch=wt.branch, commits=commits)
         else:
-            _git(wt.repo_root, "branch", "-D", wt.branch)
+            _git(wt.repo_root, "branch", "-D", wt.branch, fence=wt.fence)
     except (OSError, subprocess.SubprocessError, ValueError) as exc:
         report.update(branch=wt.branch, error=f"worktree cleanup failed: {exc}")
     finally:

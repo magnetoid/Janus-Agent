@@ -165,6 +165,22 @@ jobs:
       - name: Full suite
         run: scripts/run_tests.sh
 
+  # terminal.sandbox uses the macOS sandbox, so its tests skip themselves on Linux.
+  tests-macos-sandbox:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5
+      - uses: astral-sh/setup-uv@11f9893b081a58869d3b5fccaea48c9e9e46f990 # v8.3.2
+        with:
+          python-version: "3.11"
+      - name: Install (full extras + dev)
+        run: |
+          uv venv .venv --python 3.11
+          uv pip install -e ".[all,dev]" --python .venv/bin/python
+      - name: Sandbox tests
+        run: scripts/run_tests.sh tests/tools/test_fence_*.py
+
   # The Ink/React TUI. HARD gate on type-check, eslint (errors only; warnings
   # stay visible) and vitest: all three were red on main for weeks without
   # anyone noticing because nothing ran them.

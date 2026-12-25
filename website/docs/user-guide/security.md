@@ -336,7 +336,7 @@ terminal:
     scope: unattended        # or: all, to cover chats too
     write_roots:             # folders where commands may change files
       - ~/Projects/shop
-    read_deny:               # more places they may not read
+    read_deny:               # more places they may not read or change
       - ~/Documents/private
     apple_events:            # apps they may control
       - com.apple.reminders
@@ -355,6 +355,7 @@ If the sandbox cannot start, or a setting has a mistake in it, the command is re
 - Open apps, control apps that are not in `apple_events`, change app preferences, or start background jobs of the system.
 - Use `sudo` or `crontab`, or start programs that need a sandbox of their own, such as Chromium and Codex.
 - Change `.git/hooks` or `.git/config` of a repository whose worktree Janus made.
+- Delete, rename or replace the open folders themselves. Only what is inside them can change.
 
 `write_roots` may not be your home folder, a folder above it, or anything in the Janus home. A cron job's `workdir` is not writable by itself: the agent can change it, so it must be inside a folder from `write_roots`. The same goes for a folder named in a kanban task.
 
@@ -362,7 +363,11 @@ With `scope: all`, the folder a chat was started in is writable as well, unless 
 
 **Not available under the sandbox in this version:** `execute_code`, cron jobs with a script, and shell snippets inside skills. They are refused. Look at your cron jobs before you turn it on: a job with a script will stop working.
 
-**Not covered:** the network, computers reached over `ssh`, your SSH keys, MCP servers, plugins, hooks, the browser tool, and the Codex and Copilot runtimes. Commands still go through the [approval checks](#dangerous-command-approval), exactly as without the sandbox.
+While a run is sandboxed, Janus does not start language servers for its files, and runs its own `git` commands for subagent worktrees inside the same sandbox.
+
+**Keys in other programs.** macOS lets any program of yours read the environment that another one was started with, also from inside the sandbox. Janus hides the keys of the processes it starts for cron jobs and kanban tasks. It cannot do that for keys you `export` in a shell, or for MCP servers that get a key in `env`.
+
+**Not covered:** the network, stopping other programs of yours, computers reached over `ssh`, your SSH keys, MCP servers, plugins, hooks, the browser tool, and the Codex and Copilot runtimes. Commands still go through the [approval checks](#dangerous-command-approval), exactly as without the sandbox.
 
 When a command fails with `Operation not permitted`, the agent is told that the sandbox may be the cause and which folders are open. Only you can change the setting: a sandboxed command cannot write to `config.yaml`.
 

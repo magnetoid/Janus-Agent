@@ -8,6 +8,7 @@ import shutil
 import signal
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -470,6 +471,8 @@ class LocalEnvironment(BaseEnvironment):
         if cwd:
             cwd = os.path.expanduser(cwd)
         self.fence = fence
+        self.running = 0  # commands in progress: their private folder must stay
+        self._busy_lock = threading.Lock()
         self.fence_dir = _fence.make_private_dir() if fence is not None else None
         try:
             super().__init__(cwd=cwd or os.getcwd(), timeout=timeout, env=env)
@@ -477,6 +480,15 @@ class LocalEnvironment(BaseEnvironment):
         except BaseException:
             self._remove_fence_dir()
             raise
+
+    def execute(self, *args, **kwargs) -> dict:
+        with self._busy_lock:
+            self.running += 1
+        try:
+            return super().execute(*args, **kwargs)
+        finally:
+            with self._busy_lock:
+                self.running -= 1
 
     def _session_files_dir(self) -> str:
         return self.fence_dir or super()._session_files_dir()

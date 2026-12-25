@@ -6749,31 +6749,25 @@ def _worker_sandbox_value(task: Task, workspace: str, worker_home: Optional[str]
     task can name any folder in it. Raises ``FenceError``, so the worker does not
     start.
     """
-    from janus_cli.config import load_config
-    from janus_constants import reset_janus_home_override, set_janus_home_override
     from tools.delegation_worktree import git_dirs
-    from tools.environments.fence import unattended_value
+    from tools.environments.fence import value_for_run
 
-    configs = [load_config()]
-    token = set_janus_home_override(worker_home)
-    try:
-        if worker_home:
-            configs.append(load_config())
-        if not unattended_value(*configs):
-            return ""
-        path = Path(workspace)
-        kind = task.workspace_kind or "scratch"
-        if kind == "scratch" and _is_managed_scratch_path(path):
-            return unattended_value(*configs, own_folders=[workspace])
-        if kind == "worktree" and path == Path.cwd() / ".worktrees" / task.id:
-            repository = git_dirs(Path.cwd())
-            if repository:
-                # The worker runs `git worktree add` there; it cannot make the parent.
-                path.parent.mkdir(exist_ok=True)
-            return unattended_value(*configs, own_folders=[workspace], git_dirs=repository)
-        return unattended_value(*configs)
-    finally:
-        reset_janus_home_override(token)
+    value = value_for_run(worker_home)
+    if not value:
+        return ""
+    path = Path(workspace)
+    kind = task.workspace_kind or "scratch"
+    if kind == "scratch" and _is_managed_scratch_path(path):
+        return value_for_run(worker_home, own_folders=[str(path.resolve())])
+    if kind == "worktree" and path == Path.cwd() / ".worktrees" / task.id:
+        # Not resolved: another run may have put a link there, and that is refused.
+        own = str(Path.cwd().resolve() / ".worktrees" / task.id)
+        repository = git_dirs(Path.cwd())
+        if repository:
+            # The worker runs `git worktree add` there; it cannot make the parent.
+            path.parent.mkdir(exist_ok=True)
+        return value_for_run(worker_home, own_folders=[own], git_dirs=repository)
+    return value
 
 
 def _default_spawn(
@@ -6937,17 +6931,21 @@ def _default_spawn(
 
     # Use 'a' so a re-run on unblock appends rather than overwrites.
     log_f = open(log_path, "ab")
+    from janus_cli.private_env import hidden
+
     try:
-        proc = subprocess.Popen(  # noqa: S603 -- argv is a fixed list built above
-            cmd,
-            cwd=workspace if os.path.isdir(workspace) else None,
-            stdin=subprocess.DEVNULL,
-            stdout=log_f,
-            stderr=subprocess.STDOUT,
-            env=env,
-            start_new_session=True,
-            creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
-        )
+        with hidden(env) if sandbox else contextlib.nullcontext((env, {})) as (child_env, env_kwargs):
+            proc = subprocess.Popen(  # noqa: S603 -- argv is a fixed list built above
+                cmd,
+                cwd=workspace if os.path.isdir(workspace) else None,
+                stdin=subprocess.DEVNULL,
+                stdout=log_f,
+                stderr=subprocess.STDOUT,
+                env=child_env,
+                start_new_session=True,
+                creationflags=subprocess.CREATE_NO_WINDOW if _IS_WINDOWS else 0,
+                **env_kwargs,
+            )
     except FileNotFoundError:
         log_f.close()
         raise RuntimeError(

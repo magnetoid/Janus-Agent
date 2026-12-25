@@ -1469,7 +1469,8 @@ def _run_single_child(
     # environment instead of the parent's shared one.
     register_task_env_overrides(task_id, {
         "cwd": str(worktree.path),
-        "fence_folders": {"folders": [str(worktree.path)], "git_dirs": git_dirs(worktree.repo_root)},
+        "fence_folders": {"folders": [str(worktree.path.resolve())],
+                          "git_dirs": git_dirs(worktree.repo_root)},
     })
     token = set_session_cwd(str(worktree.path))
     try:
@@ -2552,10 +2553,13 @@ def delegate_task(
         from tools.delegation_worktree import WorktreeError, create, finalize
 
         session = str(getattr(parent_agent, "session_id", "") or "session")
+        from tools.environments.fence import FenceError, active_policy
+
         try:
+            fence = active_policy(getattr(parent_agent, "_current_task_id", None))
             for i in range(n_tasks):
-                worktrees[i] = create(worktree_repo, session, max_checkouts=worktree_cap)
-        except WorktreeError as exc:
+                worktrees[i] = create(worktree_repo, session, max_checkouts=worktree_cap, fence=fence)
+        except (WorktreeError, FenceError) as exc:
             for wt in worktrees.values():
                 finalize(wt, message="unused")
             return tool_error(f"isolation='worktree': {exc}")

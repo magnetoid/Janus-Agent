@@ -150,6 +150,25 @@ Docker or a `tmux` server that runs outside the fence.
 Protected entries win over allowed ones, whatever the settings say. The agent's
 own fence is applied last, so a command cannot loosen it.
 
+### Added after the review of the first pull request
+
+- An open folder, and every folder between it and another open one, cannot be
+  deleted, renamed or replaced by a link. Otherwise a command could point it
+  somewhere else, and the next run would trust the new place. Folders Janus made
+  are resolved once, when they are made.
+- `read_deny` also closes writing, and in a `.git` folder `commondir`, whole
+  submodule folders and the entries of other worktrees are closed too.
+- Programs Janus itself starts in a folder a fenced run can write get the same
+  fence: `git` for subagent worktrees, for history lookups and for `@diff`. The
+  fence of a checkout is kept in its owner file, so a later process uses it as
+  well. Language servers are not started.
+- macOS shows the starting environment of a process to every program of the same
+  user, and no profile rule stops that. Processes started for cron and kanban
+  therefore get their keys through an unnamed file instead. Keys exported in a
+  shell, or given to an MCP server, stay visible. This is a known gap.
+- A misspelled setting name, or a `config.yaml` that cannot be read and mentions
+  the sandbox, refuses the run.
+
 ## Shared shells
 
 Today chat and cron jobs in the gateway mostly share one local shell environment,

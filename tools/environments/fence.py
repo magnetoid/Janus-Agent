@@ -9,10 +9,12 @@ Import-light like ``headless.py``: callers pass the loaded config.
 """
 from __future__ import annotations
 
+import difflib
 import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -73,13 +75,19 @@ class FencePolicy:
         return hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()[:12]
 
     def with_folders(self, folders: Iterable[str], git_dirs: Iterable[str] = ()) -> "FencePolicy":
-        """Add folders Janus itself made for the run (never ones the agent chose)."""
+        """Add folders Janus itself made for the run (never ones the agent chose).
+
+        They must be resolved already: a link here was put there by someone else.
+        """
+        folders, git_dirs = list(folders), list(git_dirs)
+        for path in (*folders, *git_dirs):
+            if os.path.realpath(path) != path:
+                raise FenceError(f"{path} is not where it was made; it leads elsewhere")
         return replace(
             self,
-            own_folders=_unique([*self.own_folders, *map(os.path.realpath, folders)]),
-            git_dirs=_unique([*self.git_dirs, *map(os.path.realpath, git_dirs)]),
+            own_folders=_unique([*self.own_folders, *folders]),
+            git_dirs=_unique([*self.git_dirs, *git_dirs]),
         )
-
 
     def stricter(self, other: "FencePolicy") -> "FencePolicy":
         """What both allow. Folders Janus made for the run stay open."""
@@ -130,6 +138,10 @@ def _paths(section: Mapping[str, Any], name: str) -> list[str]:
     for path in paths:
         if not os.path.isabs(path):
             raise FenceError(f"terminal.sandbox.{name}: {path!r} must start with / or ~")
+    if name == "write_roots":
+        # One inside another adds nothing, and a command could turn it into a link.
+        plain = [os.path.normpath(path) for path in paths]
+        paths = [p for p in plain if not any(p != q and is_inside(p, q) for q in plain)]
     return [os.path.realpath(path) for path in paths]
 
 
@@ -145,12 +157,19 @@ def policy_from_config(
     be changed by the agent, so it must lie inside ``write_roots``.
     """
     terminal = (config or {}).get("terminal")
+    for name, value in terminal.items() if isinstance(terminal, Mapping) else ():
+        if (name != "sandbox" and isinstance(value, Mapping)
+                and difflib.get_close_matches(str(name).lower(), ["sandbox"], cutoff=0.8)):
+            raise FenceError(f"terminal.{name} is unknown (did you mean terminal.sandbox?)")
     section = terminal.get("sandbox") if isinstance(terminal, Mapping) else None
     if section is None:
         return None
     if not isinstance(section, Mapping):
         raise FenceError("terminal.sandbox must be a group of settings")
 
+    unknown = sorted(set(map(str, section)) - _SETTINGS)
+    if unknown:
+        raise FenceError(f"terminal.sandbox: unknown setting {', '.join(unknown)}")
     # YAML reads a bare ``off`` as False.
     mode = section.get("mode")
     if mode is None or mode is False or mode == "off":
@@ -159,10 +178,6 @@ def policy_from_config(
         raise FenceError("terminal.sandbox.mode: report is not available in this version")
     if mode != "enforce":
         raise FenceError(f"terminal.sandbox.mode: {mode!r} is unknown (off or enforce)")
-
-    unknown = sorted(set(map(str, section)) - _SETTINGS)
-    if unknown:
-        raise FenceError(f"terminal.sandbox: unknown setting {', '.join(unknown)}")
     if section.get("jobs"):
         raise FenceError("terminal.sandbox.jobs is not available in this version")
     scope = section.get("scope") or "unattended"
@@ -217,6 +232,50 @@ def unattended_value(
     return "" if result is None else result.with_folders(own_folders, git_dirs).to_json()
 
 
+def value_for_run(
+    janus_home: Optional[str] = None,
+    *,
+    own_folders: Iterable[str] = (),
+    git_dirs: Iterable[str] = (),
+) -> str:
+    """``unattended_value`` for this process's settings and those of *janus_home*."""
+    from janus_cli.config import get_config_path, load_config
+    from janus_constants import reset_janus_home_override, set_janus_home_override
+
+    def load():
+        return load_config(), get_config_path()
+
+    loaded = [load()]
+    if janus_home:
+        token = set_janus_home_override(janus_home)
+        try:
+            loaded.append(load())
+        finally:
+            reset_janus_home_override(token)
+    value = unattended_value(*(c for c, _ in loaded), own_folders=own_folders, git_dirs=git_dirs)
+    if not value:
+        for _, path in loaded:
+            _refuse_unreadable(path)
+    return value
+
+
+def _refuse_unreadable(config_path: Any) -> None:
+    """A file with a YAML mistake is replaced by an older copy, where the fence may be off."""
+    import yaml
+
+    try:
+        with open(config_path, encoding="utf-8") as handle:
+            text = handle.read()
+    except OSError:
+        return
+    if "sandbox" not in text or "enforce" not in text:
+        return
+    try:
+        yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise FenceError(f"{config_path} cannot be read, and it mentions the sandbox") from exc
+
+
 # The folder this process started in, fixed at first use: a later change of
 # TERMINAL_CWD must not widen what commands may write.
 _start_dir: Optional[str] = None
@@ -241,12 +300,19 @@ def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     else:
         from janus_cli.config import load_config_readonly
 
-        global _start_dir
-        if _start_dir is None:
-            _start_dir = os.environ.get("TERMINAL_CWD", "").strip() or os.getcwd()
-        policy = policy_from_config(
-            load_config_readonly(), unattended=False,
-            start_dir=os.path.expanduser(overrides.get("cwd") or _start_dir))
+        config = load_config_readonly()
+        policy = policy_from_config(config, unattended=False)
+        if policy is not None:
+            global _start_dir
+            if _start_dir is None:
+                try:
+                    start = os.environ.get("TERMINAL_CWD", "").strip() or os.getcwd()
+                    _start_dir = os.path.realpath(os.path.expanduser(start))
+                except OSError:
+                    pass  # the folder is gone; try again next time
+            start = overrides.get("cwd") or _start_dir
+            policy = policy_from_config(
+                config, unattended=False, start_dir=os.path.expanduser(start) if start else None)
     own = overrides.get("fence_folders")
     if policy is not None and own:
         policy = policy.with_folders(own.get("folders", ()), own.get("git_dirs", ()))
@@ -262,6 +328,27 @@ def refusal(what: str) -> Optional[str]:
         return f"{what} not run: the terminal sandbox could not be applied: {exc}"
     return (f"{what} not run: terminal.sandbox is on and does not cover it in this version. "
             "Use the terminal tool instead, or ask the owner to change the setting.")
+
+
+def run_as_current(argv: list[str], *, policy: Optional[FencePolicy] = None,
+                   **kwargs: Any) -> "subprocess.CompletedProcess[str]":
+    """``subprocess.run`` for a program Janus starts itself in a folder an agent may write.
+
+    Git and the like take commands to run from files in that folder, so under a
+    policy (given, or the current run's) they get the same fence and the same
+    environment without keys as the agent's own commands.
+    """
+    policy = policy or active_policy()
+    if policy is None:
+        return subprocess.run(argv, **kwargs)
+    from tools.environments.local import _make_run_env
+
+    private = make_private_dir()
+    try:
+        env = {**_make_run_env({}), "TMPDIR": f"{private}/tmp"}
+        return subprocess.run(fenced_argv(argv, policy, private), env=env, **kwargs)
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
 
 
 def make_private_dir() -> str:

@@ -1,8 +1,8 @@
 """Turn a ``FencePolicy`` into a macOS ``sandbox-exec`` profile.
 
 The last matching rule wins, so the order below matters. Paths are passed as
-parameters and never pasted into the text. Each closing rule has a test in
-tests/tools/test_fence_macos.py that fails without it.
+parameters and never pasted into the text. Closing rules have tests that fail
+without them, in tests/tools/test_fence_macos.py and test_fence_escapes.py.
 """
 from __future__ import annotations
 
@@ -11,13 +11,17 @@ import subprocess
 import tempfile
 from functools import lru_cache
 
-from tools.environments.fence import JANUS_READABLE, JANUS_WRITABLE, FencePolicy
+from tools.environments.fence import JANUS_READABLE, JANUS_WRITABLE, FencePolicy, is_inside
 
 SANDBOX_EXEC = "/usr/bin/sandbox-exec"
 
 # Files Janus keeps in temp folders for its shells and scripts. An unfenced run
 # executes its snapshot, so a fenced one must not reach it.
 _JANUS_TEMP_FILES = r"/(janus-snap-|janus-cwd-|janus-fence-|janus_sandbox_|janus_rpc_)[^/]*(/|$)"
+# Files in a .git folder that make git run something or look elsewhere. Any case:
+# macOS opens "Hooks" for "hooks".
+_GIT_NAMES = (r"/([hH][oO][oO][kK][sS](/|$)|[cC][oO][nN][fF][iI][gG](\.[wW][oO][rR][kK][tT][rR][eE][eE])?$"
+              r"|[cC][oO][mM][mM][oO][nN][dD][iI][rR]$)")
 _SECRET_NAMES = r"/(\.env[^/]*|bws_cache\.json)$"
 
 
@@ -39,6 +43,14 @@ def temp_dirs() -> list[str]:
     """Folders any program expects to write scratch files to."""
     return list(dict.fromkeys(
         os.path.realpath(d) for d in ("/tmp", tempfile.gettempdir(), *_user_dirs())))
+
+
+def _parents_inside(path: str, writable: list[str]) -> list[str]:
+    """*path* and the folders above it that a command could otherwise rename."""
+    found = [path]
+    while (path := os.path.dirname(path)) != "/" and any(is_inside(path, w) for w in writable):
+        found.append(path)
+    return found
 
 
 def build(policy: FencePolicy, private_dir: str) -> tuple[str, dict[str, str]]:
@@ -80,19 +92,39 @@ def build(policy: FencePolicy, private_dir: str) -> tuple[str, dict[str, str]]:
         out.append(f"(allow file-write* file-read-data file-read-xattr {tree(name)})")
     for git in gits:
         out.append(f"(allow file-write* {tree(git)})")
-        out.append(f'(deny file-write* {tree(git, "hooks")} '
-                   f'(literal (string-append (param "{git}") "/config")))')
-        # The same for submodules and for settings of a single worktree.
-        out.append(f'(deny file-write* (require-all {tree(git)} (require-any '
-                   f'{tree(git, "modules")} (literal (string-append (param "{git}") "/config.worktree")) '
-                   f'{tree(git, "worktrees")}) (regex #"/(hooks(/|$)|config$|config\\.worktree$)")))')
+        out.append(f'(deny file-write* (require-all {tree(git)} (regex #"{_GIT_NAMES}") '
+                   # A branch may have such a name.
+                   f'(require-not (require-any {tree(git, "refs")} {tree(git, "logs")}))))')
+        # A submodule's folder could be moved away, changed and moved back.
+        out.append(f'(deny file-write-unlink (require-all {tree(git, "modules")} '
+                   '(vnode-type DIRECTORY)))')
+        # Of the linked worktrees only the run's own, named like its folder.
+        out.append(f'(deny file-write* (require-all {tree(git, "worktrees")} '
+                   f'(require-not (literal (string-append (param "{git}") "/worktrees")))))')
+        for i, path in enumerate(policy.own_folders):
+            params[f"WT_{i}"] = "/worktrees/" + os.path.basename(path)
+            mine = f'(string-append (param "{git}") (param "WT_{i}"))'
+            out.append(f"(allow file-write* (subpath {mine}))")
+            out.append(f'(deny file-write* (literal (string-append {mine} "/config.worktree")))')
     for home in homes:
         out.append(f'(deny file-read-data file-write* (require-all {tree(home)} '
                    f'(regex #"{_SECRET_NAMES}")))')
     for name in denied:
-        out.append(f"(deny file-read-data file-read-xattr {tree(name)})")
+        out.append(f"(deny file-write* file-read-data file-read-xattr {tree(name)})")
     out.append(f'(deny file-write* file-read-data (regex #"{_JANUS_TEMP_FILES}"))')
     out.append(f'(allow file-write* file-read-data {tree("PRIVATE")})')
+
+    # The folders named above stay what they are. A command that could rename one,
+    # or put a link in its place, would choose what the next run may write.
+    opened = [f"{home}/{part}" for home in policy.janus_homes for part in JANUS_WRITABLE]
+    writable = [params["PRIVATE"], *temp_dirs(), *policy.write_roots, *policy.own_folders,
+                *policy.git_dirs, *opened]
+    fixed = [*writable, *policy.read_deny, *policy.janus_homes,
+             *(f"{git}/{name}" for git in policy.git_dirs for name in ("modules", "worktrees"))]
+    pins = " ".join(f'(literal (param "{name}"))' for name in named("PIN", dict.fromkeys(
+        parent for path in fixed for parent in _parents_inside(path, writable))))
+    out.append(f"(deny file-write-unlink {pins})")
+    out.append(f"(deny file-write-create (require-all (vnode-type SYMLINK) (require-any {pins})))")
 
     # Nobody else may act for the command. launchd needs no rule: it refuses every
     # process that runs inside a profile (a test pins that).
@@ -102,6 +134,11 @@ def build(policy: FencePolicy, private_dir: str) -> tuple[str, dict[str, str]]:
     out += [
         "(deny lsopen)",  # opening an app, a file or a link in another program
         "(deny user-preference-write)",
+        # A shortcut may contain a shell script, and would run it outside.
+        '(deny mach-lookup (global-name-regex #"^com\\.apple\\.(shortcuts|siri\\.VoiceShortcuts|WorkflowKit)"))',
+        # The memory of other processes, for a debugger. Not covered by a test: that
+        # needs a Mac with developer mode on.
+        "(deny mach-priv-task-port)",
         "(deny network-outbound (remote unix-socket))",
         "(allow network-outbound"
         ' (remote unix-socket (path-literal "/private/var/run/mDNSResponder"))'

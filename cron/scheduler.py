@@ -272,6 +272,7 @@ def _profile_job_argv() -> list[str]:
     package_root = str(Path(__file__).resolve().parent.parent)
     bootstrap = (
         "import sys; sys.path.insert(0, sys.argv.pop(1)); "
+        "from janus_cli.private_env import receive; receive(); "
         "from cron.profile_job import run; run()"
     )
     return [sys.executable, "-P", "-c", bootstrap, package_root]
@@ -284,12 +285,18 @@ _PROFILE_JOB_OUTPUT_TAIL = 2000
 _JOB_RESULT_POLL_S = 0.1
 
 
-def _sandbox_value() -> str:
+def _sandbox_value(janus_home: Optional[Path] = None) -> str:
     """``JANUS_TERMINAL_SANDBOX`` for a job of this scheduler. Raises ``FenceError``."""
-    from janus_cli.config import load_config
-    from tools.environments.fence import unattended_value
+    from tools.environments.fence import value_for_run
 
-    return unattended_value(load_config())
+    return value_for_run(str(janus_home) if janus_home else None)
+
+
+def _child_env(env: dict):
+    """The environment of a job process, its keys out of sight of a sandboxed job."""
+    from janus_cli.private_env import hidden
+
+    return hidden(env) if env["JANUS_TERMINAL_SANDBOX"] else contextlib.nullcontext((env, {}))
 
 
 def _run_job_in_own_process(
@@ -311,9 +318,8 @@ def _run_job_in_own_process(
 
     env = dict(os.environ)
     env["JANUS_HOME"] = str(janus_home)
-    # The child adds its own settings to this one; the stricter wins.
-    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value()
-    popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
+    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value(janus_home)
+    popen_kwargs: dict = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
     tmp = Path(tempfile.mkdtemp(prefix="janus-cron-"))
     result_path = tmp / "result.json"
     output_path = tmp / "output.log"
@@ -321,17 +327,19 @@ def _run_job_in_own_process(
     try:
         # The output goes to a file: a pipe nobody reads once the result is
         # in would block a child that keeps running and logging.
-        with open(output_path, "w", encoding="utf-8") as output_file:
+        with open(output_path, "w", encoding="utf-8") as output_file, \
+                _child_env(env) as (child_env, env_kwargs):
             proc = subprocess.Popen(
                 [*_profile_job_argv(), str(result_path)],
                 stdin=subprocess.PIPE,
                 stdout=output_file,
                 stderr=subprocess.STDOUT,
-                env=env,
+                env=child_env,
                 text=True,
                 encoding="utf-8",
                 errors="replace",
                 **popen_kwargs,
+                **env_kwargs,
             )
         payload = json.dumps({"job": job, "cron_home": str(cron_storage_home())}, default=str)
         try:

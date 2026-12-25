@@ -1341,7 +1341,11 @@ def _cleanup_inactive_envs(lifetime_seconds: int = 300):
     with _env_lock:
         for task_id, last_time in list(_last_activity.items()):
             if current_time - last_time > lifetime_seconds:
-                env = _active_environments.pop(task_id, None)
+                env = _active_environments.get(task_id)
+                if getattr(env, "fence", None) is not None and getattr(env, "running", 0):
+                    _last_activity[task_id] = current_time
+                    continue
+                _active_environments.pop(task_id, None)
                 _last_activity.pop(task_id, None)
                 if env is not None:
                     envs_to_stop.append((task_id, env))

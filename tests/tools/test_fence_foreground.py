@@ -238,7 +238,7 @@ def test_a_plain_shell_is_not_reachable(area, carry):
     """A fenced run cannot plant commands in the state of an unfenced shell."""
     plain = local.LocalEnvironment(cwd=area, timeout=20)
     try:
-        carry(area_policy(area).with_folders([os.path.dirname(plain._snapshot_path)]))
+        carry(area_policy(area).with_folders([os.path.realpath(os.path.dirname(plain._snapshot_path))]))
         assert run(f"cp /etc/hosts {plain._snapshot_path}")["exit_code"] != 0
         with open("/etc/hosts", encoding="utf-8") as hosts, \
                 open(plain._snapshot_path, encoding="utf-8") as snapshot:

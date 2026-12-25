@@ -51,7 +51,7 @@ janus config set display.resume_exchanges 20
 | `terminal.sandbox.mode` | `off` | `enforce` runs commands on this Mac inside a sandbox, or refuses them. See [Terminal sandbox](/user-guide/security#terminal-sandbox). |
 | `terminal.sandbox.scope` | `unattended` | `unattended` = cron jobs, kanban workers and one-shot runs without a terminal. `all` = chats too. |
 | `terminal.sandbox.write_roots` | `[]` | Folders in which sandboxed commands may change files. |
-| `terminal.sandbox.read_deny` | `[]` | More folders or files they may not read. |
+| `terminal.sandbox.read_deny` | `[]` | More folders or files they may not read or change. |
 | `terminal.sandbox.apple_events` | `[]` | Apps they may control, for example `com.apple.reminders`. |
 | `terminal.sandbox.jobs` | `{}` | Not available in this version. Leave it empty. |
 | `terminal.modal_mode` | `auto` | Has no effect in this version. Older setups may still have it. |
