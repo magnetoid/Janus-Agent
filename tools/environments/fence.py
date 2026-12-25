@@ -176,6 +176,42 @@ def policy_from_config(
     )
 
 
+# The folder this process started in, fixed at first use: a later change of
+# TERMINAL_CWD must not widen what commands may write.
+_start_dir: Optional[str] = None
+
+
+def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
+    """The policy for commands of the current run, or ``None`` when not fenced.
+
+    Unattended runs carry theirs in ``JANUS_TERMINAL_SANDBOX``. With
+    ``scope: all`` every other run gets one from the settings. Raises
+    ``FenceError`` when the policy or the settings cannot be used.
+    """
+    from gateway.session_context import get_session_env
+    from tools.terminal_tool import _resolve_terminal_env, _task_env_overrides
+
+    if _resolve_terminal_env() != "local":
+        return None
+    overrides = _task_env_overrides.get(task_id or "", {})
+    carried = get_session_env("JANUS_TERMINAL_SANDBOX", "")
+    if carried:
+        policy: Optional[FencePolicy] = FencePolicy.from_json(carried)
+    else:
+        from janus_cli.config import load_config_readonly
+
+        global _start_dir
+        if _start_dir is None:
+            _start_dir = os.environ.get("TERMINAL_CWD", "").strip() or os.getcwd()
+        policy = policy_from_config(
+            load_config_readonly(), unattended=False,
+            start_dir=os.path.expanduser(overrides.get("cwd") or _start_dir))
+    own = overrides.get("fence_folders")
+    if policy is not None and own:
+        policy = policy.with_folders(own.get("folders", ()), own.get("git_dirs", ()))
+    return policy
+
+
 _started: set[str] = set()
 _started_lock = threading.Lock()
 

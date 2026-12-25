@@ -97,6 +97,16 @@ def repo_root_for(path: str | Path) -> Optional[Path]:
     return Path(top).resolve() if top else None
 
 
+def git_dirs(repo_root: Path) -> list[str]:
+    """The repository's shared ``.git`` folder, where a worktree keeps its commits."""
+    try:
+        result = _git(Path(repo_root), "rev-parse", "--path-format=absolute", "--git-common-dir")
+    except (OSError, subprocess.SubprocessError):
+        return []
+    found = result.stdout.strip() if result.returncode == 0 else ""
+    return [found] if found else []
+
+
 def _segment(text: str) -> str:
     return re.sub(r"[^A-Za-z0-9._-]+", "_", text or "").strip("._") or "session"
 

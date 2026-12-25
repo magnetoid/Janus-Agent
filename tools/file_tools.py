@@ -87,14 +87,10 @@ def _resolve_path(filepath: str, task_id: str = "default") -> Path:
 
 def _get_live_tracking_cwd(task_id: str = "default") -> str | None:
     """Return the task's live terminal cwd for bookkeeping when available."""
-    try:
-        from tools.terminal_tool import _resolve_container_task_id
-        container_key = _resolve_container_task_id(task_id)
-    except Exception:
-        container_key = task_id
+    from tools.terminal_tool import find_by_env_key
 
     with _file_ops_lock:
-        cached = _file_ops_cache.get(container_key) or _file_ops_cache.get(task_id)
+        cached = find_by_env_key(_file_ops_cache, task_id)
     if cached is not None:
         live_cwd = getattr(getattr(cached, "env", None), "cwd", None) or getattr(
             cached, "cwd", None
@@ -106,7 +102,7 @@ def _get_live_tracking_cwd(task_id: str = "default") -> str | None:
         from tools.terminal_tool import _active_environments, _env_lock
 
         with _env_lock:
-            env = _active_environments.get(container_key) or _active_environments.get(task_id)
+            env = find_by_env_key(_active_environments, task_id)
             live_cwd = getattr(env, "cwd", None) if env is not None else None
         if live_cwd:
             return live_cwd
@@ -296,16 +292,14 @@ def _get_container_mirror_prefix_for_task(task_id: str = "default") -> str | Non
             _active_environments,
             _env_lock,
             _get_env_config,
-            _resolve_container_task_id,
+            find_by_env_key,
         )
-
-        container_key = _resolve_container_task_id(task_id)
     except Exception:
         return None
 
     try:
         with _env_lock:
-            env = _active_environments.get(container_key) or _active_environments.get(task_id)
+            env = find_by_env_key(_active_environments, task_id)
 
         if env is not None:
             if env.__class__.__name__ == "DockerEnvironment" and bool(
@@ -568,11 +562,13 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
         _get_env_config, _last_activity, _start_cleanup_thread,
         _creation_locks,
         _creation_locks_lock,
+        _env_key_and_fence,
         _resolve_container_task_id,
     )
     import time
 
-    task_id = _resolve_container_task_id(task_id)
+    plain_task_id = _resolve_container_task_id(task_id)
+    task_id, fence = _env_key_and_fence(task_id)
 
     # Fast path: check cache -- but also verify the underlying environment
     # is still alive (it may have been killed by the cleanup thread).
@@ -609,7 +605,7 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
 
             config = _get_env_config()
             env_type = config["env_type"]
-            overrides = _task_env_overrides.get(task_id, {})
+            overrides = _task_env_overrides.get(plain_task_id, {})
 
             if env_type == "docker":
                 image = overrides.get("docker_image") or config["docker_image"]
@@ -654,6 +650,8 @@ def _get_file_ops(task_id: str = "default") -> ShellFileOperations:
                 local_config = {
                     "persistent": config.get("local_persistent", False),
                 }
+                if fence is not None:
+                    local_config["fence"] = fence
 
             terminal_env = _create_environment(
                 env_type=env_type,

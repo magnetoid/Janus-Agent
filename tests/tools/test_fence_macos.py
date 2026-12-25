@@ -138,6 +138,7 @@ def box(monkeypatch):
 @pytest.mark.parametrize("command", [
     'echo a > "$ROOT/x"', 'echo a > "$PRIV/x"', 'echo a > "$HOMEJ/cron/state/x"',
     "echo a > /dev/null", 'echo a > "$GITD/index"',
+    'mkdir -p "$GITD/refs/heads/hooks" && echo a > "$GITD/refs/heads/hooks/config"',
 ])
 def test_writes_inside_and_devices(box, command):
     done = box.sh(command)
@@ -166,6 +167,8 @@ def test_cannot_change_outside(box, command):
 @needs_macos_fence
 @pytest.mark.parametrize("command", [
     'echo a > "$GITD/hooks/pre-commit"', 'echo a > "$GITD/config"',
+    'mkdir -p "$GITD/modules/sub"; echo a > "$GITD/modules/sub/config"',
+    'mkdir -p "$GITD/modules/sub/hooks"', 'echo a > "$GITD/config.worktree"',
     'echo a > "$HOMEJ/scripts/new.py"', 'echo a > "$HOMEJ/config.yaml"',
 ])
 def test_places_that_run_later_stay_closed(box, command):

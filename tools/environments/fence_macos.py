@@ -83,6 +83,10 @@ def build(policy: FencePolicy, private_dir: str) -> tuple[str, dict[str, str]]:
         out.append(f"(allow file-write* {tree(git)})")
         out.append(f'(deny file-write* {tree(git, "hooks")} '
                    f'(literal (string-append (param "{git}") "/config")))')
+        # The same for submodules and for settings of a single worktree.
+        out.append(f'(deny file-write* (require-all {tree(git)} (require-any '
+                   f'{tree(git, "modules")} (literal (string-append (param "{git}") "/config.worktree")) '
+                   f'{tree(git, "worktrees")}) (regex #"/(hooks(/|$)|config$|config\\.worktree$)")))')
     for home in homes:
         out.append(f'(deny file-read-data file-write* (require-all {tree(home)} '
                    f'(regex #"{_SECRET_NAMES}")))')
