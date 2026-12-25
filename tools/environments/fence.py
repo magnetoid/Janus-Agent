@@ -1,0 +1,173 @@
+"""OS sandbox ("fence") around local commands: ``terminal.sandbox``.
+
+Turns the settings into an immutable policy. Off by default. Once the setting is
+anything but off, every doubt raises ``FenceError`` and the caller must refuse to
+run the command: a command never runs bare because the fence could not start.
+
+Design: docs/superpowers/specs/2026-12-25-terminal-sandbox-design.md
+Import-light like ``headless.py``: callers pass the loaded config.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import re
+from dataclasses import asdict, dataclass, fields, replace
+from typing import Any, Iterable, Mapping, Optional
+
+# Inside a Janus home everything is closed except these. Closing by default is
+# deliberate: old copies of .env and config.yaml lie there under any name.
+JANUS_WRITABLE = ("cron/state", "cache", "audio_cache", "image_cache")
+JANUS_READABLE = JANUS_WRITABLE + (
+    "janus-agent", "venv", "scripts", "skills", "plugins",
+    "cron/output", "cron/jobs.json", "home",
+)
+
+_SETTINGS = frozenset({"mode", "scope", "write_roots", "read_deny", "apple_events", "jobs"})
+_BUNDLE_ID = re.compile(r"[A-Za-z0-9.-]+")
+
+
+class FenceError(RuntimeError):
+    """The fence cannot be applied, so the command must not run."""
+
+
+@dataclass(frozen=True)
+class FencePolicy:
+    """What a fenced command may do. All paths are absolute and resolved."""
+
+    write_roots: tuple[str, ...] = ()
+    git_dirs: tuple[str, ...] = ()
+    read_deny: tuple[str, ...] = ()
+    apple_events: tuple[str, ...] = ()
+    janus_homes: tuple[str, ...] = ()
+
+    def to_json(self) -> str:
+        return json.dumps(asdict(self), sort_keys=True)
+
+    @classmethod
+    def from_json(cls, raw: str) -> "FencePolicy":
+        try:
+            data = json.loads(raw)
+            if set(data) != {f.name for f in fields(cls)}:
+                raise ValueError("unexpected fields")
+            for name, value in data.items():
+                if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+                    raise ValueError(f"{name} is not a list of texts")
+            return cls(**{name: tuple(value) for name, value in data.items()})
+        except (ValueError, TypeError) as exc:
+            raise FenceError(f"the sandbox policy of this run is unreadable ({exc})") from exc
+
+    @property
+    def key(self) -> str:
+        """Short stable name; runs share a shell only when it is the same."""
+        return hashlib.sha256(self.to_json().encode("utf-8")).hexdigest()[:12]
+
+    def with_folders(self, folders: Iterable[str], git_dirs: Iterable[str] = ()) -> "FencePolicy":
+        """Add folders Janus itself made for the run (never ones the agent chose)."""
+        return replace(
+            self,
+            write_roots=_unique([*self.write_roots, *map(os.path.realpath, folders)]),
+            git_dirs=_unique([*self.git_dirs, *map(os.path.realpath, git_dirs)]),
+        )
+
+
+def _unique(items: Iterable[str]) -> tuple[str, ...]:
+    return tuple(dict.fromkeys(items))
+
+
+def is_inside(path: str, folder: str) -> bool:
+    return path == folder or path.startswith(folder.rstrip("/") + "/")
+
+
+def _janus_homes() -> tuple[str, ...]:
+    from janus_constants import get_default_janus_root, get_janus_home
+
+    return _unique(os.path.realpath(p) for p in (get_janus_home(), get_default_janus_root()))
+
+
+def _too_wide(path: str, janus_homes: Iterable[str]) -> bool:
+    """True for ``/``, the user's home or above it, and anything around or in a Janus home."""
+    user_home = os.path.realpath(os.path.expanduser("~"))
+    return is_inside(user_home, path) or any(
+        is_inside(home, path) or is_inside(path, home) for home in janus_homes)
+
+
+def _texts(section: Mapping[str, Any], name: str) -> list[str]:
+    value = section.get(name)
+    if value is None:
+        return []
+    if not isinstance(value, (list, tuple)) or not all(isinstance(v, str) and v.strip() for v in value):
+        raise FenceError(f"terminal.sandbox.{name} must be a list of texts")
+    return [v.strip() for v in value]
+
+
+def _paths(section: Mapping[str, Any], name: str) -> list[str]:
+    paths = [os.path.expanduser(v) for v in _texts(section, name)]
+    for path in paths:
+        if not os.path.isabs(path):
+            raise FenceError(f"terminal.sandbox.{name}: {path!r} must start with / or ~")
+    return [os.path.realpath(path) for path in paths]
+
+
+def policy_from_config(
+    config: Optional[Mapping[str, Any]],
+    *,
+    unattended: bool,
+    start_dir: Optional[str] = None,
+) -> Optional[FencePolicy]:
+    """The policy for a run, or ``None`` when it is not fenced.
+
+    ``start_dir`` counts only for a run a person started: a cron job's folder can
+    be changed by the agent, so it must lie inside ``write_roots``.
+    """
+    terminal = (config or {}).get("terminal")
+    section = terminal.get("sandbox") if isinstance(terminal, Mapping) else None
+    if section is None:
+        return None
+    if not isinstance(section, Mapping):
+        raise FenceError("terminal.sandbox must be a group of settings")
+
+    # YAML reads a bare ``off`` as False.
+    mode = section.get("mode")
+    if mode is None or mode is False or mode == "off":
+        return None
+    if mode == "report":
+        raise FenceError("terminal.sandbox.mode: report is not available in this version")
+    if mode != "enforce":
+        raise FenceError(f"terminal.sandbox.mode: {mode!r} is unknown (off or enforce)")
+
+    unknown = sorted(set(map(str, section)) - _SETTINGS)
+    if unknown:
+        raise FenceError(f"terminal.sandbox: unknown setting {', '.join(unknown)}")
+    if section.get("jobs"):
+        raise FenceError("terminal.sandbox.jobs is not available in this version")
+    scope = section.get("scope") or "unattended"
+    if scope not in ("unattended", "all"):
+        raise FenceError(f"terminal.sandbox.scope: {scope!r} is unknown (unattended or all)")
+
+    homes = _janus_homes()
+    roots = _paths(section, "write_roots")
+    for root in roots:
+        if _too_wide(root, homes):
+            raise FenceError(
+                f"terminal.sandbox.write_roots: {root!r} is too wide or inside the Janus home")
+    read_deny = _paths(section, "read_deny")
+    apps = _texts(section, "apple_events")
+    for app in apps:
+        if not _BUNDLE_ID.fullmatch(app):
+            raise FenceError(f"terminal.sandbox.apple_events: {app!r} is not an app id")
+
+    if not unattended:
+        if scope != "all":
+            return None
+        if start_dir:
+            start = os.path.realpath(start_dir)
+            if not _too_wide(start, homes):
+                roots.append(start)
+    return FencePolicy(
+        write_roots=_unique(roots),
+        read_deny=_unique(read_deny),
+        apple_events=_unique(apps),
+        janus_homes=homes,
+    )

@@ -1053,6 +1053,19 @@ DEFAULT_CONFIG = {
         # Also declared in cli.py's load_cli_config defaults — keep in sync
         # (tests/tools/test_headless_backend.py pins the parity).
         "headless_backend": "auto",
+        # OS sandbox around commands of the LOCAL backend (macOS only so far).
+        # mode: "off" or "enforce"; scope: "unattended" (cron, kanban, TTY-less
+        # one-shots) or "all". Commands may write only to write_roots, temp
+        # folders and a few Janus work folders. Also declared in cli.py's
+        # load_cli_config defaults (tests/tools/test_fence_policy.py pins it).
+        "sandbox": {
+            "mode": "off",
+            "scope": "unattended",
+            "write_roots": [],
+            "read_deny": [],
+            "apple_events": [],
+            "jobs": {},
+        },
         "modal_mode": "auto",
         "cwd": ".",  # Use current directory
         "timeout": 180,
