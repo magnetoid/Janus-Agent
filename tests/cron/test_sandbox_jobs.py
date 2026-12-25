@@ -94,3 +94,77 @@ def test_the_job_is_read_in_its_own_home(home, monkeypatch, tmp_path_factory):
     before = job_ref(JOB, home)
     monkeypatch.setenv("JANUS_HOME", str(tmp_path_factory.mktemp("elsewhere")))
     assert job_ref(JOB, home) == before and before.id == "j" and before.fingerprint
+
+
+# ── telling the owner ────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def lapsing(home, monkeypatch):
+    """The job was approved as JOB; ``tell(...)`` runs it with changes."""
+    from cron import sandbox_jobs
+
+    sandbox = {"mode": "enforce", "jobs": {"j": {"mode": "off", "approved": fingerprint(home)}}}
+    monkeypatch.setattr("janus_cli.config.load_config", lambda: {"terminal": {"sandbox": sandbox}})
+    monkeypatch.setattr("cron.jobs.cron_storage_home", lambda: home)
+
+    def tell(deliver=None, **changes):
+        sent = []
+        sandbox_jobs.tell_if_lapsed({**JOB, **changes}, lambda: home, deliver or (lambda text: sent.append(text)))
+        return sent
+    tell.sandbox = sandbox
+    return tell
+
+
+def test_told_once_per_change(lapsing):
+    assert lapsing() == []
+    first = lapsing(prompt="Other.")
+    assert len(first) == 1 and "'n'" in first[0] and "janus sandbox allow j" in first[0]
+    assert lapsing(prompt="Other.") == []
+    assert len(lapsing(prompt="Third.")) == 1
+
+
+def test_approving_again_resets_it(home, lapsing):
+    assert lapsing(prompt="Other.")
+    lapsing()
+    assert len(lapsing(prompt="Other.")) == 1
+
+
+def test_a_missing_skill_is_told_once_too(lapsing):
+    assert len(lapsing(skills=["gone"])) == 1 and lapsing(skills=["gone"]) == []
+
+
+def test_failed_delivery_is_tried_again(lapsing):
+    lapsing(lambda text: "no network", prompt="Other.")
+    assert len(lapsing(prompt="Other.")) == 1
+
+
+def test_nothing_is_told_when_nothing_was_lost(lapsing):
+    lapsing.sandbox["mode"] = "off"
+    assert lapsing(prompt="Other.") == []
+
+
+def test_trouble_never_reaches_the_job(home, lapsing):
+    def broken(_text):
+        raise RuntimeError("boom")
+    lapsing(broken, prompt="Other.")
+    (home / "cron").write_text("a file where the folder should be", encoding="utf-8")
+    assert len(lapsing(prompt="Other.")) == 1
+    lapsing.sandbox["mode"] = "nonsense"
+    assert lapsing(prompt="Other.") == []
+
+
+def test_a_silent_job_is_told_too(lapsing, tmp_path):
+    from unittest.mock import patch
+
+    from cron import scheduler
+
+    sent = []
+    with (patch.object(scheduler, "get_due_jobs", return_value=[{**JOB, "prompt": "Other."}]),
+          patch.object(scheduler, "advance_next_run"), patch.object(scheduler, "mark_job_run"),
+          patch.object(scheduler, "save_job_output", return_value="out.md"),
+          patch.object(scheduler, "_get_janus_home", return_value=tmp_path),
+          patch.object(scheduler, "_deliver_result", side_effect=lambda job, text, **kw: sent.append(text)),
+          patch.object(scheduler, "run_job", return_value=(True, "# out", "[SILENT]", None))):
+        scheduler.tick(verbose=False)
+    assert len(sent) == 1 and "janus sandbox allow j" in sent[0]

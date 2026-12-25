@@ -8,11 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
+import threading
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterator, Mapping, Optional
 
-from tools.environments.fence import JobRef, has_entry
+from tools.environments.fence import JobRef, entry_state, has_entry, policy_from_config
+
+logger = logging.getLogger(__name__)
 
 _FIELDS = ("prompt", "workdir", "profile", "script")
 
@@ -137,3 +141,60 @@ def ref_if_listed(job: Mapping[str, Any], home: Path) -> Optional[JobRef]:
     finally:
         reset_janus_home_override(token)
     return job_ref(job, home) if any(has_entry(c, str(job["id"])) for c in configs) else None
+
+
+_notices_lock = threading.Lock()
+
+
+def _notices() -> Path:
+    """Job id to the changed fingerprint the owner heard about.
+
+    Not in ``cron/state``: sandboxed jobs may write there.
+    """
+    from cron.jobs import cron_storage_home
+
+    return cron_storage_home() / "cron" / "sandbox_notices.json"
+
+
+def _told() -> dict[str, str]:
+    try:
+        told = json.loads(_notices().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return told if isinstance(told, dict) else {}
+
+
+def tell_if_lapsed(
+    job: Mapping[str, Any], home: Callable[[], Path], deliver: Callable[[str], Optional[str]]
+) -> None:
+    """Tell the owner once that a change cost the job its sandbox settings. Never raises.
+
+    *deliver* returns an error text when the message did not arrive.
+    """
+    from janus_cli.config import load_config
+    from utils import atomic_json_write
+
+    try:
+        config, job_id = load_config(), str(job["id"])
+        if not has_entry(config, job_id):
+            return
+        ref = job_ref(job, home())
+        now = ref.fingerprint or ""
+        with _notices_lock:
+            told = _told()
+            if entry_state(config, ref) == "approved":
+                if told.pop(job_id, None) is not None:
+                    atomic_json_write(_notices(), told)
+                return
+            if told.get(job_id) == now or policy_from_config(config, unattended=True, job=ref) is None:
+                return
+        text = (f"⚠️ Cron job '{job.get('name') or job_id}' has changed since you approved its "
+                "sandbox settings, so they no longer count. Check the job, then run: "
+                f"janus sandbox allow {job_id}")
+        logger.warning("%s", text)
+        if deliver(text):
+            return
+        with _notices_lock:
+            atomic_json_write(_notices(), {**_told(), job_id: now})
+    except Exception as exc:
+        logger.warning("Job '%s': could not tell about its sandbox settings: %s", job.get("id"), exc)

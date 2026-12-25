@@ -294,6 +294,16 @@ def _sandbox_value(job: dict, janus_home: Optional[Path] = None) -> str:
     return value_for_run(str(janus_home) if janus_home else None, job=ref)
 
 
+def _tell_if_sandbox_lapsed(job: dict, adapters, loop) -> None:
+    from cron.sandbox_jobs import tell_if_lapsed
+
+    tell_if_lapsed(
+        job,
+        lambda: _job_profile_home(job["id"], job.get("profile")) or _get_janus_home(),
+        lambda text: _deliver_result(job, text, adapters=adapters, loop=loop),
+    )
+
+
 def _child_env(env: dict):
     """The environment of a job process, its keys out of sight of a sandboxed job."""
     from janus_cli.private_env import hidden
@@ -2608,6 +2618,7 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                 reliability_on = reliability_enabled(load_config() or {})
             except Exception:
                 reliability_on = False
+            _tell_if_sandbox_lapsed(job, adapters, loop)
             try:
                 # The stored job is never changed: the note rides on a copy,
                 # which also reaches a job that runs in its own process.
