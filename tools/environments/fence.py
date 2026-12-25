@@ -15,6 +15,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 from dataclasses import asdict, dataclass, fields, replace
 from typing import Any, Iterable, Mapping, Optional
@@ -210,6 +211,26 @@ def active_policy(task_id: Optional[str] = None) -> Optional[FencePolicy]:
     if policy is not None and own:
         policy = policy.with_folders(own.get("folders", ()), own.get("git_dirs", ()))
     return policy
+
+
+def make_private_dir() -> str:
+    """A fresh folder only one fenced shell or process may use.
+
+    Directly under /tmp: a Unix socket path may have only 104 bytes.
+    """
+    path = tempfile.mkdtemp(prefix="janus-fence-", dir="/tmp")
+    os.mkdir(f"{path}/tmp", 0o700)
+    return path
+
+
+def blocked_hint(policy: Optional[FencePolicy], output: str, returncode: int) -> Optional[str]:
+    """What to tell the agent when the fence probably stopped its command."""
+    if policy is None or returncode == 0 or "Operation not permitted" not in output:
+        return None
+    folders = ", ".join(policy.write_roots) or "none besides the temp folder"
+    return ("The terminal sandbox is on and may be the cause. "
+            f"Writable folders: {folders}. Only the owner can change this "
+            "(terminal.sandbox in config.yaml).")
 
 
 _started: set[str] = set()

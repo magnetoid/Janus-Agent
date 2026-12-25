@@ -11,6 +11,7 @@ import tempfile
 import time
 from pathlib import Path
 
+from tools.environments import fence as _fence
 from tools.environments.base import BaseEnvironment, _pipe_stdin
 from janus_cli._subprocess_compat import windows_hide_flags
 
@@ -459,13 +460,30 @@ class LocalEnvironment(BaseEnvironment):
     Spawn-per-call: every execute() spawns a fresh bash process.
     Session snapshot preserves env vars across calls.
     CWD persists via file-based read after each command.
+
+    With *fence* every process runs inside the OS sandbox, or ``FenceError`` is
+    raised. Such a shell keeps its state in its own folder, ``fence_dir``.
     """
 
-    def __init__(self, cwd: str = "", timeout: int = 60, env: dict = None):
+    def __init__(self, cwd: str = "", timeout: int = 60, env: dict = None,
+                 fence: "_fence.FencePolicy | None" = None):
         if cwd:
             cwd = os.path.expanduser(cwd)
-        super().__init__(cwd=cwd or os.getcwd(), timeout=timeout, env=env)
-        self.init_session()
+        self.fence = fence
+        self.fence_dir = _fence.make_private_dir() if fence is not None else None
+        try:
+            super().__init__(cwd=cwd or os.getcwd(), timeout=timeout, env=env)
+            self.init_session()
+        except BaseException:
+            self._remove_fence_dir()
+            raise
+
+    def _session_files_dir(self) -> str:
+        return self.fence_dir or super()._session_files_dir()
+
+    def _remove_fence_dir(self) -> None:
+        if self.fence_dir:
+            shutil.rmtree(self.fence_dir, ignore_errors=True)
 
     def get_temp_dir(self) -> str:
         """Return a shell-safe writable temp dir for local execution.
@@ -531,6 +549,9 @@ class LocalEnvironment(BaseEnvironment):
                 cmd_string = _prepend_shell_init(cmd_string, init_files)
         args = [bash, "-l", "-c", cmd_string] if login else [bash, "-c", cmd_string]
         run_env = _make_run_env(self.env)
+        if self.fence is not None:
+            args = _fence.fenced_argv(args, self.fence, self.fence_dir)
+            run_env["TMPDIR"] = f"{self.fence_dir}/tmp"
 
         # Recover when the cwd has been deleted out from under us — usually by
         # a previous tool call that ran ``rm -rf`` on its own working dir
@@ -737,6 +758,7 @@ class LocalEnvironment(BaseEnvironment):
 
     def cleanup(self):
         """Clean up temp files."""
+        self._remove_fence_dir()
         for f in (self._snapshot_path, self._cwd_file):
             try:
                 os.unlink(f)

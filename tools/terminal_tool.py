@@ -55,6 +55,7 @@ logger = logging.getLogger(__name__)
 # The terminal tool polls this during command execution so it can kill
 # long-running subprocesses immediately instead of blocking until timeout.
 # ---------------------------------------------------------------------------
+from tools.environments.fence import FenceError, blocked_hint
 from tools.interrupt import is_interrupted, _interrupt_event  # noqa: F401 — re-exported
 # display_janus_home imported lazily at call site (stale-module safety during janus update)
 
@@ -1051,8 +1052,6 @@ def find_by_env_key(mapping: Dict[str, Any], task_id: Optional[str]):
 
     Falls back to the raw task id, but never hands a fenced run an unfenced shell.
     """
-    from tools.environments.fence import FenceError
-
     try:
         key, policy = _env_key_and_fence(task_id)
     except FenceError:
@@ -1232,6 +1231,9 @@ def _create_environment(env_type: str, image: str, cwd: str, timeout: int,
     docker_extra_args = cc.get("docker_extra_args", [])
 
     if env_type == "local":
+        fence = (local_config or {}).get("fence")
+        if fence is not None:
+            return _LocalEnvironment(cwd=cwd, timeout=timeout, fence=fence)
         return _LocalEnvironment(cwd=cwd, timeout=timeout)
     
     elif env_type == "docker":
@@ -2081,6 +2083,7 @@ def terminal_tool(
                         session_key=session_key,
                         env_vars=env.env if hasattr(env, 'env') else None,
                         use_pty=effective_pty,
+                        **({"fence": fence} if fence is not None else {}),
                     )
                 else:
                     proc_session = process_registry.spawn_via_env(
@@ -2272,6 +2275,8 @@ def terminal_tool(
                     result_data["watch_patterns"] = proc_session.watch_patterns
 
                 return json.dumps(result_data, ensure_ascii=False)
+            except FenceError:
+                raise
             except Exception as e:
                 return json.dumps({
                     "output": "",
@@ -2295,6 +2300,8 @@ def terminal_tool(
                         ),
                     }
                     result = env.execute(command, **execute_kwargs)
+                except FenceError:
+                    raise  # refused, not a passing fault: answered below, no retry
                 except Exception as e:
                     error_str = str(e).lower()
                     if "timeout" in error_str:
@@ -2332,6 +2339,8 @@ def terminal_tool(
             # means our limit stopped it. Read before plugins can rewrite it.
             hit_our_timeout = returncode == 124 and output.rstrip().endswith(
                 f"[Command timed out after {effective_timeout}s]")
+
+            fence_hint = blocked_hint(fence, output, returncode)
 
             # Add helpful message for sudo failures in messaging context
             output = _handle_sudo_failure(output, env_type)
@@ -2394,9 +2403,20 @@ def terminal_tool(
                 result_dict["exit_code_meaning"] = exit_note
             if hit_our_timeout:
                 result_dict["hint"] = _timeout_hint(effective_timeout)
+            if fence_hint:
+                result_dict["hint"] = "\n\n".join(filter(None, [result_dict.get("hint"), fence_hint]))
 
             return json.dumps(result_dict, ensure_ascii=False)
 
+    except FenceError as e:
+        logger.warning("terminal_tool: command not run, sandbox unavailable: %s", e)
+        return json.dumps({
+            "output": "",
+            "exit_code": -1,
+            "error": ("Command not run: the terminal sandbox could not be applied: "
+                      f"{e}. Only the owner can change terminal.sandbox."),
+            "status": "blocked",
+        }, ensure_ascii=False)
     except Exception as e:
         import traceback
         tb_str = traceback.format_exc()

@@ -34,6 +34,7 @@ import logging
 import os
 import platform
 import shlex
+import shutil
 import signal
 import subprocess
 import threading
@@ -41,6 +42,7 @@ import time
 import uuid
 
 _IS_WINDOWS = platform.system() == "Windows"
+from tools.environments import fence as _fence
 from tools.environments.local import _find_shell, _resolve_safe_cwd, _sanitize_subprocess_env
 from janus_cli._subprocess_compat import windows_hide_flags
 from dataclasses import dataclass, field
@@ -132,6 +134,7 @@ class ProcessSession:
     _lock: threading.Lock = field(default_factory=threading.Lock)
     _reader_thread: Optional[threading.Thread] = field(default=None, repr=False)
     _pty: Any = field(default=None, repr=False)  # ptyprocess handle (when use_pty=True)
+    fence_dir: Optional[str] = None              # private folder of a sandboxed process
 
 
 class ProcessRegistry:
@@ -520,6 +523,7 @@ class ProcessRegistry:
         session_key: str = "",
         env_vars: dict = None,
         use_pty: bool = False,
+        fence: "_fence.FencePolicy | None" = None,
     ) -> ProcessSession:
         """
         Spawn a background process locally.
@@ -530,7 +534,34 @@ class ProcessRegistry:
             use_pty: If True, use a pseudo-terminal via ptyprocess for interactive
                      CLI tools (Codex, Claude Code, Python REPL). Falls back to
                      subprocess.Popen if ptyprocess is not installed.
+            fence: Run inside the OS sandbox with this policy. Raises
+                   ``FenceError`` instead of starting without it.
         """
+        argv = [_find_shell(), "-lic", f"set +m; {command}"]
+        if fence is not None:
+            fence_dir = _fence.make_private_dir()
+            try:
+                argv = _fence.fenced_argv(argv, fence, fence_dir)
+                return self._spawn_local(argv, command, cwd, task_id, session_key,
+                                         {**(env_vars or {}), "TMPDIR": f"{fence_dir}/tmp"},
+                                         use_pty, fence_dir)
+            except BaseException:
+                shutil.rmtree(fence_dir, ignore_errors=True)
+                raise
+        return self._spawn_local(argv, command, cwd, task_id, session_key, env_vars, use_pty)
+
+    def _spawn_local(
+        self,
+        argv: List[str],
+        command: str,
+        cwd: Optional[str],
+        task_id: str,
+        session_key: str,
+        env_vars: Optional[dict],
+        use_pty: bool,
+        fence_dir: Optional[str] = None,
+    ) -> ProcessSession:
+        """Start *argv* and track it; see ``spawn_local``."""
         session = ProcessSession(
             id=f"proc_{uuid.uuid4().hex[:12]}",
             command=command,
@@ -538,6 +569,7 @@ class ProcessRegistry:
             session_key=session_key,
             cwd=_resolve_safe_cwd(cwd or os.getcwd()),
             started_at=time.time(),
+            fence_dir=fence_dir,
         )
 
         if use_pty:
@@ -547,11 +579,10 @@ class ProcessRegistry:
                     from winpty import PtyProcess as _PtyProcessCls
                 else:
                     from ptyprocess import PtyProcess as _PtyProcessCls
-                user_shell = _find_shell()
                 pty_env = _sanitize_subprocess_env(os.environ, env_vars)
                 pty_env["PYTHONUNBUFFERED"] = "1"
                 pty_proc = _PtyProcessCls.spawn(
-                    [user_shell, "-lic", f"set +m; {command}"],
+                    argv,
                     cwd=session.cwd,
                     env=pty_env,
                     dimensions=(30, 120),
@@ -585,7 +616,6 @@ class ProcessRegistry:
         # Standard Popen path (non-PTY or PTY fallback)
         # Use the user's login shell for consistency with LocalEnvironment --
         # ensures rc files are sourced and user tools are available.
-        user_shell = _find_shell()
         # Force unbuffered output for Python scripts so progress is visible
         # during background execution (libraries like tqdm/datasets buffer when
         # stdout is a pipe, hiding output from process(action="poll")).
@@ -594,7 +624,7 @@ class ProcessRegistry:
         _popen_kwargs = {"creationflags": windows_hide_flags()} if _IS_WINDOWS else {}
 
         proc = subprocess.Popen(
-            [user_shell, "-lic", f"set +m; {command}"],
+            argv,
             text=True,
             cwd=session.cwd,
             env=bg_env,
@@ -870,6 +900,8 @@ class ProcessRegistry:
             was_running = self._running.pop(session.id, None) is not None
             self._finished[session.id] = session
         self._write_checkpoint()
+        if session.fence_dir:
+            shutil.rmtree(session.fence_dir, ignore_errors=True)
 
         # Only enqueue completion notification on the FIRST move.  Without
         # this guard, kill_process() and the reader thread can both call
