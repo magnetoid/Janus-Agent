@@ -44,9 +44,12 @@ import time
 import uuid
 
 _IS_WINDOWS = platform.system() == "Windows"
-from typing import Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Dict, List, Optional
 
 from tools.thread_context import propagate_context_to_thread
+
+if TYPE_CHECKING:
+    from tools.environments.fence import FencePolicy
 
 # Availability gate.  On Windows we fall back to loopback TCP for the
 # sandbox RPC transport (AF_UNIX is unreliable on Windows Python) — see
@@ -1064,6 +1067,24 @@ def _execute_remote(
 # Main entry point
 # ---------------------------------------------------------------------------
 
+def _staging(policy: "Optional[FencePolicy]") -> "tuple[str, Optional[str]]":
+    """The folder for the script and the path of its socket (None on Windows).
+
+    Under a policy both lie in one private folder, the only place of the kind
+    the fence opens.
+    """
+    if policy is not None:
+        from tools.environments.fence import make_private_dir
+
+        private = make_private_dir()
+        return private, os.path.join(private, "rpc.sock")
+    folder = tempfile.mkdtemp(prefix="janus_sandbox_")
+    if _IS_WINDOWS:
+        return folder, None
+    sock_dir = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
+    return folder, os.path.join(sock_dir, f"janus_rpc_{uuid.uuid4().hex}.sock")
+
+
 def execute_code(
     code: str,
     task_id: Optional[str] = None,
@@ -1098,12 +1119,14 @@ def execute_code(
     from tools.terminal_tool import _get_env_config
     env_type = _get_env_config()["env_type"]
 
+    policy = None
     if env_type == "local":
-        from tools.environments.fence import refusal
+        from tools.environments.fence import FenceError, host_policy
 
-        refused = refusal("execute_code")
-        if refused:
-            return tool_error(refused)
+        try:
+            policy = host_policy(task_id)
+        except FenceError as exc:
+            return tool_error(f"execute_code not run: the terminal sandbox could not be applied: {exc}")
 
     # execute_code runs arbitrary Python (subprocess/os.system/...) that never
     # passes through terminal()/DANGEROUS_PATTERNS, so guard the whole script
@@ -1140,7 +1163,7 @@ def execute_code(
         sandbox_tools = SANDBOX_ALLOWED_TOOLS
 
     # --- Set up temp directory with janus_tools.py and script.py ---
-    tmpdir = tempfile.mkdtemp(prefix="janus_sandbox_")
+    tmpdir, sock_path = _staging(policy)
     # Use /tmp on macOS to avoid the long /var/folders/... path that pushes
     # Unix domain socket paths past the 104-byte macOS AF_UNIX limit.
     # On Linux, tempfile.gettempdir() already returns /tmp.
@@ -1152,14 +1175,8 @@ def execute_code(
     # same ephemeral port, same 1-connection listen queue, same serialized
     # request/response framing.  The generated client reads the transport
     # selector from JANUS_RPC_SOCKET (path vs. ``tcp://host:port``).
-    _sock_tmpdir = "/tmp" if sys.platform == "darwin" else tempfile.gettempdir()
     _use_tcp_rpc = _IS_WINDOWS
-    if _use_tcp_rpc:
-        sock_path = None  # not used on Windows; TCP endpoint stored below
-        rpc_endpoint = None  # set after bind()
-    else:
-        sock_path = os.path.join(_sock_tmpdir, f"janus_rpc_{uuid.uuid4().hex}.sock")
-        rpc_endpoint = sock_path
+    rpc_endpoint = sock_path  # TCP: set after bind()
 
     tool_call_log: list = []
     tool_call_counter = [0]  # mutable so the RPC thread can increment
@@ -1282,12 +1299,19 @@ def execute_code(
         #              project deps like pandas and user files resolve.
         # Env scrubbing and tool whitelist apply identically in both modes.
         _mode = _get_execution_mode()
-        _child_python = _resolve_child_python(_mode)
+        _child_python = _resolve_child_python(_mode, policy)
         _child_cwd = _resolve_child_cwd(_mode, tmpdir)
         _script_path = os.path.join(tmpdir, "script.py")
 
+        _child_argv = [_child_python, _script_path]
+        if policy is not None:
+            from tools.environments.fence import fenced_argv
+
+            _child_argv = fenced_argv(_child_argv, policy, tmpdir)
+            child_env["TMPDIR"] = os.path.join(tmpdir, "tmp")
+
         proc = subprocess.Popen(
-            [_child_python, _script_path],
+            _child_argv,
             cwd=_child_cwd,
             env=child_env,
             stdout=subprocess.PIPE,
@@ -1468,6 +1492,12 @@ def execute_code(
             # Include stderr in output so the LLM sees the traceback
             if stderr_text:
                 result["output"] = stdout_text + "\n--- stderr ---\n" + stderr_text
+            from tools.environments.fence import blocked_hint
+
+            hint = blocked_hint(policy, stdout_text + stderr_text, exit_code)
+            if hint:
+                result["error"] += f"\n\n{hint}"
+                result["output"] += f"\n\n{hint}"
 
         return json.dumps(result, ensure_ascii=False)
 
@@ -1613,14 +1643,20 @@ def _get_execution_mode() -> str:
 
 
 @functools.lru_cache(maxsize=32)
-def _is_usable_python(python_path: str) -> bool:
+def _is_usable_python(python_path: str, policy: "Optional[FencePolicy]" = None) -> bool:
     """Check whether a candidate Python interpreter is usable for execute_code.
 
     Requires Python 3.8+ (f-strings and stdlib modules the RPC stubs need).
-    Cached so we don't fork a subprocess on every execute_code call.
+    Cached so we don't fork a subprocess on every execute_code call. Under a
+    policy it runs inside the fence: the agent may be able to write that file.
     """
+    run: Any = subprocess.run
+    if policy is not None:
+        from tools.environments.fence import run_as_current
+
+        run = functools.partial(run_as_current, policy=policy)
     try:
-        result = subprocess.run(
+        result = run(
             [python_path, "-c",
              "import sys; sys.exit(0 if sys.version_info >= (3, 8) else 1)"],
             timeout=5,
@@ -1632,7 +1668,7 @@ def _is_usable_python(python_path: str) -> bool:
         return False
 
 
-def _resolve_child_python(mode: str) -> str:
+def _resolve_child_python(mode: str, policy: "Optional[FencePolicy]" = None) -> str:
     """Pick the Python interpreter for the execute_code subprocess.
 
     In ``strict`` mode, always ``sys.executable`` — guaranteed to work and
@@ -1662,7 +1698,7 @@ def _resolve_child_python(mode: str) -> str:
                 candidate = os.path.join(root, subdir, exe)
                 if not (os.path.isfile(candidate) and os.access(candidate, os.X_OK)):
                     continue
-                if _is_usable_python(candidate):
+                if _is_usable_python(candidate, policy):
                     return candidate
                 # Found the interpreter but it failed the version check —
                 # log once and fall through to sys.executable.
