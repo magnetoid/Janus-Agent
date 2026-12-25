@@ -65,6 +65,17 @@ def test_allow_shows_what_it_covers(config_file, answer, capsys):
     assert "\x1b" not in shown
 
 
+def test_allow_shows_who_answers_and_where_it_sends(config_file, answer, capsys):
+    from cron.jobs import load_jobs, save_jobs
+
+    changes = {"base_url": "http://other/v1", "model": "strange", "deliver": "telegram:9", "a_new_setting": "seen"}
+    save_jobs([{**job, **changes} for job in load_jobs()])
+    cli("allow", "abc123", "--mode", "off")
+    shown = capsys.readouterr().out
+    for text in changes.values():
+        assert text in shown
+
+
 @pytest.mark.parametrize("text", ["", "n", "no", "x"])
 def test_anything_but_yes_changes_nothing(config_file, answer, text):
     before = config_file.read_bytes()

@@ -732,7 +732,7 @@ def launch_detached_profile_gateway_restart(
 
     watcher_argv = [
         sys.executable,
-        "-c",
+        "-P", "-c",
         watcher,
         str(old_pid),
         str(max(120.0, exit_timeout)),

@@ -90,7 +90,7 @@ terminal:
   to the general ones; its `mode` replaces the general one.
 - An entry in `jobs` is valid only for the job as the owner saw it. The owner
   writes it with `janus sandbox allow JOB ...`, which stores a fingerprint of the
-  job's prompt, script (path and contents), working folder, profile and skills. If
+  job's settings, script and skills (see "Decided in the second pull request"). If
   any of them changes, the entry opens nothing any more, the general settings
   apply (but a `mode: enforce` in the entry stays), and the owner gets one message. Otherwise the agent could put new instructions into
   an exempted job.
@@ -175,9 +175,19 @@ own fence is applied last, so a command cannot loosen it.
 - A lapsed entry never loosens. `mode: enforce` in an entry always counts; the
   rest of it counts only while the fingerprint matches. Otherwise an agent could
   leave the sandbox by changing its own job.
-- The fingerprint covers contents: all files of the listed skills and bundles, and
-  the files of the scripts folder that the script names, directly or through
-  another. What cannot be found, or found twice, cannot be approved.
+- The fingerprint covers every field of the job except its name, schedule and run
+  state, so a field added later counts by itself. It also covers contents: all
+  files of the listed skills and bundles, the files of the scripts folder that the
+  script names, directly or through another, every module beside those, `SOUL.md`,
+  and the instruction file of the job's folder. What cannot be found, or found
+  twice, cannot be approved.
+- It is compared again after the job's script ran and after the skills were
+  loaded. A job that changed in between does not run.
+- The message about a lapsed entry goes to the owner's home channel, because the
+  agent can change where a job delivers.
+- A script that fails inside the sandbox is never marked as broken.
+- Janus starts its own Python with `-P`, so that no module is taken from the
+  current folder.
 - An exempted job carries the word `off`. An empty value means that nobody
   decided, and `scope: all` would then fence the job.
 - Skills an exempted job opens on its own while running are not covered.

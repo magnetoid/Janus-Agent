@@ -99,7 +99,7 @@ def _with_entry(args, job_id: str, fingerprint: str) -> tuple[dict, dict]:
 
 def _show_job(job: dict, home: Path) -> None:
     from cron.jobs import _normalize_skill_list
-    from cron.sandbox_jobs import script_files
+    from cron.sandbox_jobs import script_files, settings
 
     files = [p.name for p in script_files(job, home)]
     skills = _normalize_skill_list(job.get("skill"), job.get("skills"))
@@ -109,10 +109,13 @@ def _show_job(job: dict, home: Path) -> None:
         print(f"  | {line}")
     if files:
         print(f"Script:   {_plain(', uses '.join([files[0], ', '.join(files[1:])]) if files[1:] else files[0])}")
-    for label, value in (("Folder", job.get("workdir")), ("Profile", job.get("profile")),
-                         ("Skills", ", ".join(skills)), ("Gets output of", job.get("context_from"))):
-        if value:
-            print(f"{label + ':':<9} {_plain(value)}")
+    if skills:
+        print(f"Skills:   {_plain(', '.join(skills))}")
+    labels = {"workdir": "Folder:  ", "profile": "Profile: ", "model": "Model:   ", "provider": "Provider:",
+              "base_url": "Server:  ", "deliver": "Sends to:", "context_from": "Gets output of:"}
+    for name, value in settings(job).items():
+        if name not in ("prompt", "script", "origin"):
+            print(f"{labels.get(name, name + ':')} {_plain(value)}")
 
 
 def _show_policy(policy: Optional[FencePolicy]) -> None:

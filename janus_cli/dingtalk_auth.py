@@ -165,8 +165,8 @@ def _ensure_qrcode_installed() -> bool:
 
     # Try uv first (Janus convention), then pip
     for cmd in (
-        [sys.executable, "-m", "uv", "pip", "install", "qrcode"],
-        [sys.executable, "-m", "pip", "install", "-q", "qrcode"],
+        [sys.executable, "-P", "-m", "uv", "pip", "install", "qrcode"],
+        [sys.executable, "-P", "-m", "pip", "install", "-q", "qrcode"],
     ):
         try:
             subprocess.check_call(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

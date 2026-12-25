@@ -219,7 +219,7 @@ class _SlashWorker:
 
         argv = [
             sys.executable,
-            "-m",
+            "-P", "-m",
             "tui_gateway.slash_worker",
             "--session-key",
             session_key,
@@ -6632,7 +6632,7 @@ def _(rid, params: dict) -> dict:
         return _ok(rid, {"blocked": True, "hint": hint, "code": -1, "output": ""})
     try:
         r = subprocess.run(
-            [sys.executable, "-m", "janus_cli.main", *argv],
+            [sys.executable, "-P", "-m", "janus_cli.main", *argv],
             capture_output=True,
             text=True,
             timeout=min(int(params.get("timeout", 240)), 600),

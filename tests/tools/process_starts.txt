@@ -83,7 +83,6 @@ tools/checkpoint_manager.py::_init_store	The checkpoint store has git settings o
 tools/checkpoint_manager.py::_run_git	The checkpoint store has git settings of its own and skips nested repositories.
 tools/code_execution_tool.py::_is_usable_python	Uses run_as_current under a policy; this is the branch without one.
 tools/computer_use/cua_backend.py::_CuaDriverSession._aenter	Drives the screen through its own toolset, which the owner turns on.
-tools/env_probe.py::_run	A program and arguments fixed in Janus; asks for a version or a stored login.
 tools/environments/base.py::_popen_bash	Used by the remote backends only; the local one starts its shell itself.
 tools/environments/docker.py	Runs commands in a container or on another machine; the start here is the client.
 tools/environments/fence.py::fenced_argv	The sandbox itself: checks once that it starts, and asks for the user's folders.

@@ -256,7 +256,7 @@ def _cmd_install(*, realtime: bool, assume_yes: bool) -> int:
     print(f"\n[1/3] pip install: {' '.join(pip_pkgs)}")
     try:
         res = _sp.run(
-            [sys.executable, "-m", "pip", "install", "--upgrade", *pip_pkgs],
+            [sys.executable, "-P", "-m", "pip", "install", "--upgrade", *pip_pkgs],
             check=False,
         )
         if res.returncode != 0:
@@ -270,7 +270,7 @@ def _cmd_install(*, realtime: bool, assume_yes: bool) -> int:
     print("\n[2/3] python -m playwright install chromium")
     try:
         res = _sp.run(
-            [sys.executable, "-m", "playwright", "install", "chromium"],
+            [sys.executable, "-P", "-m", "playwright", "install", "chromium"],
             check=False,
         )
         if res.returncode != 0:

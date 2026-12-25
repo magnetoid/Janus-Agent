@@ -386,7 +386,18 @@ janus sandbox revoke "Backup"
 
 With `--mode off`, the job runs without the sandbox and has full access to your computer. That includes everything it reads and every skill it opens by itself, so use it only for a job you trust completely.
 
-**What you allow counts only for the job as you saw it.** The agent can edit jobs, so Janus remembers the job's prompt, folder, profile and the jobs it gets output from, its script with the helpers that script names, and all files of its skills. When any of these changes, also through you or an update of a skill, the job goes back to the general settings and you get one message. Only `--mode enforce` stays. Look at the job, then run `janus sandbox allow` with its name to approve it again; what you allowed before is kept.
+**What you allow counts only for the job as you saw it.** The agent can edit jobs, so Janus remembers everything that decides what the job does:
+
+- all its settings, such as the prompt, the model and where it sends the result, but not its name and schedule;
+- its script, every file that script names, and every Python module in the same folder;
+- all files of its skills;
+- `SOUL.md`, and `AGENTS.md` or a similar file in the job's folder.
+
+When any of these changes, also through you or an update of a skill, the job goes back to the general settings and you get one message in your home channel. Without a home channel it goes where the job delivers, and `janus sandbox list` shows it too. Only `--mode enforce` stays. Look at the job, then run `janus sandbox allow` with its name to approve it again; what you allowed before is kept.
+
+A new Python file beside the script also counts as a change. If you save many scripts, give the job's script a folder of its own inside `~/.janus/scripts`.
+
+Not remembered: Janus's memory, the job's last report, the output of the jobs it reads from, and files it opens while it works. They can still influence what the job does.
 
 A job cannot be approved when one of its skills or its script is missing, when two skills have the same name, or when a skill's folder links to another folder. Skills from plugins cannot be approved either.
 

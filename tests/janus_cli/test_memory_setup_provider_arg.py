@@ -88,7 +88,7 @@ class TestInstallDependenciesRunner:
             tmp_path, lambda b: "/usr/bin/pip3" if b == "pip3" else None
         )
         assert cmd is not None
-        assert cmd[:4] == [py, "-m", "pip", "install"]
+        assert cmd[:5] == [py, "-P", "-m", "pip", "install"]
         assert "Falling back to standard pip" in capsys.readouterr().out
 
     def test_aborts_when_neither_uv_nor_pip(self, tmp_path, capsys):

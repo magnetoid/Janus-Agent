@@ -112,7 +112,7 @@ class TestBuildRelaunchArgv:
     def test_falls_back_to_python_module(self, monkeypatch):
         monkeypatch.setattr(relaunch_mod, "resolve_janus_bin", lambda: None)
         argv = relaunch_mod.build_relaunch_argv(["--resume", "abc"])
-        assert argv == [sys.executable, "-m", "janus_cli.main", "--resume", "abc"]
+        assert argv == [sys.executable, "-P", "-m", "janus_cli.main", "--resume", "abc"]
 
     def test_preserves_inherited_flags(self, monkeypatch):
         monkeypatch.setattr(relaunch_mod, "resolve_janus_bin", lambda: "/usr/bin/janus")

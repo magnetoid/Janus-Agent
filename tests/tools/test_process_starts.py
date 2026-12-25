@@ -174,3 +174,20 @@ def test_the_finder_knows_fenced_functions_and_types():
     text = ("import subprocess\nclass A:\n    p: subprocess.Popen\n    def f(self, p: subprocess.Popen):\n"
             "        subprocess.run(fenced_argv([]))\n    def g(self):\n        subprocess.run([])\n")
     assert starts(text) == [(5, "A.f", True), (7, "A.g", False)]
+
+
+# These start in a fixed folder: Janus's own.
+_OWN_FOLDER = {"agent/learning_gain.py", "janus_cli/profiles.py", "janus_cli/web_server.py"}
+
+
+def test_janus_never_runs_python_from_the_folder_it_is_in():
+    """``python -m`` and ``-c`` look for modules in the current folder first, which an
+    agent may be able to write. ``-P`` and ``-I`` turn that off."""
+    loose = re.compile(r'sys\.executable,\s*"-(m|c)"')
+    files = subprocess.run(["git", "ls-files", "-z", "*.py"], cwd=ROOT, capture_output=True, text=True,
+                           check=True).stdout.split("\0")
+    found = [name for name in files
+             if name and not name.startswith((*SKIPPED, "scripts/", "skills/", "optional-skills/"))
+             and name not in _OWN_FOLDER and (ROOT / name).is_file()
+             and loose.search((ROOT / name).read_text(encoding="utf-8"))]
+    assert not found

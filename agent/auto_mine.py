@@ -197,7 +197,9 @@ _MAX_REMEMBERED = 500
 
 
 def _exit_argv() -> List[str]:
-    return [sys.executable, "-c", "from agent.auto_mine import exit_main; exit_main()"]
+    """Runs the code of this process, and nothing from the current folder (``-P``)."""
+    bootstrap = "import sys; sys.path.insert(0, sys.argv.pop(1)); from agent.auto_mine import exit_main; exit_main()"
+    return [sys.executable, "-P", "-c", bootstrap, str(Path(__file__).resolve().parent.parent)]
 
 
 def _mined_path() -> Path:

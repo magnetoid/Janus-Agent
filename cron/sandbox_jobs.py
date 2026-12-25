@@ -18,7 +18,12 @@ from tools.environments.fence import JobRef, entry_state, has_entry, policy_from
 
 logger = logging.getLogger(__name__)
 
-_FIELDS = ("prompt", "workdir", "profile", "script")
+# Everything else in a job counts, also a field added later. ``skill`` and
+# ``skills`` are read together, below.
+_HARMLESS = {"id", "name", "schedule", "schedule_display", "repeat", "enabled", "state", "paused_at",
+             "paused_reason", "created_at", "next_run_at", "skill", "skills"}
+_HARMLESS_STARTS = ("last_", "_")
+_IMPORTABLE = {".py", ".pyc", ".so", ".pyd"}
 
 
 class _Unknown(Exception):
@@ -35,8 +40,18 @@ def _tree(folder: Path) -> Iterator[Path]:
             yield path
 
 
+def settings(job: Mapping[str, Any]) -> dict[str, Any]:
+    """The job's own fields that decide what it does; the empty ones are left out."""
+    return {name: value for name, value in job.items()
+            if value and name not in _HARMLESS and not name.startswith(_HARMLESS_STARTS)}
+
+
 def script_files(job: Mapping[str, Any], home: Path) -> list[Path]:
-    """The job's script and every file of the scripts folder it names, also through another."""
+    """The job's script and every file of the scripts folder it can load.
+
+    That is what it names, also through another file, and every module beside
+    those: Python looks there first, also for modules that others import.
+    """
     name = str(job.get("script") or "").strip()
     if not name:
         return []
@@ -49,7 +64,8 @@ def script_files(job: Mapping[str, Any], home: Path) -> list[Path]:
     for path in found:  # grows while it is read
         text = path.read_bytes().decode("utf-8", "ignore")
         for other in list(others):
-            if re.search(rf"(?<!\w){re.escape(other.stem)}(?!\w)", text):
+            beside = other.suffix in _IMPORTABLE and path.parent in other.parents
+            if beside or re.search(rf"(?<!\w){re.escape(other.stem)}(?!\w)", text):
                 found.append(other)
                 others.remove(other)
     return found
@@ -82,16 +98,24 @@ def _skill_files(name: str) -> list[Path]:
 
 def _listed_files(name: str) -> list[Path]:
     """Files of a skill, or of a bundle and all its skills."""
-    from agent.skill_bundles import _iter_bundle_files, _load_bundle_file, _slugify
+    from agent.skill_bundles import get_skill_bundles, resolve_bundle_command_key
 
-    files = []
-    for path in _iter_bundle_files():
-        bundle = _load_bundle_file(path)
-        if bundle and _slugify(str(bundle.get("name") or "")) == _slugify(name.lstrip("/")):
-            files.append(path)
-            for member in bundle.get("skills") or ():
-                files += _skill_files(str(member).strip())
-    return files or _skill_files(name)
+    key = resolve_bundle_command_key(name.lstrip("/"))  # as the scheduler does
+    if not key:
+        return _skill_files(name)
+    bundle = get_skill_bundles()[key]
+    return [Path(bundle["path"]), *(p for member in bundle["skills"] for p in _skill_files(member))]
+
+
+def _instructions(job: Mapping[str, Any]) -> list[str]:
+    """Texts Janus loads into the prompt without being asked: SOUL.md and the folder's AGENTS.md or the like."""
+    from agent.prompt_builder import build_context_files_prompt, load_soul_md
+
+    if job.get("no_agent"):
+        return []
+    workdir = str(job.get("workdir") or "").strip()
+    folder = build_context_files_prompt(workdir, skip_soul=True) if workdir and Path(workdir).is_dir() else ""
+    return [load_soul_md() or "", folder]
 
 
 def describe(job: Mapping[str, Any], home: Path) -> tuple[Optional[str], str]:
@@ -109,16 +133,14 @@ def describe(job: Mapping[str, Any], home: Path) -> tuple[Optional[str], str]:
         files = [(str(p), hashlib.sha256(p.read_bytes()).hexdigest())
                  for paths in (script_files(job, home), *(_listed_files(s) for s in skills))
                  for p in paths]
+        instructions = _instructions(job)
     except _Unknown as exc:
         return None, str(exc)
     except OSError as exc:
         return None, f"a file of the job cannot be read ({exc})"
     finally:
         reset_janus_home_override(token)
-    seen = {name: str(job.get(name) or "") for name in _FIELDS}
-    text = json.dumps({**seen, "no_agent": bool(job.get("no_agent")), "skills": skills,
-                       "context_from": job.get("context_from") or None, "files": files},
-                      sort_keys=True, default=str)
+    text = json.dumps([settings(job), skills, files, instructions], sort_keys=True, default=str)
     return hashlib.sha256(text.encode("utf-8")).hexdigest(), ""
 
 

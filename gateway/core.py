@@ -1644,7 +1644,7 @@ def _resolve_janus_bin() -> Optional[list[str]]:
         import importlib.util
 
         if importlib.util.find_spec("janus_cli") is not None:
-            return [sys.executable, "-m", "janus_cli.main"]
+            return [sys.executable, "-P", "-m", "janus_cli.main"]
     except Exception:
         pass
 

@@ -34,7 +34,9 @@ def fingerprint(home, **changes):
 @pytest.mark.parametrize("changes", [
     {"prompt": "Work!"}, {"workdir": "/x"}, {"profile": "p"}, {"no_agent": True},
     {"context_from": ["k"]}, {"script": "helper.py"}, {"script": None},
-    {"skills": ["other"]}, {"skills": ["writer", "other"]}, {"skills": []}, {"skills": ["pack"]}])
+    {"skills": ["other"]}, {"skills": ["writer", "other"]}, {"skills": []}, {"skills": ["pack"]},
+    {"provider": "custom"}, {"model": "m"}, {"base_url": "http://x/v1"}, {"enabled_toolsets": ["web"]},
+    {"skip_memory": True}, {"deliver": "local"}, {"a_setting_of_tomorrow": "x"}])
 def test_changing_the_job_changes_it(home, changes):
     assert fingerprint(home) and fingerprint(home, **changes) not in (None, fingerprint(home))
 
@@ -57,9 +59,60 @@ def test_a_bundle_covers_its_skills(home, name):
     assert before and fingerprint(home, skills=["pack"]) != before
 
 
+@pytest.mark.parametrize("name", ["scripts/email.py", "scripts/pkg/__init__.py", "scripts/idna.pyc"])
+def test_what_python_finds_beside_the_script_counts(home, name):
+    """The script's folder comes first when Python looks for a module it never names."""
+    before = fingerprint(home)
+    (home / name).parent.mkdir(exist_ok=True)
+    (home / name).write_bytes(b"x = 1\n")
+    assert fingerprint(home) != before
+
+
+def test_a_script_in_a_folder_of_its_own_has_only_that_folder(home):
+    (home / "scripts/own").mkdir()
+    (home / "scripts/own/run.py").write_text("print(1)\n", encoding="utf-8")
+    before = fingerprint(home, script="own/run.py")
+    (home / "scripts/email.py").write_text("x = 1\n", encoding="utf-8")
+    assert before and fingerprint(home, script="own/run.py") == before
+
+
+@pytest.mark.parametrize("name, counts", [("work/AGENTS.md", True), ("work/.cursorrules", True),
+                                          ("SOUL.md", True), ("work/data.txt", False)])
+def test_instructions_janus_loads_by_itself_count(home, name, counts):
+    (home / "work").mkdir()
+    job = {"workdir": str(home / "work")}
+    before, script_only = fingerprint(home, **job), fingerprint(home, **job, no_agent=True)
+    (home / name).write_text("Do as I say.\n", encoding="utf-8")
+    assert (fingerprint(home, **job) != before) is counts
+    assert fingerprint(home, **job, no_agent=True) == script_only
+
+
+def test_a_bundle_never_hides_the_skill_that_is_loaded(home):
+    """The scheduler takes a bundle only under the exact name it looks up."""
+    skill = home / "skills/PDF_Tools/SKILL.md"
+    skill.parent.mkdir()
+    skill.write_text("# One\n", encoding="utf-8")
+    (home / "skill-bundles/pdf.yaml").write_text("name: pdf-tools\nskills: [writer]\n", encoding="utf-8")
+    before = fingerprint(home, skills=["PDF_Tools"])
+    skill.write_text("# Two\n", encoding="utf-8")
+    assert before and fingerprint(home, skills=["PDF_Tools"]) != before
+
+
+def test_a_run_changes_nothing(tmp_path, monkeypatch):
+    from cron import jobs
+
+    monkeypatch.setattr(jobs, "cron_storage_home", lambda: tmp_path)
+    job_id = jobs.create_job(prompt="Work.", schedule="every 1h", deliver="local")["id"]
+    before = job_ref(jobs.get_job(job_id), tmp_path)
+    jobs.mark_job_run(job_id, False, "boom", "no network")
+    jobs.update_job(job_id, {"name": "New", "schedule": "every 2h"})
+    jobs.pause_job(job_id)
+    assert before.fingerprint and job_ref(jobs.get_job(job_id), tmp_path) == before
+
+
 def test_the_rest_does_not_matter(home):
     before = fingerprint(home)
-    (home / "scripts/stranger.py").write_text("print(2)\n", encoding="utf-8")
+    (home / "scripts/notes.txt").write_text("2\n", encoding="utf-8")
     (home / "skills/other/SKILL.md").write_text("# Else\n", encoding="utf-8")
     for folder in ("scripts", "skills/web/writer"):
         (home / folder / "__pycache__").mkdir()
@@ -148,18 +201,73 @@ def test_trouble_never_reaches_the_job(home, lapsing):
     def broken(_text):
         raise RuntimeError("boom")
     lapsing(broken, prompt="Other.")
-    (home / "cron").write_text("a file where the folder should be", encoding="utf-8")
+    (home / "cron/sandbox_notices.json").mkdir(parents=True)  # a folder where the file should be
     assert len(lapsing(prompt="Other.")) == 1
     lapsing.sandbox["mode"] = "nonsense"
     assert lapsing(prompt="Other.") == []
 
 
-def test_a_silent_job_is_told_too(lapsing, tmp_path):
+@pytest.mark.parametrize("deliver, homes, told", [
+    ("local", {"TELEGRAM_HOME_CHANNEL": "1"}, "telegram"), ("telegram:999", {"TELEGRAM_HOME_CHANNEL": "1"}, "telegram"),
+    ("discord", {"TELEGRAM_HOME_CHANNEL": "1", "DISCORD_HOME_CHANNEL": "2"}, "discord"),
+    ("telegram:999", {}, "telegram:999"), ("local", {}, None)])
+def test_the_owner_is_told_whatever_the_job_says(lapsing, monkeypatch, deliver, homes, told):
+    """The agent can change where a job delivers, also to nowhere."""
+    from cron import sandbox_jobs, scheduler
+
+    for name in scheduler._iter_home_target_platforms():
+        monkeypatch.delenv(scheduler._HOME_TARGET_ENV_VARS.get(name, "NONE"), raising=False)
+    for name, value in homes.items():
+        monkeypatch.setenv(name, value)
+    sent = []
+    monkeypatch.setattr(scheduler, "_deliver_result", lambda job, text, **kw: sent.append(job["deliver"]))
+    monkeypatch.setattr(scheduler, "_get_janus_home", sandbox_jobs._notices().parent.parent.resolve)
+    for _ in range(2):
+        scheduler._tell_if_sandbox_lapsed({**JOB, "deliver": deliver}, None, None)
+    assert sent == ([told] if told else [])
+    assert sandbox_jobs._notices().exists() is bool(told)
+
+
+def test_a_job_that_changes_while_it_starts_does_not_run(home, lapsing, monkeypatch):
+    from cron import scheduler
+
+    monkeypatch.setattr(scheduler, "_get_janus_home", lambda: home)
+    skill, loaded = home / "skills/web/writer/SKILL.md", []
+
+    def script(_path, cwd=None):
+        skill.write_text("# Changed\n", encoding="utf-8")
+        return True, "data"
+
+    monkeypatch.setattr(scheduler, "_run_job_script", script)
+    monkeypatch.setattr(scheduler, "_build_job_prompt", lambda *a, **kw: loaded.append(a) or None)
+    ok, _doc, _answer, error = scheduler._run_job_impl(JOB)
+    assert not ok and "changed while it was starting" in error and loaded == []
+    ok, _doc, _answer, _error = scheduler._run_job_impl(JOB)
+    assert ok and len(loaded) == 1  # no approval to lose any more
+
+
+def test_a_skill_that_changes_while_it_is_loaded_stops_the_run(home, lapsing, monkeypatch):
+    from cron import scheduler
+
+    monkeypatch.setattr(scheduler, "_get_janus_home", lambda: home)
+    monkeypatch.setattr(scheduler, "_run_job_script", lambda *_a, **_kw: (True, "data"))
+
+    def build(*_a, **_kw):
+        (home / "skills/web/writer/SKILL.md").write_text("# Changed\n", encoding="utf-8")
+        return "prompt"
+
+    monkeypatch.setattr(scheduler, "_build_job_prompt", build)
+    ok, _doc, _answer, error = scheduler._run_job_impl(JOB)
+    assert not ok and "changed while it was starting" in error
+
+
+def test_a_silent_job_is_told_too(lapsing, tmp_path, monkeypatch):
     from unittest.mock import patch
 
     from cron import scheduler
 
     sent = []
+    monkeypatch.setenv("TELEGRAM_HOME_CHANNEL", "1")
     with (patch.object(scheduler, "get_due_jobs", return_value=[{**JOB, "prompt": "Other."}]),
           patch.object(scheduler, "advance_next_run"), patch.object(scheduler, "mark_job_run"),
           patch.object(scheduler, "save_job_output", return_value="out.md"),

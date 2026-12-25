@@ -56,11 +56,17 @@ _REMOTE_BACKENDS = frozenset({
 def _run(cmd: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
     """Run a short subprocess.  Returns (returncode, stdout, stderr).
 
+    Not in the current folder, where Python would look for modules first and
+    which an agent may be able to write. Under the terminal sandbox, inside it.
+
     Failures (binary missing, timeout, OSError) return (-1, "", "<reason>").
     """
+    from tools.environments.fence import FenceError, run_as_current
+
     try:
-        result = subprocess.run(
+        result = run_as_current(
             cmd,
+            cwd=os.path.abspath(os.sep),
             capture_output=True,
             text=True,
             timeout=timeout,
@@ -71,7 +77,7 @@ def _run(cmd: list[str], timeout: float = 3.0) -> tuple[int, str, str]:
         return -1, "", "not found"
     except subprocess.TimeoutExpired:
         return -1, "", "timeout"
-    except OSError as exc:
+    except (OSError, FenceError) as exc:
         return -1, "", f"oserror: {exc}"
 
 

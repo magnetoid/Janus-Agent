@@ -110,7 +110,7 @@ def _install_dependencies(provider_name: str) -> None:
             print(f"  Then re-run: janus memory setup")
             return
         print(f"  ⚠ uv not found. Falling back to standard pip...")
-        install_cmd = [sys.executable, "-m", "pip", "install", "--quiet"] + missing
+        install_cmd = [sys.executable, "-P", "-m", "pip", "install", "--quiet"] + missing
         manual_cmd = f"{sys.executable} -m pip install {' '.join(missing)}"
 
     try:

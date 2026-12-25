@@ -489,6 +489,10 @@ def blocked_hint(policy: Optional[FencePolicy], output: str, returncode: int) ->
     """What to tell the agent when the fence probably stopped its command."""
     if policy is None or returncode == 0 or "Operation not permitted" not in output:
         return None
+    return owner_hint(policy)
+
+
+def owner_hint(policy: FencePolicy) -> str:
     folders = ", ".join((*policy.own_folders, *policy.write_roots)) or "none besides the temp folder"
     return ("The terminal sandbox is on and may be the cause. "
             f"Writable folders: {folders}. Only the owner can change this "

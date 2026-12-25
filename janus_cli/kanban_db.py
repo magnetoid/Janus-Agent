@@ -6565,7 +6565,7 @@ def _module_janus_argv() -> list[str]:
     # ``janus_cli.main`` is the console-script target declared in
     # pyproject.toml, NOT a top-level ``janus`` package — there is no
     # ``janus`` package to import.
-    return [sys.executable, "-m", "janus_cli.main"]
+    return [sys.executable, "-P", "-m", "janus_cli.main"]
 
 
 def _absolute_janus_path(path: str) -> str:

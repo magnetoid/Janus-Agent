@@ -152,19 +152,19 @@ def test_helper_left_behind_stays_inside(policy_on, script):
     assert not os.path.exists(f"{policy_on.outside}/late")
 
 
-@pytest.mark.parametrize("message, marked", [("Operation not permitted", False), ("KeyError", True)])
-def test_only_its_own_failure_marks_a_script(monkeypatch, carried, tmp_path, message, marked):
+@pytest.mark.parametrize("message", ["Operation not permitted", "unable to open database file"])
+@pytest.mark.parametrize("fenced", [True, False])
+def test_every_failure_inside_names_the_sandbox(monkeypatch, carried, tmp_path, message, fenced):
+    """Many programs do not say that the system refused them something."""
     from cron.scheduler import _run_script_file
 
-    recorded = []
-    monkeypatch.setattr("agent.script_runs.record", lambda *a: recorded.append(a))
     monkeypatch.setattr(fence, "fenced_argv", lambda argv, *_a: argv)
-    carried(fence.FencePolicy())
+    if fenced:
+        carried(fence.FencePolicy())
     path = tmp_path / "a.sh"
     path.write_text(f"echo '{message}' >&2; exit 1", encoding="utf-8")
     ok, output = _run_script_file(path)
-    assert not ok and ("terminal sandbox" in output) is not marked
-    assert bool(recorded) is marked
+    assert not ok and message in output and ("terminal sandbox" in output) is fenced
 
 
 @pytest.mark.parametrize("backend", ["local", "docker"])

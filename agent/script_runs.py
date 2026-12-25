@@ -48,6 +48,13 @@ def _is_fault(exit_code: int) -> bool:
     return exit_code == 1 or 2 < exit_code < 124
 
 
+def _fenced() -> bool:
+    """Inside the terminal sandbox a failure says nothing sure about the script."""
+    from tools.environments.fence import host_policy
+
+    return host_policy() is not None
+
+
 def failures() -> Dict[str, str]:
     """What to say about each script whose last run failed and that has not changed since."""
     found = {}
@@ -73,6 +80,8 @@ def record(path: Path, exit_code: int, output: str) -> None:
         if exit_code != 0 and not _is_fault(exit_code):
             return
         if exit_code == 0 and path.name not in _load():
+            return
+        if exit_code != 0 and _fenced():
             return
         from agent.store_lock import atomic_write_text, locked_store
 
