@@ -1,6 +1,6 @@
 # OS sandbox for local commands: design
 
-Status: draft for approval, 2026-12-25.
+Status: approved 2026-12-25.
 
 ## Why
 
@@ -110,7 +110,8 @@ passed as parameters, never pasted into the profile text.
   `cd` does not move it. A cron job's `workdir` is **not** writable by itself,
   because the agent can change it: it must lie inside a `write_roots` folder;
 - a folder Janus itself made for the run: the kanban workspace, or a subagent's
-  worktree with the `.git` folder it belongs to;
+  worktree with the `.git` folder it belongs to, except its `hooks` and `config`,
+  because a hook written there would later run as the owner;
 - temporary folders (`/tmp`, the user's own temp folder) and the usual devices,
   but not Janus's own files there (see "Shared shells");
 - inside the Janus home: `cron/state`, `cache`, `audio_cache`, `image_cache`.
@@ -141,7 +142,8 @@ do not work inside the fence; the agent has tools for the same things.
 SSH keys stay readable because `ssh` needs them. This is a known gap.
 
 **Asking others to act** is closed: Apple Events except to `apple_events`,
-`launchd` control, opening apps, `crontab`, `at`. Local sockets are closed except
+`launchd` control, opening apps, `crontab`, `at`, changing app preferences
+(`defaults write` got past the write rules in a probe). Local sockets are closed except
 those the system, `ssh-agent` and the run itself need, so a command cannot use
 Docker or a `tmux` server that runs outside the fence.
 
