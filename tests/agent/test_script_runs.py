@@ -168,3 +168,20 @@ def test_only_the_folder_the_command_ends_up_in_counts(script, tmp_path, monkeyp
 def test_a_redirection_that_may_fail_before_the_script_starts_is_ignored(script, redirection):
     _ran(f"python3 {script} {redirection}")
     assert not _marked()
+
+
+@pytest.mark.parametrize("fenced", [True, False])
+def test_a_failure_inside_the_sandbox_marks_nothing(script, fenced):
+    """Whether the script or the sandbox is at fault cannot be told from the output."""
+    from gateway.session_context import _VAR_MAP
+    from tools.environments.fence import FencePolicy
+
+    var = _VAR_MAP["JANUS_TERMINAL_SANDBOX"]
+    token = var.set(FencePolicy().to_json() if fenced else "")
+    try:
+        _ran(f"python3 {script}")
+        assert _marked() is not fenced
+        runs.record(script, 1, CRASH)
+        assert _marked() is not fenced
+    finally:
+        var.reset(token)

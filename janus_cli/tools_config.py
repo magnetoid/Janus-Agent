@@ -545,7 +545,7 @@ def _pip_install(
         except (subprocess.TimeoutExpired, FileNotFoundError):
             pass
 
-    pip_cmd = [sys.executable, "-m", "pip"]
+    pip_cmd = [sys.executable, "-P", "-m", "pip"]
     try:
         # Probe for pip; bootstrap via ensurepip if missing (uv venv lacks it).
         probe = subprocess.run(
@@ -557,7 +557,7 @@ def _pip_install(
     except (subprocess.TimeoutExpired, FileNotFoundError):
         try:
             subprocess.run(
-                [sys.executable, "-m", "ensurepip", "--upgrade", "--default-pip"],
+                [sys.executable, "-I", "-m", "ensurepip", "--upgrade", "--default-pip"],
                 capture_output=True, text=True, timeout=120, check=True,
             )
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:

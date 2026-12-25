@@ -459,7 +459,7 @@ def _uninstall_profile(profile) -> None:
     # 1. Stop and remove this profile's gateway service.
     #    Use `python -m janus_cli.main` so we don't depend on a `janus`
     #    wrapper that may be half-removed mid-uninstall.
-    janus_invocation = [_sys.executable, "-m", "janus_cli.main", "--profile", name]
+    janus_invocation = [_sys.executable, "-P", "-m", "janus_cli.main", "--profile", name]
     for subcmd in ("stop", "uninstall"):
         try:
             subprocess.run(

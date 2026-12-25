@@ -285,11 +285,38 @@ _PROFILE_JOB_OUTPUT_TAIL = 2000
 _JOB_RESULT_POLL_S = 0.1
 
 
-def _sandbox_value(janus_home: Optional[Path] = None) -> str:
-    """``JANUS_TERMINAL_SANDBOX`` for a job of this scheduler. Raises ``FenceError``."""
+# The running job as it was when its sandbox settings were read.
+_job_at_start: contextvars.ContextVar = contextvars.ContextVar("job_at_start", default=None)
+
+
+def _job_ref(job: dict, janus_home: Path):
+    from cron.sandbox_jobs import ref_if_listed
+
+    return ref_if_listed(job, janus_home)
+
+
+def _sandbox_value(job: dict, janus_home: Optional[Path] = None) -> str:
+    """``JANUS_TERMINAL_SANDBOX`` for *job*. Raises ``FenceError``."""
     from tools.environments.fence import value_for_run
 
-    return value_for_run(str(janus_home) if janus_home else None)
+    ref = _job_ref(job, janus_home or _get_janus_home())
+    return value_for_run(str(janus_home) if janus_home else None, job=ref)
+
+
+def _tell_if_sandbox_lapsed(job: dict, adapters, loop) -> None:
+    """To the owner's home channel: the agent can change where a job delivers."""
+    from cron.sandbox_jobs import tell_if_lapsed
+
+    def deliver(text: str) -> Optional[str]:
+        targets = [t["platform"] for t in _resolve_delivery_targets(job)]
+        homes = _expand_routing_tokens("all")
+        if not homes and not targets:
+            return "no home channel is set"
+        where = {"deliver": next((h for h in homes if h in targets), homes[0])} if homes else {}
+        return _deliver_result({**job, **where}, text, adapters=adapters, loop=loop)
+
+    tell_if_lapsed(
+        job, lambda: _job_profile_home(job["id"], job.get("profile")) or _get_janus_home(), deliver)
 
 
 def _child_env(env: dict):
@@ -318,7 +345,7 @@ def _run_job_in_own_process(
 
     env = dict(os.environ)
     env["JANUS_HOME"] = str(janus_home)
-    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value(janus_home)
+    env["JANUS_TERMINAL_SANDBOX"] = _sandbox_value(job, janus_home)
     popen_kwargs: dict = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
     tmp = Path(tempfile.mkdtemp(prefix="janus-cron-"))
     result_path = tmp / "result.json"
@@ -1310,9 +1337,11 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
     except Exception:
         pass
 
+    from tools.environments.fence import FenceError, host_policy, owner_hint, run_as_current
+
     try:
         popen_kwargs = {"creationflags": windows_hide_flags()} if sys.platform == "win32" else {}
-        result = subprocess.run(
+        result = run_as_current(
             argv,
             capture_output=True,
             text=True,
@@ -1341,12 +1370,17 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
                 parts.append(f"stderr:\n{stderr}")
             if stdout:
                 parts.append(f"stdout:\n{stdout}")
+            policy = host_policy()
+            if policy is not None:
+                parts.append(owner_hint(policy))
             return False, "\n".join(parts)
 
         return True, stdout
 
     except subprocess.TimeoutExpired:
         return False, f"Script timed out after {script_timeout}s: {path}"
+    except FenceError as exc:
+        return False, f"Script not run: the terminal sandbox could not be applied: {exc}"
     except Exception as exc:
         return False, f"Script execution failed: {exc}"
 
@@ -1776,26 +1810,43 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     the prompt is still being built, long before the agent starts.
     """
     from gateway.session_context import _VAR_MAP
-    from tools.environments.fence import FenceError, refusal
+    from tools.environments.fence import FenceError
 
     try:
-        sandbox = _sandbox_value()
+        ref = _job_ref(job, _get_janus_home())  # before the policy is made from it
+        sandbox = _sandbox_value(job)
     except FenceError as exc:
         return False, "", "", f"Job not run: the terminal sandbox could not be applied: {exc}"
     if not sandbox:
         return _run_job_body(job)
 
     token = _VAR_MAP["JANUS_TERMINAL_SANDBOX"].set(sandbox)
+    ref_token = _job_at_start.set(ref)
+    if ref is not None:
+        from cron.sandbox_jobs import bytecode_folder
+
+        _VAR_MAP["PYTHONPYCACHEPREFIX"].set(str(bytecode_folder(_get_janus_home())))
     try:
         _set_job_backend()
-        refused = refusal("the job's script") if job.get("script") else None
-        if refused:
-            logger.error("Job '%s': %s", job["id"], refused)
-            return False, "", "", refused
         return _run_job_body(job)
     finally:
+        _job_at_start.reset(ref_token)
+        _VAR_MAP["PYTHONPYCACHEPREFIX"].set("")
         _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
         _VAR_MAP["JANUS_TERMINAL_SANDBOX"].reset(token)
+
+
+def _changed_since_start(job: dict) -> Optional[str]:
+    """Why a job with sandbox settings of its own may not go on, or ``None``.
+
+    Its skills are read only after its script ran, which can take minutes.
+    """
+    ref = _job_at_start.get()
+    if ref is None or _job_ref(job, _get_janus_home()) == ref:
+        return None
+    error = "Job not run: its skills or files changed while it was starting. The next run uses the new ones."
+    logger.warning("Job '%s': %s", job["id"], error)
+    return error
 
 
 def _set_job_backend() -> None:
@@ -1950,8 +2001,12 @@ def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
             )
             return True, silent_doc, SILENT_MARKER, None
 
+    if changed := _changed_since_start(job):
+        return False, "", "", changed
     try:
         prompt = _build_job_prompt(job, prerun_script=prerun_script)
+        if changed := _changed_since_start(job):
+            return False, "", "", changed
     except CronPromptInjectionBlocked as block_exc:
         # Assembled prompt (user prompt + loaded skill content) tripped the
         # injection scanner. Refuse to run the agent this tick and surface
@@ -2602,6 +2657,7 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
                 reliability_on = reliability_enabled(load_config() or {})
             except Exception:
                 reliability_on = False
+            _tell_if_sandbox_lapsed(job, adapters, loop)
             try:
                 # The stored job is never changed: the note rides on a copy,
                 # which also reaches a job that runs in its own process.

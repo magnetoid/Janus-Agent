@@ -141,7 +141,7 @@ def build_relaunch_argv(
     if bin_path:
         argv = [bin_path]
     else:
-        argv = [sys.executable, "-m", "janus_cli.main"]
+        argv = [sys.executable, "-P", "-m", "janus_cli.main"]
 
     src = list(original_argv) if original_argv is not None else list(sys.argv[1:])
 

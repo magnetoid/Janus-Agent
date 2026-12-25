@@ -380,7 +380,7 @@ def install_deps() -> bool:
     print("Installing Google Chat OAuth dependencies...")
     try:
         subprocess.check_call(
-            [sys.executable, "-m", "pip", "install", "--quiet"] + _REQUIRED_PACKAGES,
+            [sys.executable, "-P", "-m", "pip", "install", "--quiet"] + _REQUIRED_PACKAGES,
             stdout=subprocess.DEVNULL,
         )
         print("Dependencies installed.")

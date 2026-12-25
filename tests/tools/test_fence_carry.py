@@ -223,6 +223,26 @@ def test_running_process_keeps_the_fenced_shell(monkeypatch, carry):
     assert not env.cleaned
 
 
+@pytest.mark.parametrize("backend", ["local", "docker"])
+def test_worktree_is_made_under_the_policy(monkeypatch, carry, tmp_path, backend):
+    """Git runs on this machine with Docker too, so the checkout must be open to it."""
+    from tools import delegate_tool
+    from tools.delegation_worktree import WorktreeError
+
+    seen = {}
+
+    def create(*_a, fence=None, **_kw):
+        seen["fence"] = fence
+        raise WorktreeError("stop here")
+
+    monkeypatch.setenv("TERMINAL_ENV", backend)
+    monkeypatch.setattr("tools.delegation_worktree.create", create)
+    carry(policy("/w"))
+    with pytest.raises(WorktreeError):
+        delegate_tool._create_worktrees(tmp_path, 4, 1, None)
+    assert seen["fence"] == policy("/w")
+
+
 def test_worktree_child_may_write_its_checkout(monkeypatch, carry, tmp_path):
     from tools import delegate_tool
     from tools.delegation_worktree import ChildWorktree
@@ -276,3 +296,18 @@ def test_terminal_tool_reuses_only_its_own_kind_of_shell(monkeypatch, carry):
     assert run() == "other"
     carry("")
     assert run() == "plain"
+
+
+def test_tui_file_picker_lists_under_the_policy(monkeypatch, tmp_path):
+    """git ls-files starts the program that ``core.fsmonitor`` names."""
+    from tui_gateway import server
+
+    repo = tmp_path / "repo"
+    subprocess.run(["git", "init", "-q", str(repo)], check=True)
+    (repo / "a.txt").write_text("a", encoding="utf-8")
+    policy, seen = fence.FencePolicy(), []
+    monkeypatch.setattr(fence, "host_policy", lambda *_a: policy)
+    monkeypatch.setattr(fence, "fenced_argv", lambda argv, given, _dir: seen.append((argv, given)) or argv)
+    monkeypatch.setattr(server, "_fuzzy_cache", {})
+    assert server._list_repo_files(str(repo)) == ["a.txt"]
+    assert [(argv[0], "ls-files" in argv, given) for argv, given in seen] == [("git", True, policy)]

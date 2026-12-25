@@ -1134,8 +1134,8 @@ class TestGatewayDetachedWatcherWindowsFlags:
         # The watcher itself must be a python -c payload (no bash/setsid
         # chain exists on native Windows).
         assert captured["argv"][0] == sys.executable
-        assert captured["argv"][1] == "-c"
-        watcher_src = captured["argv"][2]
+        assert captured["argv"][1:3] == ["-P", "-c"]
+        watcher_src = captured["argv"][3]
         assert "TerminateProcess" in watcher_src
         assert "0x0001" in watcher_src
 

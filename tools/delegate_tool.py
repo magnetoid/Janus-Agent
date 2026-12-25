@@ -2322,6 +2322,28 @@ def _chosen_attempt(results) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _create_worktrees(repo: Any, cap: int, count: int, parent_agent: Any) -> Dict[int, Any]:
+    """One checkout per subagent, or an error and none at all.
+
+    Git runs on this machine whatever the terminal backend is, so it gets the
+    fence of this machine.
+    """
+    from tools.delegation_worktree import create, finalize
+    from tools.environments.fence import host_policy
+
+    session = str(getattr(parent_agent, "session_id", "") or "session")
+    fence = host_policy(getattr(parent_agent, "_current_task_id", None))
+    made: Dict[int, Any] = {}
+    try:
+        for i in range(count):
+            made[i] = create(repo, session, max_checkouts=cap, fence=fence)
+    except BaseException:
+        for worktree in made.values():
+            finalize(worktree, message="unused")
+        raise
+    return made
+
+
 def delegate_task(
     goal: Optional[str] = None,
     context: Optional[str] = None,
@@ -2550,18 +2572,12 @@ def delegate_task(
     # so a full cap refuses the whole batch instead of starting half of it.
     worktrees: Dict[int, Any] = {}
     if worktree_repo is not None:
-        from tools.delegation_worktree import WorktreeError, create, finalize
-
-        session = str(getattr(parent_agent, "session_id", "") or "session")
-        from tools.environments.fence import FenceError, active_policy
+        from tools.delegation_worktree import WorktreeError
+        from tools.environments.fence import FenceError
 
         try:
-            fence = active_policy(getattr(parent_agent, "_current_task_id", None))
-            for i in range(n_tasks):
-                worktrees[i] = create(worktree_repo, session, max_checkouts=worktree_cap, fence=fence)
+            worktrees = _create_worktrees(worktree_repo, worktree_cap, n_tasks, parent_agent)
         except (WorktreeError, FenceError) as exc:
-            for wt in worktrees.values():
-                finalize(wt, message="unused")
             return tool_error(f"isolation='worktree': {exc}")
 
     # Build all child agents on the main thread (thread-safe construction)

@@ -8268,7 +8268,7 @@ def _update_via_zip(args):
 
     uv_bin = ensure_uv()
 
-    pip_cmd = [sys.executable, "-m", "pip"]
+    pip_cmd = [sys.executable, "-P", "-m", "pip"]
     if not uv_bin:
         uv_bin = _ensure_uv_for_termux(pip_cmd)
     if uv_bin:
@@ -8291,7 +8291,7 @@ def _update_via_zip(args):
             )
         except subprocess.CalledProcessError:
             subprocess.run(
-                [sys.executable, "-m", "ensurepip", "--upgrade", "--default-pip"],
+                [sys.executable, "-I", "-m", "ensurepip", "--upgrade", "--default-pip"],
                 cwd=PROJECT_ROOT,
                 check=True,
             )
@@ -10547,7 +10547,7 @@ def _cmd_update_pip(args):
             # interpreter, matching pip's default behaviour.
             cmd.insert(3, "--system")
     else:
-        cmd = [sys.executable, "-m", "pip", "install", "--upgrade", "janus-agent"]
+        cmd = [sys.executable, "-P", "-m", "pip", "install", "--upgrade", "janus-agent"]
 
     print(f"→ Running: {' '.join(cmd)}")
     run_kwargs = {}
@@ -10692,7 +10692,7 @@ def _update_python_dependencies():
 
     uv_bin = ensure_uv()
 
-    pip_cmd = [sys.executable, "-m", "pip"]
+    pip_cmd = [sys.executable, "-P", "-m", "pip"]
     if not uv_bin:
         uv_bin = _ensure_uv_for_termux(pip_cmd)
     install_group = "all"
@@ -10715,7 +10715,7 @@ def _update_python_dependencies():
         # avoiding PEP 668 'externally-managed-environment' errors on Debian/Ubuntu.
         # Some environments lose pip inside the venv; bootstrap it back with
         # ensurepip before trying the editable install.
-        pip_cmd = [sys.executable, "-m", "pip"]
+        pip_cmd = [sys.executable, "-P", "-m", "pip"]
         try:
             subprocess.run(
                 pip_cmd + ["--version"],
@@ -10725,7 +10725,7 @@ def _update_python_dependencies():
             )
         except subprocess.CalledProcessError:
             subprocess.run(
-                [sys.executable, "-m", "ensurepip", "--upgrade", "--default-pip"],
+                [sys.executable, "-I", "-m", "ensurepip", "--upgrade", "--default-pip"],
                 cwd=PROJECT_ROOT,
                 check=True,
             )
@@ -11833,7 +11833,7 @@ def _cmd_update_impl(args, gateway_mode: bool, channel: str = "main"):
         has_desktop_app = _desktop_packaged_executable(desktop_dir) is not None or _desktop_dist_exists(desktop_dir)
         if (desktop_dir / "package.json").exists() and shutil.which("npm") and has_desktop_app:
             print("→ Checking if desktop app needs rebuilding...")
-            _desktop_build_cmd = [sys.executable, "-m", "janus_cli.main", "desktop", "--build-only"]
+            _desktop_build_cmd = [sys.executable, "-P", "-m", "janus_cli.main", "desktop", "--build-only"]
             # Stream the build output live (long Electron builds otherwise
             # look hung). On the rare nonzero exit, retry once after waiting
             # again for the venv — this covers a still-settling rebuild window
@@ -13032,7 +13032,7 @@ _BUILTIN_SUBCOMMANDS = frozenset(
         "gui", "desktop", "kanban", "logout", "logs", "lsp", "mcp", "memory", "migrate",
         "model", "pairing", "plugins", "postinstall", "profile", "proxy",
         "prompt-size",
-        "send", "sessions", "setup",
+        "sandbox", "send", "sessions", "setup",
         "skills", "slack", "status", "tools", "uninstall", "update",
         "version", "webhook", "whatsapp", "chat", "secrets", "security",
         # Self-learning / proactive command families (see learning stack).
@@ -13178,8 +13178,8 @@ def _apply_headless_terminal_backend(args) -> None:
     chat/TUI — anything with a human at a terminal — is never touched. The
     gateway's in-process cron path uses a per-job contextvar instead of this
     process-global env var."""
+    is_cron = args.command == "cron" and getattr(args, "cron_command", None) in {"run", "tick"}
     try:
-        is_cron = args.command == "cron" and getattr(args, "cron_command", None) in {"run", "tick"}
         is_headless_oneshot = bool(getattr(args, "oneshot", None)) and not sys.stdin.isatty()
         if not (is_cron or is_headless_oneshot):
             return
@@ -13198,7 +13198,8 @@ def _apply_headless_terminal_backend(args) -> None:
         print(f"janus: not started, the terminal sandbox could not be applied: {exc}",
               file=sys.stderr)
         raise SystemExit(2) from exc
-    if value:
+    # A cron job gets its own value, which the settings for that job may change.
+    if value and not is_cron:
         os.environ["JANUS_TERMINAL_SANDBOX"] = value
 
 
@@ -14521,6 +14522,13 @@ def _register_doctor_command(subparsers):
         ),
     )
     doctor_parser.set_defaults(func=cmd_doctor)
+
+
+def _register_sandbox_command(subparsers):
+    """Add `janus sandbox` to the command line."""
+    from janus_cli.sandbox import register_command
+
+    register_command(subparsers)
 
 
 def _register_security_command(subparsers):
@@ -18391,6 +18399,7 @@ def main():
     _register_hooks_command(subparsers)
     _register_doctor_command(subparsers)
     _register_security_command(subparsers)
+    _register_sandbox_command(subparsers)
     _register_dump_command(subparsers)
     _register_debug_command(subparsers)
     _register_backup_command(subparsers)

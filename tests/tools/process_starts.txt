@@ -1,0 +1,117 @@
+# path[::function]<TAB>why this start needs no terminal sandbox (see test_process_starts.py)
+agent/anthropic_adapter.py::_detect_claude_code_version	A program and arguments fixed in Janus; asks for a version or a stored login.
+agent/anthropic_adapter.py::_read_claude_code_credentials_from_keychain	A program and arguments fixed in Janus; asks for a version or a stored login.
+agent/anthropic_adapter.py::run_oauth_setup_token	The owner signs in at the terminal.
+agent/auto_mine.py::mine_at_exit	Starts Janus's own code for learning; it runs no commands of the agent.
+agent/compile_checks.py::_docker	Docker with no network, no writable folder and fixed arguments.
+agent/compile_checks.py::docker_runner	Docker with no network, no writable folder and fixed arguments.
+agent/compile_checks.py::live_run	Has a stricter macOS sandbox of its own (LIVE_PROFILE).
+agent/compile_checks.py::prepare_io	Only read-only commands from a fixed list (capability_findings).
+agent/context_references.py::_rg_files	rg --files takes no settings from the folder it lists.
+agent/contribute.py::_git	Only the owner starts janus contribute, in a home of its own; its documentation says it is not sandboxed.
+agent/contribute.py::_run_tests	Only the owner starts janus contribute, in a home of its own; its documentation says it is not sandboxed.
+agent/copilot_acp_client.py::CopilotACPClient._run_prompt	The model provider the owner chose, a coding agent with its own permissions.
+agent/eval_worker.py::run_spec_isolated	Only the owner starts evals; their files are in the Janus home, closed to sandboxed commands.
+agent/evals.py::_run_command_check	Only the owner starts evals; their files are in the Janus home, closed to sandboxed commands.
+agent/learning_gain.py::_sleep_in	Starts Janus's own code for learning; it runs no commands of the agent.
+agent/lsp/client.py::LSPClient._spawn	Not reached under a policy: file_operations._lsp_local_only turns language servers off.
+agent/lsp/install.py::_install_go	Not reached under a policy: file_operations._lsp_local_only turns language servers off.
+agent/lsp/install.py::_install_npm	Not reached under a policy: file_operations._lsp_local_only turns language servers off.
+agent/lsp/install.py::_install_pip	Not reached under a policy: file_operations._lsp_local_only turns language servers off.
+agent/script_library.py::_parse_error	bash -n reads the script and runs none of it.
+agent/secret_sources/bitwarden.py::_platform_asset_name	A program and arguments fixed in Janus; asks for a version or a stored login.
+agent/secret_sources/bitwarden.py::_run_bws_list	A program and arguments fixed in Janus; asks for a version or a stored login.
+agent/secret_sources/logins.py::_default_runner	A program and arguments fixed in Janus; asks for a version or a stored login.
+agent/shell_hooks.py::_spawn	Hooks from config.yaml that the owner approved.
+agent/transports/codex_app_server.py::CodexAppServerClient.__init__	The model provider the owner chose, a coding agent with its own permissions.
+agent/transports/codex_app_server.py::check_codex_binary	A program and arguments fixed in Janus; asks for a version or a stored login.
+batch_runner.py	Pulls the container image before a batch the owner started.
+cli.py	Git for janus -w, which the owner starts; it reads branches and adds or removes worktrees. Also the owner's quick commands.
+cron/scheduler.py::_run_job_in_own_process	Starts Janus itself for one job, with the job's policy in its environment.
+gateway/core.py	A fixed ffprobe, scutil, ps or gh command.
+gateway/platforms/base.py	A fixed ffprobe, scutil, ps or gh command.
+gateway/platforms/qqbot/adapter.py	A helper with fixed arguments that belongs to this platform.
+gateway/platforms/telegram.py	A helper with fixed arguments that belongs to this platform.
+gateway/platforms/webhook.py	A fixed ffprobe, scutil, ps or gh command.
+gateway/platforms/whatsapp.py	A helper with fixed arguments that belongs to this platform.
+gateway/runner.py	The owner's quick commands, and restarting or updating Janus.
+gateway/shutdown_forensics.py	A fixed ffprobe, scutil, ps or gh command.
+gateway/status.py	A fixed ffprobe, scutil, ps or gh command.
+janus_cli/backup.py	Runs only when the owner uses this command or button.
+janus_cli/banner.py	Asks git about Janus's own checkout.
+janus_cli/browser_connect.py	Runs only when the owner uses this command or button.
+janus_cli/claw.py	Runs only when the owner uses this command or button.
+janus_cli/clipboard.py	Reads the clipboard for the person at the terminal.
+janus_cli/commands.py	rg or fd lists files; neither takes a program from the folder.
+janus_cli/config.py	Runs only when the owner uses this command or button.
+janus_cli/copilot_auth.py	Runs only when the owner uses this command or button.
+janus_cli/dep_ensure.py	Runs only when the owner uses this command or button.
+janus_cli/dingtalk_auth.py	Runs only when the owner uses this command or button.
+janus_cli/doctor.py	Runs only when the owner uses this command or button.
+janus_cli/dump.py	Runs only when the owner uses this command or button.
+janus_cli/gateway.py	Runs only when the owner uses this command or button.
+janus_cli/gateway_windows.py	Runs only when the owner uses this command or button.
+janus_cli/kanban_db.py::_cleanup_worker_tmux	Fixed tmux commands with the assignee's name as one argument.
+janus_cli/kanban_db.py::_default_spawn	Starts Janus itself for one job, with the job's policy in its environment.
+janus_cli/kanban_db.py::_pid_alive	A program and arguments fixed in Janus; asks for a version or a stored login.
+janus_cli/local_models.py	Runs only when the owner uses this command or button.
+janus_cli/main.py	Runs only when the owner uses this command or button.
+janus_cli/managed_uv.py	Runs only when the owner uses this command or button.
+janus_cli/mcp_catalog.py	Runs only when the owner uses this command or button.
+janus_cli/memory_setup.py	Runs only when the owner uses this command or button.
+janus_cli/plugins_cmd.py	Runs only when the owner uses this command or button.
+janus_cli/profile_distribution.py	Runs only when the owner uses this command or button.
+janus_cli/profiles.py	Runs only when the owner uses this command or button.
+janus_cli/pty_bridge.py	Runs only when the owner uses this command or button.
+janus_cli/relaunch.py	Runs only when the owner uses this command or button.
+janus_cli/routers/profiles.py	Runs only when the owner uses this command or button.
+janus_cli/secrets_cli.py	Runs only when the owner uses this command or button.
+janus_cli/service_manager.py	Runs only when the owner uses this command or button.
+janus_cli/setup.py	Runs only when the owner uses this command or button.
+janus_cli/tools_config.py	Runs only when the owner uses this command or button.
+janus_cli/uninstall.py	Runs only when the owner uses this command or button.
+janus_cli/update_channel.py	Runs only when the owner uses this command or button.
+janus_cli/wait_notify.py	Shows a notification with fixed arguments.
+janus_cli/web_server.py	Runs only when the owner uses this command or button.
+optional-skills/	Skill scripts are started by the terminal tool, already fenced.
+plugins/	Plugins are code the owner installed; terminal.sandbox does not cover them.
+scripts/	The owner's or Janus's maintenance scripts; the agent can only start them through its own tools, already fenced.
+skills/	Skill scripts are started by the terminal tool, already fenced.
+tools/browser_tool.py::_run_browser_command	The browser tool's own driver; terminal.sandbox does not cover browsing.
+tools/browser_tool.py::_run_chrome_fallback_command._run_tmp	The browser tool's own driver; terminal.sandbox does not cover browsing.
+tools/checkpoint_manager.py::_init_store	The checkpoint store has git settings of its own and skips nested repositories.
+tools/checkpoint_manager.py::_run_git	The checkpoint store has git settings of its own and skips nested repositories.
+tools/code_execution_tool.py::_is_usable_python	Uses run_as_current under a policy; this is the branch without one.
+tools/computer_use/cua_backend.py::_CuaDriverSession._aenter	Drives the screen through its own toolset, which the owner turns on.
+tools/environments/base.py::_popen_bash	Used by the remote backends only; the local one starts its shell itself.
+tools/environments/docker.py	Runs commands in a container or on another machine; the start here is the client.
+tools/environments/fence.py::fenced_argv	The sandbox itself: checks once that it starts, and asks for the user's folders.
+tools/environments/fence_macos.py::_user_dirs	The sandbox itself: checks once that it starts, and asks for the user's folders.
+tools/environments/singularity.py	Runs commands in a container or on another machine; the start here is the client.
+tools/environments/ssh.py	Runs commands in a container or on another machine; the start here is the client.
+tools/lazy_deps.py::_venv_pip_install	Installs packages from Janus's own list.
+tools/mcp_tool.py::MCPServerTask._run_stdio	Servers the owner put in config.yaml; terminal.sandbox does not cover them.
+tools/process_registry.py::ProcessRegistry._spawn_local	Its caller spawn_local has already put the fence around argv.
+tools/process_registry.py::ProcessRegistry._terminate_host_pid	Only stops a process.
+tools/skills_hub.py::GitHubAuth._try_gh_cli	A program and arguments fixed in Janus; asks for a version or a stored login.
+tools/terminal_tool.py::_sudo_nopasswd_works	A program and arguments fixed in Janus; asks for a version or a stored login.
+tools/terminal_tool.py::check_terminal_requirements	A program and arguments fixed in Janus; asks for a version or a stored login.
+tools/tirith_security.py::_verify_cosign	The command checker, with the command as text to read.
+tools/tirith_security.py::check_command_security	The command checker, with the command as text to read.
+tools/transcription_tools.py::_prepare_local_audio	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/transcription_tools.py::_run_command_stt	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/transcription_tools.py::_terminate_command_stt_process_tree	Only stops a process.
+tools/transcription_tools.py::_transcribe_local_command	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_convert_to_opus	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_generate_gemini_tts	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_generate_kittentts	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_generate_neutts	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_generate_piper_tts	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_resolve_piper_voice_path	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_run_command_tts	The owner's speech command from config.yaml, or a converter with fixed arguments.
+tools/tts_tool.py::_terminate_command_tts_process_tree	Only stops a process.
+tools/voice_mode.py::TermuxAudioRecorder._stop_termux_recording	Records or plays sound for the person at the terminal.
+tools/voice_mode.py::TermuxAudioRecorder.start	Records or plays sound for the person at the terminal.
+tools/voice_mode.py::_termux_api_app_installed	A program and arguments fixed in Janus; asks for a version or a stored login.
+tools/voice_mode.py::play_audio_file	Records or plays sound for the person at the terminal.
+tui_gateway/server.py	Commands the person at the TUI types, and git branch and rev-parse, which start nothing a repository names.

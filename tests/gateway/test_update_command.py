@@ -186,7 +186,7 @@ class TestHandleUpdateCommand:
              patch("importlib.util.find_spec", return_value=fake_spec):
             result = _resolve_janus_bin()
 
-        assert result == [sys.executable, "-m", "janus_cli.main"]
+        assert result == [sys.executable, "-P", "-m", "janus_cli.main"]
 
     @pytest.mark.asyncio
     async def test_resolve_janus_bin_returns_none_when_both_fail(self):

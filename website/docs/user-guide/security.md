@@ -361,7 +361,7 @@ If the sandbox cannot start, or a setting has a mistake in it, the command is re
 
 With `scope: all`, the folder a chat was started in is writable as well, unless it is as wide as your home folder.
 
-**Not available under the sandbox in this version:** `execute_code`, cron jobs with a script, and shell snippets inside skills. They are refused. Cron scripts and skill snippets always run on your own machine, so they are refused with the Docker and other remote backends too. Look at your cron jobs before you turn it on: a job with a script will stop working.
+`execute_code`, the scripts of cron jobs and the shell snippets inside skills run in the same sandbox. Scripts and snippets always run on your own machine, so they are sandboxed with the Docker and other remote backends too. A script cannot change files in `~/.janus/scripts`, itself included: let it keep its state in `~/.janus/cron/state`. If it needs a closed file from the Janus home, such as a key file, keep that file elsewhere.
 
 While a run is sandboxed, Janus does not start language servers for its files, and runs its own `git` commands for subagent worktrees inside the same sandbox.
 
@@ -370,6 +370,40 @@ While a run is sandboxed, Janus does not start language servers for its files, a
 **Not covered:** the network, stopping other programs of yours, computers reached over `ssh`, your SSH keys and Keychain, MCP servers, plugins, hooks, the browser tool, and the Codex and Copilot runtimes. Commands still go through the [approval checks](#dangerous-command-approval), exactly as without the sandbox.
 
 When a command fails with `Operation not permitted`, the agent is told that the sandbox may be the cause and which folders are open. Only you can change the setting: a sandboxed command cannot write to `config.yaml`.
+
+### Settings for one cron job {#terminal-sandbox-jobs}
+
+A job may need more than the others. Give it that in a terminal of your own:
+
+```bash
+janus sandbox allow "Weekly report" --write-root ~/Reports --apple-event com.apple.mail
+janus sandbox allow "Backup" --mode off
+janus sandbox list
+janus sandbox revoke "Backup"
+```
+
+`allow` shows the job and what will be open, and asks before it saves. The settings are kept under `terminal.sandbox.jobs` in `config.yaml` and are added to the general ones. With `--mode enforce`, a job is always sandboxed, also when the general mode is `off`.
+
+With `--mode off`, the job runs without the sandbox and has full access to your computer. That includes everything it reads and every skill it opens by itself, so use it only for a job you trust completely.
+
+**What you allow counts only for the job as you saw it.** The agent can edit jobs, so Janus remembers everything that decides what the job does:
+
+- all its settings, such as the prompt, the model and where it sends the result, but not its name and schedule;
+- its script, every file that script names, and every Python module in the same folder;
+- all files of its skills;
+- `SOUL.md`, and `AGENTS.md` or a similar file in the job's folder.
+
+When any of these changes, also through you or an update of a skill, the job goes back to the general settings and you get one message in your home channel. Without a home channel it goes where the job delivers, and `janus sandbox list` shows it too. Only `--mode enforce` stays. Look at the job, then run `janus sandbox allow` with its name to approve it again; what you allowed before is kept.
+
+A new Python file beside the script also counts as a change. If you save many scripts, give the job's script a folder of its own inside `~/.janus/scripts`.
+
+Python's own caches (`__pycache__`) are neither remembered nor used: such a job keeps its caches in `~/.janus/cron/bytecode`, where sandboxed jobs cannot write. Its first run can therefore start a little slower.
+
+Not remembered: Janus's memory, the job's last report, the output of the jobs it reads from, and files it opens while it works. They can still influence what the job does.
+
+A job cannot be approved when one of its skills or its script is missing, when two skills have the same name, or when a skill's folder links to another folder. Skills from plugins cannot be approved either.
+
+A job that runs under another [profile](/user-guide/profiles) must also follow the sandbox settings of that profile.
 
 ## Container Isolation
 

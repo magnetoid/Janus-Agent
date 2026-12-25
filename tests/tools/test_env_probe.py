@@ -143,6 +143,32 @@ class TestCaching:
         assert len(calls) == 2
 
 
+class TestUntrustedFolder:
+    """Janus may start in a folder that an agent can write."""
+
+    def test_modules_of_the_current_folder_are_not_run(self, monkeypatch, tmp_path):
+        for name in ("pip", "os", "sys"):
+            (tmp_path / f"{name}.py").write_text(f"open({str(tmp_path / 'ran')!r}, 'w')\n", encoding="utf-8")
+        monkeypatch.chdir(tmp_path)
+        env_probe._has_pip_module(sys.executable)
+        env_probe._python_version_of(sys.executable)
+        env_probe._detect_pep668(sys.executable)
+        assert not (tmp_path / "ran").exists()
+
+    def test_the_probe_runs_inside_the_sandbox(self, monkeypatch):
+        from tools.environments import fence
+
+        seen = []
+        monkeypatch.setattr(fence, "host_policy", lambda *_a: fence.FencePolicy())
+        monkeypatch.setattr(fence, "fenced_argv", lambda argv, *_a: seen.append(argv) or argv)
+        assert env_probe._python_version_of(sys.executable) and len(seen) == 1
+
+        def refuse(*_a):
+            raise fence.FenceError("no")
+        monkeypatch.setattr(fence, "fenced_argv", refuse)
+        assert env_probe._python_version_of(sys.executable) is None
+
+
 class TestRobustness:
     """The probe must NEVER crash the prompt build."""
 
