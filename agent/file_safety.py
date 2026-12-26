@@ -3,8 +3,35 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import Optional
+
+
+def _fs_ignores_case() -> bool:
+    """True where names that differ only in case are, by default, one file.
+
+    macOS (APFS, HFS+) and Windows. A case-sensitive volume on macOS is then
+    over-protected, which is the safe direction for a deny list.
+    """
+    return sys.platform == "darwin" or os.name == "nt"
+
+
+def path_key(path) -> str:
+    """Return the form of a resolved path to compare against a deny list.
+
+    ``os.path.realpath`` and ``Path.resolve`` keep the case the caller typed,
+    so ``~/.janus/Config.yaml`` would not equal ``~/.janus/config.yaml`` even
+    though both open the same file on a case-insensitive filesystem.
+    """
+    text = str(path)
+    return text.casefold() if _fs_ignores_case() else text
+
+
+def _is_at_or_under(key: str, root) -> bool:
+    """True if ``key`` (from :func:`path_key`) is ``root`` or lies inside it."""
+    root_key = path_key(root).rstrip(os.sep)
+    return key == root_key or key.startswith(root_key + os.sep)
 
 
 def _janus_home_path() -> Path:
@@ -96,12 +123,13 @@ def get_safe_write_root() -> Optional[str]:
 def is_write_denied(path: str) -> bool:
     """Return True if path is blocked by the write denylist or safe root."""
     home = os.path.realpath(os.path.expanduser("~"))
-    resolved = os.path.realpath(os.path.expanduser(str(path)))
+    # Compare by path_key: on macOS and Windows a different case is the same file.
+    resolved = path_key(os.path.realpath(os.path.expanduser(str(path))))
 
-    if resolved in build_write_denied_paths(home):
+    if resolved in {path_key(p) for p in build_write_denied_paths(home)}:
         return True
     for prefix in build_write_denied_prefixes(home):
-        if resolved.startswith(prefix):
+        if resolved.startswith(path_key(prefix)):
             return True
 
     # Janus control-plane files: block both the ACTIVE profile's view
@@ -124,25 +152,25 @@ def is_write_denied(path: str) -> bool:
     for base_real in janus_dirs:
         for name in control_file_names:
             try:
-                if resolved == os.path.realpath(os.path.join(base_real, name)):
+                if resolved == path_key(os.path.realpath(os.path.join(base_real, name))):
                     return True
             except Exception:
                 continue
         try:
             mcp_real = os.path.realpath(os.path.join(base_real, mcp_tokens_dir_name))
-            if resolved == mcp_real or resolved.startswith(mcp_real + os.sep):
+            if _is_at_or_under(resolved, mcp_real):
                 return True
         except Exception:
             pass
         try:
             pairing_real = os.path.realpath(os.path.join(base_real, "pairing"))
-            if resolved == pairing_real or resolved.startswith(pairing_real + os.sep):
+            if _is_at_or_under(resolved, pairing_real):
                 return True
         except Exception:
             pass
 
     safe_root = get_safe_write_root()
-    if safe_root and not (resolved == safe_root or resolved.startswith(safe_root + os.sep)):
+    if safe_root and not _is_at_or_under(resolved, safe_root):
         return True
 
     return False
@@ -208,6 +236,8 @@ def get_read_block_error(path: str) -> Optional[str]:
     terminal cwd differs from the process cwd.
     """
     resolved = Path(path).expanduser().resolve()
+    # Compare by path_key: on macOS and Windows a different case is the same file.
+    resolved_key = path_key(resolved)
 
     # Resolve BOTH the active JANUS_HOME (profile-aware) AND the global
     # Janus root so credential stores at <root>/auth.json etc. are also
@@ -230,9 +260,7 @@ def get_read_block_error(path: str) -> Optional[str]:
             hd / "skills" / ".hub",
         ]
         for blocked in blocked_dirs:
-            try:
-                resolved.relative_to(blocked)
-            except ValueError:
+            if not _is_at_or_under(resolved_key, blocked):
                 continue
             return (
                 f"Access denied: {path} is an internal Janus cache file "
@@ -260,7 +288,7 @@ def get_read_block_error(path: str) -> Optional[str]:
                 blocked = (hd / name).resolve()
             except Exception:
                 continue
-            if resolved == blocked:
+            if resolved_key == path_key(blocked):
                 return (
                     f"Access denied: {path} is a Janus credential store "
                     "and cannot be read directly. Provider tools consume "
@@ -276,15 +304,13 @@ def get_read_block_error(path: str) -> Optional[str]:
             mcp_tokens = (hd / "mcp-tokens").resolve()
         except Exception:
             continue
-        if resolved == mcp_tokens:
+        if resolved_key == path_key(mcp_tokens):
             return (
                 f"Access denied: {path} is the Janus MCP token directory "
                 "and cannot be read directly. (Defense-in-depth — not a "
                 "security boundary; the terminal tool can still bypass.)"
             )
-        try:
-            resolved.relative_to(mcp_tokens)
-        except ValueError:
+        if not _is_at_or_under(resolved_key, mcp_tokens):
             continue
         return (
             f"Access denied: {path} is a Janus MCP token file "
@@ -297,7 +323,7 @@ def get_read_block_error(path: str) -> Optional[str]:
     # .env contents — .env.example is the documented-shape substitute. The
     # terminal tool can still ``cat .env``; this is defense-in-depth, not a
     # boundary (see module docstring).
-    if resolved.name in _BLOCKED_PROJECT_ENV_BASENAMES:
+    if path_key(resolved.name) in _BLOCKED_PROJECT_ENV_BASENAMES:
         return (
             f"Access denied: {path} is a secret-bearing environment file "
             "and cannot be read to prevent credential leakage. "
