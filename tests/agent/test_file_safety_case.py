@@ -73,6 +73,28 @@ class TestWriteDenyIgnoresCase:
         assert fs.is_write_denied(_janus("skills", "Config.yaml")) is False
 
 
+class TestSafeWriteRootStaysExact:
+    """The safe root is an allow list: folding case there would widen it.
+
+    On a case-sensitive macOS volume ``/project/WORKSPACE`` is a different
+    directory from the configured ``/project/workspace``.
+    """
+
+    def test_case_variant_of_the_root_is_outside_it(
+        self, insensitive, monkeypatch, tmp_path
+    ):
+        root = tmp_path / "workspace"
+        monkeypatch.setenv("JANUS_WRITE_SAFE_ROOT", str(root))
+        assert fs.is_write_denied(str(root / "notes.md")) is False
+        assert fs.is_write_denied(str(tmp_path / "WORKSPACE" / "notes.md")) is True
+
+    def test_deny_list_still_applies_inside_the_root(
+        self, insensitive, monkeypatch
+    ):
+        monkeypatch.setenv("JANUS_WRITE_SAFE_ROOT", os.path.expanduser("~"))
+        assert fs.is_write_denied(_home(".ZSHRC")) is True
+
+
 READ_VARIANTS = [
     lambda: _janus("Auth.json"),
     lambda: _janus(".ENV"),

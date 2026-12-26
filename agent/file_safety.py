@@ -124,7 +124,8 @@ def is_write_denied(path: str) -> bool:
     """Return True if path is blocked by the write denylist or safe root."""
     home = os.path.realpath(os.path.expanduser("~"))
     # Compare by path_key: on macOS and Windows a different case is the same file.
-    resolved = path_key(os.path.realpath(os.path.expanduser(str(path))))
+    exact = os.path.realpath(os.path.expanduser(str(path)))
+    resolved = path_key(exact)
 
     if resolved in {path_key(p) for p in build_write_denied_paths(home)}:
         return True
@@ -170,7 +171,9 @@ def is_write_denied(path: str) -> bool:
             pass
 
     safe_root = get_safe_write_root()
-    if safe_root and not _is_at_or_under(resolved, safe_root):
+    # The safe root is an allow list, so it is compared exactly: folding case
+    # would let /project/WORKSPACE through on a case-sensitive volume.
+    if safe_root and not (exact == safe_root or exact.startswith(safe_root + os.sep)):
         return True
 
     return False
