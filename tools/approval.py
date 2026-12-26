@@ -309,7 +309,7 @@ HARDLINE_PATTERNS = [
     # rm recursive targeting the root filesystem or protected roots
     (r'\brm\s+(-[^\s]*\s+)*(/|/\*|/ \*)(\s|$)', "recursive delete of root filesystem"),
     (r'\brm\s+(-[^\s]*\s+)*(/home|/home/\*|/root|/root/\*|/etc|/etc/\*|/usr|/usr/\*|/var|/var/\*|/bin|/bin/\*|/sbin|/sbin/\*|/boot|/boot/\*|/lib|/lib/\*)(\s|$)', "recursive delete of system directory"),
-    (r'\brm\s+(-[^\s]*\s+)*(~|\$HOME)(/?|/\*)?(\s|$)', "recursive delete of home directory"),
+    (r'\brm\s+(-[^\s]*\s+)*(~|\$HOME|\$\{HOME\})(/?|/\*)?(\s|$)', "recursive delete of home directory"),
     # Filesystem format
     (r'\bmkfs(\.[a-z0-9]+)?\b', "format filesystem (mkfs)"),
     # Raw block device overwrites (dd + redirection)
@@ -370,8 +370,7 @@ def _check_sudo_stdin_guard(command: str) -> tuple:
     """
     if "SUDO_PASSWORD" in os.environ:
         return (False, None)
-    normalized = _normalize_command_for_detection(command).lower()
-    if _SUDO_STDIN_RE.search(normalized):
+    if any(_SUDO_STDIN_RE.search(form) for form in _detection_forms(command)):
         return (True, "sudo password guessing via stdin (sudo -S)")
     return (False, None)
 
@@ -382,10 +381,10 @@ def detect_hardline_command(command: str) -> tuple:
     Returns:
         (is_hardline, description) or (False, None)
     """
-    normalized = _normalize_command_for_detection(command).lower()
-    for pattern_re, description in HARDLINE_PATTERNS_COMPILED:
-        if pattern_re.search(normalized):
-            return (True, description)
+    for form in _detection_forms(command):
+        for pattern_re, description in HARDLINE_PATTERNS_COMPILED:
+            if pattern_re.search(form):
+                return (True, description)
     return (False, None)
 
 
@@ -584,13 +583,8 @@ def _approval_key_aliases(pattern_key: str) -> set[str]:
 # Detection
 # =========================================================================
 
-def _normalize_command_for_detection(command: str) -> str:
-    """Normalize a command string before dangerous-pattern matching.
-
-    Strips ANSI escape sequences (full ECMA-48 via tools.ansi_strip),
-    null bytes, and normalizes Unicode fullwidth characters so that
-    obfuscation techniques cannot bypass the pattern-based detection.
-    """
+def _clean_command_text(command: str) -> str:
+    """Remove what never reaches the shell's parser, keeping its escapes."""
     from tools.ansi_strip import strip_ansi
 
     # Strip all ANSI escape sequences (CSI, OSC, DCS, 8-bit C1, etc.)
@@ -599,11 +593,85 @@ def _normalize_command_for_detection(command: str) -> str:
     command = command.replace('\x00', '')
     # Normalize Unicode (fullwidth Latin, halfwidth Katakana, etc.)
     command = unicodedata.normalize('NFKC', command)
+    # Join line continuations the way the shell does before it parses
+    # anything: "git reset \<newline>--hard" runs as "git reset --hard".
+    # Only an odd run of backslashes continues the line; in an even run
+    # each backslash is escaped and the newline still separates commands.
+    return re.sub(r'(?<!\\)((?:\\\\)*)\\\r?\n', r'\1', command)
+
+
+def _strip_shell_escapes(command: str) -> str:
     # Strip shell backslash-escapes: r\m → rm. Prevents \-injection bypass.
     command = re.sub(r'\\([^\n])', r'\1', command)
     # Strip empty-string literals that split tokens: r''m → rm, r""m → rm.
-    command = re.sub(r"''|\"\"", '', command)
-    return command
+    return re.sub(r"''|\"\"", '', command)
+
+
+def _normalize_command_for_detection(command: str) -> str:
+    """Normalize a command string before dangerous-pattern matching.
+
+    Strips ANSI escape sequences (full ECMA-48 via tools.ansi_strip),
+    null bytes, and normalizes Unicode fullwidth characters so that
+    obfuscation techniques cannot bypass the pattern-based detection.
+    """
+    return _strip_shell_escapes(_clean_command_text(command))
+
+
+def _unquote_words(text: str) -> str:
+    """Drop the quotes around single words, as the shell does.
+
+    A quoted run with no whitespace inside is one shell word (or part of
+    one): "rm" runs rm, and rm -rf "/" deletes /. Quotes are followed from
+    the outside in, so a quote character inside another quoted string is
+    left as the literal text it is.
+
+    Three kinds of quoted run are kept as written: one that contains
+    whitespace (a phrase, not a word), one that starts with ~ (a quoted
+    tilde is not expanded), and a single-quoted one containing $ (nothing
+    is expanded there). '$HOME' and "~" name files literally called that.
+    """
+    out = []
+    i, n = 0, len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '\\' and i + 1 < n:
+            out.append(text[i:i + 2])
+            i += 2
+            continue
+        if ch not in ('"', "'"):
+            out.append(ch)
+            i += 1
+            continue
+        j = i + 1
+        while j < n and text[j] != ch:
+            if ch == '"' and text[j] == '\\' and j + 1 < n:
+                j += 1
+            j += 1
+        if j >= n:  # unterminated: leave the rest alone
+            out.append(text[i:])
+            break
+        body = text[i + 1:j]
+        literal = (
+            any(c.isspace() for c in body)
+            or body.startswith('~')
+            or (ch == "'" and '$' in body)
+        )
+        out.append(text[i:j + 1] if literal else body)
+        i = j + 1
+    return ''.join(out)
+
+
+def _detection_forms(command: str) -> list[str]:
+    """Return the lowercased spellings of *command* the patterns must check.
+
+    The first is the normalized command. The second, present only when it
+    differs, has the quotes around single words removed, as the shell does.
+    Both are checked because some patterns look for a quote character.
+    """
+    cleaned = _clean_command_text(command)
+    normalized = _strip_shell_escapes(cleaned).lower()
+    unquoted = _strip_shell_escapes(_unquote_words(cleaned)).lower()
+    return [normalized] if unquoted == normalized else [normalized, unquoted]
 
 
 def detect_dangerous_command(command: str) -> tuple:
@@ -612,11 +680,11 @@ def detect_dangerous_command(command: str) -> tuple:
     Returns:
         (is_dangerous, pattern_key, description) or (False, None, None)
     """
-    command_lower = _normalize_command_for_detection(command).lower()
-    for pattern_re, description in DANGEROUS_PATTERNS_COMPILED:
-        if pattern_re.search(command_lower):
-            pattern_key = description
-            return (True, pattern_key, description)
+    for form in _detection_forms(command):
+        for pattern_re, description in DANGEROUS_PATTERNS_COMPILED:
+            if pattern_re.search(form):
+                pattern_key = description
+                return (True, pattern_key, description)
     return (False, None, None)
 
 
