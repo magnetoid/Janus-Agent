@@ -91,3 +91,30 @@ class TestSudoStdinGuard:
 
         monkeypatch.delenv("SUDO_PASSWORD", raising=False)
         assert _check_sudo_stdin_guard(command)[0] is True
+
+
+class TestEscapedBackslashBeforeNewline:
+    """An even run of backslashes escapes itself; the newline then separates."""
+
+    def test_two_backslashes_do_not_join_the_next_command(self):
+        assert detect_hardline_command("echo x\\\\\nreboot")[0] is True
+
+    def test_three_backslashes_do_join(self):
+        assert detect_dangerous_command("echo \\\\\\\nrm -rf build")[0] is True
+        assert detect_hardline_command("echo x\\\\\\\nreboot")[0] is False
+
+
+class TestQuotesInsideQuotes:
+    @pytest.mark.parametrize("command", [
+        "printf '%s\\n' '\"rm\" -rf / # do not run'",
+        "echo \"use 'rm' -rf / with care\"",
+        "git commit -m 'drop \"$HOME\" from rm -rf \"$HOME\" docs'",
+    ])
+    def test_literal_inner_quotes_are_not_shell_quoting(self, command):
+        assert detect_hardline_command(command)[0] is False
+
+    def test_word_after_a_quoted_phrase_is_still_unquoted(self):
+        assert detect_hardline_command("echo 'a b'; rm -rf \"/\"")[0] is True
+
+    def test_escaped_quote_inside_double_quotes_does_not_end_the_string(self):
+        assert detect_hardline_command('echo "say \\"rm\\" -rf / now"')[0] is False
