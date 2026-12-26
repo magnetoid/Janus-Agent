@@ -1604,9 +1604,10 @@ def check_all_command_guards(command: str, env_type: str,
         combined_desc_for_llm = "; ".join(desc for _, desc, _ in warnings)
         verdict = _smart_approve(command, combined_desc_for_llm)
         if verdict == "approve" and not operator_required:
-            # Auto-approve and grant session-level approval for these patterns
-            for key, _, _ in warnings:
-                approve_session(session_key, key)
+            # The reviewer judged this one command. Its verdict is not
+            # stored as a session approval: a pattern key such as
+            # "recursive delete" also matches commands it never saw, and
+            # those need their own review.
             logger.debug("Smart approval: auto-approved '%s' (%s)",
                          command[:60], combined_desc_for_llm)
             return {"approved": True, "message": None,
