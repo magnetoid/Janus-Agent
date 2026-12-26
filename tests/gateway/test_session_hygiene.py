@@ -308,6 +308,7 @@ async def test_session_hygiene_messages_stay_in_originating_topic(monkeypatch, t
         last_instance = None
 
         def __init__(self, **kwargs):
+            self.kwargs = kwargs
             self.model = kwargs.get("model")
             self.session_id = kwargs.get("session_id", "fake-session")
             self._print_fn = None
@@ -394,6 +395,11 @@ async def test_session_hygiene_messages_stay_in_originating_topic(monkeypatch, t
     assert FakeCompressAgent.last_instance is not None
     FakeCompressAgent.last_instance.shutdown_memory_provider.assert_called_once()
     FakeCompressAgent.last_instance.close.assert_called_once()
+    # The helper needs the session DB to split the session; without it the
+    # summary overwrites the original transcript.
+    assert "session_db" in FakeCompressAgent.last_instance.kwargs
+    assert FakeCompressAgent.last_instance.kwargs["session_db"] is runner._session_db
+    assert FakeCompressAgent.last_instance.kwargs["platform"] == "telegram"
 
 
 @pytest.mark.asyncio

@@ -8329,6 +8329,12 @@ class GatewayRunner:
                                     skip_memory=True,
                                     enabled_toolsets=["memory"],
                                     session_id=session_entry.session_id,
+                                    # The session DB lets _compress_context split
+                                    # the session. Without it the id stays the
+                                    # same and rewrite_transcript below replaces
+                                    # the original transcript with the summary.
+                                    session_db=getattr(self, "_session_db", None),
+                                    platform=_platform_config_key(source.platform),
                                 )
                                 try:
                                     _hyg_agent._print_fn = lambda *a, **kw: None
@@ -12290,6 +12296,11 @@ class GatewayRunner:
                 skip_memory=True,
                 enabled_toolsets=["memory"],
                 session_id=session_entry.session_id,
+                # The session DB lets _compress_context split the session.
+                # Without it the id stays the same and rewrite_transcript
+                # below replaces the original transcript with the summary.
+                session_db=getattr(self, "_session_db", None),
+                platform=_platform_config_key(source.platform),
             )
             try:
                 tmp_agent._print_fn = lambda *a, **kw: None

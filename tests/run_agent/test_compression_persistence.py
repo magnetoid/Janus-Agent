@@ -272,6 +272,44 @@ class TestSessionStateFollowsCompression:
             assert db.get_meta(_meta_key("other-session")) == "another conversation's goal"
             assert db.get_meta("last_auto_prune") == "123"
 
+    def test_rewriting_the_continuation_leaves_the_original_transcript(self):
+        """What the gateway's /compress and session hygiene do after the
+        split: write the summary under the agent's session id. With a session
+        DB that id is new, so the full original history stays searchable."""
+        from janus_state import SessionDB
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            db = SessionDB(db_path=Path(tmpdir) / "test.db")
+            db.create_session(session_id="original-session", source="telegram")
+            original = [
+                {"role": "user" if i % 2 == 0 else "assistant", "content": f"m{i}"}
+                for i in range(6)
+            ]
+            for msg in original:
+                db.append_message("original-session", msg["role"], msg["content"])
+
+            agent = self._make_agent(db)
+            agent.context_compressor = self._stub_compressor()
+            compressed, _ = agent._compress_context(original, "sys", approx_tokens=10_000)
+            db.replace_messages(agent.session_id, compressed)
+
+            assert agent.session_id != "original-session"
+            kept = db.get_messages_as_conversation("original-session")
+            assert [m["content"] for m in kept] == [m["content"] for m in original]
+
+    def test_without_a_session_db_the_session_is_not_split(self):
+        """The reason the gateway must pass its session DB to the helper."""
+        agent = self._make_agent(None)
+        agent.context_compressor = self._stub_compressor()
+
+        agent._compress_context(
+            [{"role": "user", "content": f"m{i}"} for i in range(6)],
+            "sys",
+            approx_tokens=10_000,
+        )
+
+        assert agent.session_id == "original-session"
+
     def test_goal_moves_even_if_the_new_session_row_fails(self):
         """The agent continues under the new id whether or not its DB row
         could be created, so the goal must not depend on that insert."""
