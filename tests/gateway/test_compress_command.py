@@ -247,3 +247,37 @@ async def test_compress_command_surfaces_aux_model_failure_even_when_recovered()
     assert "intact" in result
     agent_instance.shutdown_memory_provider.assert_called_once()
     agent_instance.close.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_compress_command_gives_the_helper_agent_the_session_db():
+    """Without the session DB the helper cannot split the session, its id
+    stays the same, and rewrite_transcript then replaces the original
+    transcript with the summary instead of writing it to a new session."""
+    history = _make_history()
+    runner = _make_runner(history)
+    runner._session_db = object()
+    seen = {}
+
+    def _build(**kwargs):
+        seen.update(kwargs)
+        agent = MagicMock()
+        agent._cached_system_prompt = ""
+        agent.tools = None
+        agent.context_compressor.has_content_to_compress.return_value = True
+        agent.session_id = "sess-2"
+        agent._compress_context.return_value = (history[:2], "")
+        return agent
+
+    with (
+        patch("gateway.runner._resolve_runtime_agent_kwargs", return_value={"api_key": "test-key"}),
+        patch("gateway.runner._resolve_gateway_model", return_value="test-model"),
+        patch("run_agent.AIAgent", side_effect=_build),
+        patch("agent.model_metadata.estimate_request_tokens_rough", return_value=100),
+    ):
+        await runner._handle_compress_command(_make_event())
+
+    assert seen["session_db"] is runner._session_db
+    assert seen["platform"] == "telegram"
+    runner.session_store.rewrite_transcript.assert_called_once()
+    assert runner.session_store.rewrite_transcript.call_args.args[0] == "sess-2"
