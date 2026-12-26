@@ -309,7 +309,7 @@ HARDLINE_PATTERNS = [
     # rm recursive targeting the root filesystem or protected roots
     (r'\brm\s+(-[^\s]*\s+)*(/|/\*|/ \*)(\s|$)', "recursive delete of root filesystem"),
     (r'\brm\s+(-[^\s]*\s+)*(/home|/home/\*|/root|/root/\*|/etc|/etc/\*|/usr|/usr/\*|/var|/var/\*|/bin|/bin/\*|/sbin|/sbin/\*|/boot|/boot/\*|/lib|/lib/\*)(\s|$)', "recursive delete of system directory"),
-    (r'\brm\s+(-[^\s]*\s+)*(~|\$HOME)(/?|/\*)?(\s|$)', "recursive delete of home directory"),
+    (r'\brm\s+(-[^\s]*\s+)*(~|\$HOME|\$\{HOME\})(/?|/\*)?(\s|$)', "recursive delete of home directory"),
     # Filesystem format
     (r'\bmkfs(\.[a-z0-9]+)?\b', "format filesystem (mkfs)"),
     # Raw block device overwrites (dd + redirection)
@@ -370,8 +370,7 @@ def _check_sudo_stdin_guard(command: str) -> tuple:
     """
     if "SUDO_PASSWORD" in os.environ:
         return (False, None)
-    normalized = _normalize_command_for_detection(command).lower()
-    if _SUDO_STDIN_RE.search(normalized):
+    if any(_SUDO_STDIN_RE.search(form) for form in _detection_forms(command)):
         return (True, "sudo password guessing via stdin (sudo -S)")
     return (False, None)
 
@@ -382,10 +381,10 @@ def detect_hardline_command(command: str) -> tuple:
     Returns:
         (is_hardline, description) or (False, None)
     """
-    normalized = _normalize_command_for_detection(command).lower()
-    for pattern_re, description in HARDLINE_PATTERNS_COMPILED:
-        if pattern_re.search(normalized):
-            return (True, description)
+    for form in _detection_forms(command):
+        for pattern_re, description in HARDLINE_PATTERNS_COMPILED:
+            if pattern_re.search(form):
+                return (True, description)
     return (False, None)
 
 
@@ -599,11 +598,34 @@ def _normalize_command_for_detection(command: str) -> str:
     command = command.replace('\x00', '')
     # Normalize Unicode (fullwidth Latin, halfwidth Katakana, etc.)
     command = unicodedata.normalize('NFKC', command)
+    # Join line continuations the way the shell does before it parses
+    # anything: "git reset \<newline>--hard" runs as "git reset --hard".
+    command = re.sub(r'\\\r?\n', '', command)
     # Strip shell backslash-escapes: r\m → rm. Prevents \-injection bypass.
     command = re.sub(r'\\([^\n])', r'\1', command)
     # Strip empty-string literals that split tokens: r''m → rm, r""m → rm.
     command = re.sub(r"''|\"\"", '', command)
     return command
+
+
+# A quoted run with no whitespace inside is one shell word (or part of one):
+# "rm" runs rm, and rm -rf "/" deletes /. Two spellings are left alone
+# because the quotes change what they mean: a quoted leading ~ is not
+# expanded, and nothing inside single quotes is, so '$HOME' and "~" name
+# files literally called that.
+_QUOTED_WORD_RE = re.compile(r'"([^\s"~][^\s"]*)"' r"|'([^\s'~$][^\s'$]*)'")
+
+
+def _detection_forms(command: str) -> list[str]:
+    """Return the lowercased spellings of *command* the patterns must check.
+
+    The first is the normalized command. The second, present only when it
+    differs, has the quotes around single words removed, as the shell does.
+    Both are checked because some patterns look for a quote character.
+    """
+    normalized = _normalize_command_for_detection(command).lower()
+    unquoted = _QUOTED_WORD_RE.sub(lambda m: m.group(1) or m.group(2), normalized)
+    return [normalized] if unquoted == normalized else [normalized, unquoted]
 
 
 def detect_dangerous_command(command: str) -> tuple:
@@ -612,11 +634,11 @@ def detect_dangerous_command(command: str) -> tuple:
     Returns:
         (is_dangerous, pattern_key, description) or (False, None, None)
     """
-    command_lower = _normalize_command_for_detection(command).lower()
-    for pattern_re, description in DANGEROUS_PATTERNS_COMPILED:
-        if pattern_re.search(command_lower):
-            pattern_key = description
-            return (True, pattern_key, description)
+    for form in _detection_forms(command):
+        for pattern_re, description in DANGEROUS_PATTERNS_COMPILED:
+            if pattern_re.search(form):
+                pattern_key = description
+                return (True, pattern_key, description)
     return (False, None, None)
 
 
