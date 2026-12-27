@@ -1102,6 +1102,21 @@ def _update_job_locked(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[st
             if updated.get("state") != "paused":
                 updated["next_run_at"] = compute_next_run(updated_schedule)
 
+            # A one-shot carries repeat.times=1 only because create_job()
+            # defaults it. Kept on a schedule that now recurs, it would delete
+            # the job after its first run. A repeat given in this same update,
+            # or a count other than that default, is the caller's choice.
+            old_kind = (job.get("schedule") or {}).get("kind")
+            repeat_state = updated.get("repeat")
+            if (
+                "repeat" not in updates
+                and old_kind == "once"
+                and updated_schedule.get("kind") in {"cron", "interval"}
+                and isinstance(repeat_state, dict)
+                and repeat_state.get("times") == 1
+            ):
+                updated["repeat"] = {**repeat_state, "times": None}
+
         if updated.get("enabled", True) and updated.get("state") != "paused" and not updated.get("next_run_at"):
             updated["next_run_at"] = compute_next_run(updated["schedule"])
 
