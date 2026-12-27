@@ -536,3 +536,133 @@ class TestRegression_ToolsetScoping:
         # core tools are never deferrable
         assert "terminal" not in names
 
+
+
+# ---------------------------------------------------------------------------
+# Context length behind the "auto" gate
+# ---------------------------------------------------------------------------
+
+
+_CODEX_URL = "https://chatgpt.com/backend-api/codex"
+
+
+class TestActiveContextLength:
+    """The gate must measure against the window the model really has.
+
+    The bug: only the model name was looked up, so a model on the ChatGPT
+    login got the window of the direct API (four times larger), the 10%
+    threshold was never reached, and every call carried all the MCP schemas.
+    """
+
+    @staticmethod
+    def _configure(**config):
+        import yaml
+        from janus_constants import get_janus_home
+
+        (get_janus_home() / "config.yaml").write_text(yaml.safe_dump(config), encoding="utf-8")
+
+    @staticmethod
+    def _resolve():
+        import model_tools
+
+        return model_tools._resolve_active_context_length()
+
+    @pytest.fixture(autouse=True)
+    def _no_network(self, monkeypatch):
+        from agent import model_metadata, models_dev
+
+        monkeypatch.setattr(model_metadata, "fetch_model_metadata", lambda *a, **k: {})
+        monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: {})
+
+    def test_chatgpt_login_uses_the_login_window(self):
+        from agent.model_metadata import (
+            _resolve_codex_oauth_context_length, get_model_context_length,
+        )
+
+        self._configure(model={"provider": "openai-codex", "default": "gpt-5.5", "base_url": _CODEX_URL})
+        login_window = _resolve_codex_oauth_context_length("gpt-5.5")
+        assert login_window < get_model_context_length("gpt-5.5")  # the premise
+        assert self._resolve() == login_window
+
+    @pytest.mark.parametrize("configured_url", [_CODEX_URL, _CODEX_URL + "/", ""])
+    def test_window_learned_by_the_agent_wins(self, configured_url):
+        from agent.model_metadata import save_context_length
+
+        self._configure(model={"provider": "openai-codex", "default": "gpt-5.5", "base_url": configured_url})
+        save_context_length("gpt-5.5", _CODEX_URL, 123_456)
+        assert self._resolve() == 123_456
+
+    def test_lookup_never_changes_what_the_agent_learned(self):
+        # get_model_context_length() drops large entries for this login and
+        # probes again. Without a token that probe cannot run, so the gate
+        # would throw away a good value the compressor relies on.
+        from agent.model_metadata import _load_context_cache, save_context_length
+
+        self._configure(model={"provider": "openai-codex", "default": "gpt-5.5", "base_url": _CODEX_URL})
+        assert self._resolve() > 0
+        assert _load_context_cache() == {}
+        save_context_length("gpt-5.5", _CODEX_URL, 500_000)
+        before = _load_context_cache()
+        assert self._resolve() == 500_000
+        assert _load_context_cache() == before
+
+    def test_unknown_model_on_the_chatgpt_login_uses_the_fixed_cutoff(self):
+        self._configure(model={"provider": "openai-codex", "default": "brand-new-model", "base_url": _CODEX_URL})
+        assert self._resolve() == 0
+
+    def test_configured_context_length_wins(self):
+        from agent.model_metadata import save_context_length
+
+        self._configure(model={
+            "provider": "openai-codex", "default": "gpt-5.5", "base_url": _CODEX_URL,
+            "context_length": 64_000,
+        })
+        save_context_length("gpt-5.5", _CODEX_URL, 123_456)
+        assert self._resolve() == 64_000
+
+    def test_custom_provider_override_is_used(self):
+        url = "http://127.0.0.1:9/v1"
+        self._configure(
+            model={"provider": "custom", "default": "my-model", "base_url": url},
+            custom_providers=[{
+                "name": "mine", "base_url": url, "models": {"my-model": {"context_length": 77_000}},
+            }],
+        )
+        assert self._resolve() == 77_000
+
+    def test_provider_limit_beats_the_generic_one(self, monkeypatch):
+        from agent import models_dev
+
+        monkeypatch.setattr(models_dev, "fetch_models_dev", lambda *a, **k: {
+            "github-copilot": {"models": {"gpt-5.5": {"limit": {"context": 111_000}}}},
+        })
+        self._configure(model={"provider": "copilot", "default": "gpt-5.5"})
+        assert self._resolve() == 111_000
+
+    def test_model_without_provider_still_resolves(self):
+        from agent.model_metadata import get_model_context_length
+
+        self._configure(model={"default": "gpt-5.5"})
+        assert self._resolve() == get_model_context_length("gpt-5.5")
+
+    def test_mcp_tools_are_deferred_on_the_chatgpt_login(self):
+        import model_tools
+        from agent.model_metadata import get_model_context_length
+        from tools.registry import registry
+        from tools.tool_search import estimate_tokens_from_schemas
+
+        self._configure(model={"provider": "openai-codex", "default": "gpt-5.5", "base_url": _CODEX_URL})
+        for i in range(40):
+            name = f"mcp_ctxgate_{i}"
+            registry.register(
+                name=name, handler=lambda args, **kw: "{}",
+                schema=_td(name, "x" * 4_000)["function"], toolset="mcp-ctxgate",
+            )
+        full = model_tools.get_tool_definitions(
+            enabled_toolsets=["mcp-ctxgate"], quiet_mode=True, skip_tool_search_assembly=True)
+        tokens = estimate_tokens_from_schemas(full)
+        assert self._resolve() * 0.10 <= tokens < get_model_context_length("gpt-5.5") * 0.10
+
+        sent = {t["function"]["name"] for t in model_tools.get_tool_definitions(
+            enabled_toolsets=["mcp-ctxgate"], quiet_mode=True)}
+        assert sent == {"tool_search", "tool_describe", "tool_call"}

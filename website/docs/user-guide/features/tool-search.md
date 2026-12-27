@@ -69,6 +69,13 @@ This decision is re-evaluated every time the tools array is built, so:
 - Removing MCP servers mid-session correctly returns to direct exposure
   on the next assembly.
 
+The context window is the one your provider gives you, which can be much
+smaller than the model's window on its direct API. With the ChatGPT login,
+for example, a model may have 272K instead of 1M, so the 10% threshold is
+about 27K tokens of tool schemas, not 105K. If the window is wrong for your
+endpoint, set `model.context_length`. If the window isn't known, `auto` uses a
+fixed cutoff of 20K tokens.
+
 ## Configuration
 
 ```yaml
