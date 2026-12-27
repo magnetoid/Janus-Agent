@@ -10617,6 +10617,12 @@ class GatewayRunner:
         self.session_store.rewrite_transcript(session_entry.session_id, truncated)
         # Reset stored token count — transcript was truncated
         session_entry.last_prompt_tokens = 0
+        # The cached agent's flush cursor still points past the cut. Left
+        # alone, the retried turn's first messages sit below it and are never
+        # written to the session DB. Zero lets the history length decide, as
+        # it does for a fresh agent; the agent and its cached system prompt
+        # are kept.
+        self._reset_cached_agent_flush_cursor(source)
         
         # Re-send by creating a fake text event with the old message
         retry_event = MessageEvent(
@@ -15822,6 +15828,21 @@ class GatewayRunner:
             if not cached or cached[0] is None:
                 return
             cache[session_key] = (cached[0], self._switched_cache_sig(model, provider))
+
+    def _reset_cached_agent_flush_cursor(self, source: SessionSource) -> None:
+        """Make the session's cached agent re-derive what it has persisted."""
+        _lock = getattr(self, "_agent_cache_lock", None)
+        if _lock is None:
+            return
+        try:
+            session_key = self._session_key_for_source(source)
+            with _lock:
+                cached = self._agent_cache.get(session_key)
+            agent = cached[0] if isinstance(cached, tuple) else cached
+            if agent is not None and hasattr(agent, "_last_flushed_db_idx"):
+                agent._last_flushed_db_idx = 0
+        except Exception as e:
+            logger.debug("retry: flush cursor reset skipped: %s", e)
 
     def _evict_cached_agent(self, session_key: str) -> None:
         """Remove a cached agent for a session (called on /new, failed /model, etc)."""
