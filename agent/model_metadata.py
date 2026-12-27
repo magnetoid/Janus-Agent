@@ -1695,6 +1695,38 @@ def get_model_context_length(
     return DEFAULT_FALLBACK_CONTEXT
 
 
+def peek_model_context_length(model: str, base_url: str = "", provider: str = "") -> int:
+    """Best known context length without asking the endpoint or saving anything.
+
+    For callers that run before the agent has credentials, such as the
+    tool-search gate. ``get_model_context_length`` is wrong there: without a
+    token its provider probes fail, and it may then drop or overwrite the value
+    the agent saved for this endpoint.
+
+    Returns 0 when a ChatGPT-login model is unknown: the generic tables list the
+    direct API, whose windows are much larger.
+    """
+    model = _strip_provider_prefix(model)
+    provider = (provider or "").strip().lower()
+    if provider == "openai-codex" and not base_url:
+        from janus_cli.auth import DEFAULT_CODEX_BASE_URL
+        base_url = DEFAULT_CODEX_BASE_URL
+    if base_url:
+        bare_url = base_url.rstrip("/")
+        for url in (base_url, bare_url, bare_url + "/"):
+            learned = get_cached_context_length(model, url)
+            if learned:
+                return learned
+    if provider == "openai-codex":
+        return _resolve_codex_oauth_context_length(model) or 0
+    if provider and provider != "openrouter":
+        from agent.models_dev import lookup_models_dev_context
+        ctx = lookup_models_dev_context(provider, model)
+        if ctx:
+            return ctx
+    return get_model_context_length(model)
+
+
 def estimate_tokens_rough(text: str) -> int:
     """Rough token estimate (~4 chars/token) for pre-flight checks.
 

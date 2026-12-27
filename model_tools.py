@@ -535,8 +535,20 @@ def _resolve_active_context_length() -> int:
         model_id = (model_cfg.get("model") or model_cfg.get("default") or "").strip()
         if not model_id:
             return 0
-        from agent.model_metadata import get_model_context_length
-        return int(get_model_context_length(model_id) or 0)
+        configured = model_cfg.get("context_length")
+        if isinstance(configured, int) and configured > 0:
+            return configured
+        base_url = str(model_cfg.get("base_url") or "").strip()
+        from janus_cli.config import get_custom_provider_context_length
+        override = get_custom_provider_context_length(model_id, base_url, config=cfg)
+        if override:
+            return override
+        # The same model has different windows per provider, so the name alone
+        # is not enough.
+        from agent.model_metadata import peek_model_context_length
+        return int(peek_model_context_length(
+            model_id, base_url=base_url, provider=str(model_cfg.get("provider") or ""),
+        ) or 0)
     except Exception as e:
         logger.debug("Could not resolve active context length: %s", e)
         return 0
