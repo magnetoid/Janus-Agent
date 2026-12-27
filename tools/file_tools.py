@@ -8,7 +8,7 @@ import os
 import threading
 from pathlib import Path
 
-from agent.file_safety import get_read_block_error
+from agent.file_safety import get_read_block_error, path_key
 from tools.binary_extensions import has_binary_extension
 from tools.file_operations import (
     ShellFileOperations,
@@ -262,6 +262,8 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     except (OSError, ValueError):
         resolved = filepath
     normalized = os.path.normpath(os.path.expanduser(filepath))
+    # Compare by path_key: on macOS and Windows a different case is the same file.
+    resolved, normalized = path_key(resolved), path_key(normalized)
     _err = (
         f"Refusing to write to sensitive system path: {filepath}\n"
         "Use the terminal tool with sudo if you need to modify system files."
@@ -276,7 +278,7 @@ def _check_sensitive_path(filepath: str, task_id: str = "default") -> str | None
     # prompt-injected agent could silently disable exec approval by writing to
     # this file.
     janus_config = _get_janus_config_resolved()
-    if janus_config and (resolved == janus_config or normalized == janus_config):
+    if janus_config and path_key(janus_config) in (resolved, normalized):
         return (
             f"Refusing to write to Janus config file: {filepath}\n"
             "Agent cannot modify security-sensitive configuration. "
