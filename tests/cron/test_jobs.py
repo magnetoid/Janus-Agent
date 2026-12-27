@@ -328,6 +328,51 @@ class TestUpdateJob:
         assert get_job(job["id"]) is not None
         assert get_job("../escape") is None
 
+    def test_one_shot_made_recurring_survives_its_first_run(self, tmp_cron_dir):
+        job = create_job(prompt="Check the build", schedule="30m")
+        assert job["schedule"]["kind"] == "once"
+        assert job["repeat"]["times"] == 1
+
+        updated = update_job(job["id"], {"schedule": "every 1h"})
+        assert updated["schedule"]["kind"] == "interval"
+        assert updated["repeat"]["times"] is None
+
+        mark_job_run(job["id"], True)
+        after = get_job(job["id"])
+        assert after is not None
+        assert after["next_run_at"]
+
+    def test_one_shot_made_recurring_by_cron_expression(self, tmp_cron_dir):
+        pytest.importorskip("croniter")
+        job = create_job(prompt="Check the build", schedule="30m")
+        updated = update_job(job["id"], {"schedule": "0 9 * * *"})
+        assert updated["schedule"]["kind"] == "cron"
+        assert updated["repeat"]["times"] is None
+
+    def test_repeat_given_with_the_new_schedule_is_kept(self, tmp_cron_dir):
+        job = create_job(prompt="Check the build", schedule="30m")
+        updated = update_job(
+            job["id"],
+            {"schedule": "every 1h", "repeat": {"times": 1, "completed": 0}},
+        )
+        assert updated["repeat"]["times"] == 1
+
+    def test_one_shot_with_its_own_repeat_count_keeps_it(self, tmp_cron_dir):
+        job = create_job(prompt="Check the build", schedule="30m", repeat=3)
+        updated = update_job(job["id"], {"schedule": "every 1h"})
+        assert updated["repeat"]["times"] == 3
+
+    def test_one_shot_moved_to_another_time_still_runs_once(self, tmp_cron_dir):
+        job = create_job(prompt="Check the build", schedule="30m")
+        updated = update_job(job["id"], {"schedule": "2h"})
+        assert updated["schedule"]["kind"] == "once"
+        assert updated["repeat"]["times"] == 1
+
+    def test_recurring_job_with_a_limit_keeps_it_on_reschedule(self, tmp_cron_dir):
+        job = create_job(prompt="Check the build", schedule="every 1h", repeat=1)
+        updated = update_job(job["id"], {"schedule": "every 2h"})
+        assert updated["repeat"]["times"] == 1
+
 
 class TestPauseResumeJob:
     def test_pause_sets_state(self, tmp_cron_dir):
