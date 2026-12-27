@@ -471,6 +471,26 @@ class TestResumeJob:
                 mock_resume.assert_called_once_with(VALID_JOB_ID)
 
 
+class TestRefusedByTheJobStore:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("method, path, helper", [
+        ("POST", "/api/jobs", "_cron_create"),
+        ("PATCH", f"/api/jobs/{VALID_JOB_ID}", "_cron_update"),
+        ("POST", f"/api/jobs/{VALID_JOB_ID}/resume", "_cron_resume"),
+    ])
+    async def test_bad_schedule_is_a_client_error(self, adapter, method, path, helper):
+        """A schedule the job store refuses is a 400 with its reason, not a 500."""
+        app = _create_app(adapter)
+        refuse = MagicMock(side_effect=ValueError("that time is in the past"))
+        async with TestClient(TestServer(app)) as cli:
+            with patch(f"{_MOD}._CRON_AVAILABLE", True), patch(f"{_MOD}.{helper}", refuse):
+                resp = await cli.request(method, path, json={
+                    "name": "once", "schedule": "2020-02-03T14:00", "prompt": "x",
+                })
+                assert resp.status == 400
+                assert (await resp.json())["error"] == "that time is in the past"
+
+
 # ---------------------------------------------------------------------------
 # 16. test_run_job
 # ---------------------------------------------------------------------------

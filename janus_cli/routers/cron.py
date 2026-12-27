@@ -148,7 +148,10 @@ async def resume_cron_job(job_id: str, profile: web_server_mod.Optional[str] = N
     selected = profile or web_server_mod._find_cron_job_profile(job_id)
     if not selected:
         raise web_server_mod.HTTPException(status_code=404, detail="Job not found")
-    job = web_server_mod._call_cron_for_profile(selected, "resume_job", job_id)
+    try:
+        job = web_server_mod._call_cron_for_profile(selected, "resume_job", job_id)
+    except ValueError as exc:
+        raise web_server_mod.HTTPException(status_code=400, detail=str(exc)) from exc
     if not job:
         raise web_server_mod.HTTPException(status_code=404, detail="Job not found")
     return job

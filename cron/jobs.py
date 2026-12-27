@@ -532,6 +532,26 @@ def _recoverable_oneshot_run_at(
     return None
 
 
+def _refuse_past_oneshot(schedule: Dict[str, Any]) -> None:
+    """Raise ValueError for a one-shot whose time has passed.
+
+    Such a job has no next run: stored as "scheduled", it would sit in the
+    list and never fire, with nothing to say so.
+    """
+    if schedule.get("kind") != "once" or compute_next_run(schedule) is not None:
+        return
+    now = _janus_now()
+    try:
+        run_at = _ensure_aware(datetime.fromisoformat(schedule["run_at"]))
+    except (KeyError, TypeError, ValueError):
+        raise ValueError("This one-shot schedule has no valid run time.") from None
+    raise ValueError(
+        f"The one-shot time {run_at.isoformat(timespec='minutes')} is in the past "
+        f"(now {now.isoformat(timespec='minutes')}), so the job would never run. "
+        "Give a time in the future, or a delay such as '30m'."
+    )
+
+
 def _compute_grace_seconds(schedule: dict) -> int:
     """Compute how late a job can be and still catch up instead of fast-forwarding.
 
@@ -890,6 +910,7 @@ def create_job(
         The created job dict
     """
     parsed_schedule = parse_schedule(schedule)
+    _refuse_past_oneshot(parsed_schedule)
 
     # Normalize repeat: treat 0 or negative values as None (infinite)
     if repeat is not None and repeat <= 0:
@@ -1095,10 +1116,15 @@ def _update_job_locked(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[st
             if isinstance(updated_schedule, str):
                 updated_schedule = parse_schedule(updated_schedule)
                 updated["schedule"] = updated_schedule
+            _refuse_past_oneshot(updated_schedule)
             updated["schedule_display"] = updates.get(
                 "schedule_display",
                 updated_schedule.get("display", updated.get("schedule_display")),
             )
+            # A finished job given a new time is meant to run again.
+            if job.get("state") == "completed" and not {"enabled", "state"} & updates.keys():
+                updated["enabled"] = True
+                updated["state"] = "scheduled"
             if updated.get("state") != "paused":
                 updated["next_run_at"] = compute_next_run(updated_schedule)
 
@@ -1118,6 +1144,8 @@ def _update_job_locked(job_id: str, updates: Dict[str, Any]) -> Optional[Dict[st
                 updated["repeat"] = {**repeat_state, "times": None}
 
         if updated.get("enabled", True) and updated.get("state") != "paused" and not updated.get("next_run_at"):
+            if updates.get("enabled") and not job.get("enabled", True):
+                _refuse_past_oneshot(updated["schedule"])
             updated["next_run_at"] = compute_next_run(updated["schedule"])
 
         jobs[i] = updated
@@ -1149,12 +1177,16 @@ def _pause_job_locked(job_id: str, reason: Optional[str]) -> Optional[Dict[str, 
 
 
 def resume_job(job_id: str) -> Optional[Dict[str, Any]]:
-    """Resume a paused job and compute the next future run from now. Accepts a job ID or name."""
+    """Resume a paused job and compute the next future run from now. Accepts a job ID or name.
+
+    Raises ValueError, leaving the job paused, for a one-shot whose time passed.
+    """
     with _jobs_file_lock:
         job = resolve_job_ref(job_id)
         if not job:
             return None
 
+        _refuse_past_oneshot(job["schedule"])
         next_run_at = compute_next_run(job["schedule"])
         return update_job(
             job["id"],
