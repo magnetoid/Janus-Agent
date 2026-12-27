@@ -88,6 +88,47 @@ def get_timezone() -> Optional[ZoneInfo]:
     return _cached_tz
 
 
+def _zone_name_from_localtime(target: str) -> Optional[str]:
+    """IANA name from where ``/etc/localtime`` points, or None."""
+    marker = "/zoneinfo/"
+    if marker not in target:
+        return None
+    return target.split(marker, 1)[1] or None
+
+
+def _matches_local_clock(zone: ZoneInfo) -> bool:
+    """True when ``zone`` gives the UTC offset the server's clock uses now."""
+    local_now = datetime.now().astimezone()
+    return local_now.astimezone(zone).utcoffset() == local_now.utcoffset()
+
+
+def get_system_timezone() -> Optional[ZoneInfo]:
+    """Best-effort IANA zone of the server's own clock, or None.
+
+    ``datetime.now().astimezone()`` carries only today's UTC offset. Code
+    that must know when the clocks change (cron schedules) needs the zone's
+    rules, which are found here from ``TZ`` or the ``/etc/localtime`` link.
+    Returns None when the zone cannot be named (Windows, a POSIX rule string
+    in ``TZ``, ``/etc/localtime`` copied instead of linked) or when the name
+    found does not give the offset the clock is using right now.
+
+    Not cached: a laptop changes zone when it travels.
+    """
+    name = os.getenv("TZ", "").strip().lstrip(":")
+    if not name:
+        try:
+            name = _zone_name_from_localtime(os.path.realpath("/etc/localtime")) or ""
+        except OSError:
+            name = ""
+    if not name:
+        return None
+    try:
+        zone = ZoneInfo(name)
+    except Exception:
+        return None
+    return zone if _matches_local_clock(zone) else None
+
+
 def now() -> datetime:
     """
     Return the current time as a timezone-aware datetime.

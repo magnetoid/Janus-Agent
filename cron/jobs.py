@@ -16,7 +16,7 @@ import re
 import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from janus_constants import get_janus_home
 from typing import Generator, Optional, Dict, List, Any, Tuple, Union
@@ -24,6 +24,7 @@ from typing import Generator, Optional, Dict, List, Any, Tuple, Union
 logger = logging.getLogger(__name__)
 
 from agent.store_lock import locked_store
+import janus_time
 from janus_time import now as _janus_now
 from utils import atomic_replace
 
@@ -563,6 +564,61 @@ def _compute_grace_seconds(schedule: dict) -> int:
     return MIN_GRACE
 
 
+# A clock change this close ahead means wall-clock times just behind us may
+# come round a second time.
+_CLOCK_CHANGE_WINDOW = timedelta(hours=3)
+
+
+def _next_cron_time(expr: str, after: datetime) -> datetime:
+    """The next time ``expr`` matches on the local wall clock, after ``after``.
+
+    The expression is matched against naive wall-clock times and each match
+    is then placed in the zone, so a job keeps its time of day when the
+    clocks change. croniter is not given the zone: with ``zoneinfo`` it
+    corrects for the change a second time and lands an hour off, and with
+    Janus's unconfigured clock it sees only today's fixed UTC offset.
+
+    On the day the clocks change:
+
+    * a time in the skipped hour runs once, that much later on the new clock
+      (02:30 becomes 03:30);
+    * a fixed time in the repeated hour runs once, on its first pass;
+    * a schedule that runs every hour keeps running through both passes.
+
+    If the zone's rules cannot be found, the fixed offset of ``after`` is
+    used, as before.
+    """
+    zone = janus_time.get_timezone() or janus_time.get_system_timezone()
+    if zone is None:
+        return croniter(expr, after).get_next(datetime)
+
+    utc = timezone.utc
+    after_utc = after.astimezone(utc)
+    local = after_utc.astimezone(zone)
+    start = local.replace(tzinfo=None)
+    fields = expr.split()
+    every_hour = len(fields) > 1 and fields[1].startswith("*")
+    if every_hour and (after_utc + _CLOCK_CHANGE_WINDOW).astimezone(zone).utcoffset() != local.utcoffset():
+        start -= _CLOCK_CHANGE_WINDOW
+
+    wall_times = croniter(expr, start)
+    best: Optional[datetime] = None
+    while True:
+        wall = wall_times.get_next(datetime)
+        first = wall.replace(tzinfo=zone, fold=0).astimezone(utc)
+        exists = first.astimezone(zone).replace(tzinfo=None) == wall
+        if best is not None and exists and first >= best:
+            return best.astimezone(zone)
+        candidates = [first]
+        if every_hour and exists:
+            second = wall.replace(tzinfo=zone, fold=1).astimezone(utc)
+            if second != first:
+                candidates.append(second)
+        for candidate in candidates:
+            if candidate > after_utc and (best is None or candidate < best):
+                best = candidate
+
+
 def compute_next_run(schedule: Dict[str, Any], last_run_at: Optional[str] = None) -> Optional[str]:
     """
     Compute the next run time for a schedule.
@@ -602,9 +658,7 @@ def compute_next_run(schedule: Dict[str, Any], last_run_at: Optional[str] = None
         base_time = now
         if last_run_at:
             base_time = _ensure_aware(datetime.fromisoformat(last_run_at))
-        cron = croniter(schedule["expr"], base_time)
-        next_run = cron.get_next(datetime)
-        return next_run.isoformat()
+        return _next_cron_time(schedule["expr"], base_time).isoformat()
 
     return None
 
