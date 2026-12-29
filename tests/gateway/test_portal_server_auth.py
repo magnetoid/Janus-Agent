@@ -8,6 +8,7 @@ import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
 
+from gateway.portal.audit import AuditLog
 from gateway.portal.config import PortalConfig
 from gateway.portal.server import PASS_HEADER, PortalServer
 from gateway.portal.store import PortalStore
@@ -19,7 +20,8 @@ SIGNER = Signer()
 @pytest_asyncio.fixture
 async def client(tmp_path):
     store = PortalStore(tmp_path / "portal.db")
-    server = PortalServer(PortalConfig.parse(portal_section(tmp_path, SIGNER)), API_KEY, None, store)
+    server = PortalServer(PortalConfig.parse(portal_section(tmp_path, SIGNER)), API_KEY, None, store,
+                          AuditLog(tmp_path / "audit.jsonl"))
     async with TestClient(TestServer(server.app)) as test_client:
         test_client.portal = server
         yield test_client

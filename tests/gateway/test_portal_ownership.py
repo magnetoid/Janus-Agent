@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 from aiohttp.test_utils import TestClient, TestServer
 
+from gateway.portal.audit import AuditLog
 from gateway.portal.config import PortalConfig
 from gateway.portal.runs import Outcome
 from gateway.portal.server import PASS_HEADER, PortalServer
@@ -62,7 +63,8 @@ class Person:
 async def world(tmp_path):
     engine = EchoEngine()
     store = PortalStore(tmp_path / "portal.db")
-    server = PortalServer(PortalConfig.parse(portal_section(tmp_path, SIGNER)), API_KEY, engine, store)
+    server = PortalServer(PortalConfig.parse(portal_section(tmp_path, SIGNER)), API_KEY, engine, store,
+                          AuditLog(tmp_path / "audit.jsonl"))
     async with TestClient(TestServer(server.app)) as client:
         yield type("World", (), {
             "engine": engine, "store": store, "server": server, "client": client,

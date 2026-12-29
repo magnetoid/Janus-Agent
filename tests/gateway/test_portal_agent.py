@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 from agent import isolation
+from gateway.portal.audit import AuditLog
 from gateway.portal.config import PortalConfig, PortalConfigError
 from gateway.portal.passes import PassVerifier
 from gateway.portal.runs import Run
@@ -56,7 +57,7 @@ def start(tmp_path):
             (home / "memories" / name).write_text("PERSONAL-NOTE", encoding="utf-8")
         config = PortalConfig.parse(section)
         isolation.enable("You help one signed-in person.")
-        return world, PortalEngine(config)
+        return world, PortalEngine(config, AuditLog(tmp_path / "audit.jsonl"))
 
     yield go
     isolation.disable()
@@ -121,7 +122,7 @@ def test_asking_for_another_persons_data_gets_ones_own(start, make_run):
     assert "of alice" in outcome.output and "of bob" not in outcome.output
 
 
-def test_the_pass_is_nowhere_but_in_the_portal_request(start, make_run, caplog, capfd):
+def test_the_pass_is_nowhere_but_in_the_portal_request(start, make_run, tmp_path, caplog, capfd):
     """Even when the portal itself echoes the pass back."""
     caplog.set_level("DEBUG")
     world, engine = start(ask_then_answer("echo_headers"), tools=("echo_headers",))
@@ -133,6 +134,7 @@ def test_the_pass_is_nowhere_but_in_the_portal_request(start, make_run, caplog, 
         "model": json.dumps(world.model_requests) + json.dumps(world.model_headers),
         "outcome": repr(outcome), "events": repr(run._events), "logs": caplog.text,
         "printed": printed.out + printed.err,
+        "audit": (tmp_path / "audit.jsonl").read_text(encoding="utf-8"),
         "disk": "".join(p.read_bytes().decode("latin-1") for p in get_janus_home().rglob("*") if p.is_file()),
     }
     assert world.calls()[0]["headers"]["Authorization"] == f"Bearer {run.token}"
@@ -255,6 +257,15 @@ def test_tokens_are_estimated_when_the_model_does_not_report_them(start, make_ru
     world, engine = start(lambda messages, tools: [("list_orders", {})],
                           limits={"tokens_per_run": 400}, report_usage=False)
     assert engine(make_run("word " * 300)).error["code"] == "token_limit"
+
+
+def test_tool_calls_are_in_the_audit_log(start, make_run, tmp_path):
+    world, engine = start(ask_then_answer("list_orders", {"user": "zebra"}))
+    run = make_run("x")
+    engine(run)
+    [line] = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert (line["event"], line["user_id"], line["tool"], line["outcome"]) == ("tool", "alice", "list_orders", "ok")
+    assert "zebra" not in str(line) and "order A-1" not in str(line)
 
 
 def test_a_missing_tool_stops_the_start(start):

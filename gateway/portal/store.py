@@ -15,6 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional
 
@@ -35,9 +36,17 @@ CREATE TABLE IF NOT EXISTS responses (
     id TEXT PRIMARY KEY, org_id TEXT NOT NULL, user_id TEXT NOT NULL,
     context TEXT NOT NULL, body TEXT NOT NULL, created_at REAL NOT NULL
 );
+CREATE TABLE IF NOT EXISTS usage (
+    org_id TEXT NOT NULL, user_id TEXT NOT NULL, day TEXT NOT NULL, tokens INTEGER NOT NULL,
+    PRIMARY KEY (org_id, user_id, day)
+);
 """
 _OWNED = "id = ? AND org_id = ? AND user_id = ?"
 _SUMMARY = "id, title, created_at, updated_at, (SELECT COUNT(*) FROM messages m WHERE m.session_id = sessions.id) AS message_count"
+
+
+def _today() -> str:
+    return datetime.now(timezone.utc).date().isoformat()
 
 
 class PortalStore:
@@ -117,6 +126,18 @@ class PortalStore:
                     "INSERT INTO messages (session_id, role, content, created_at) VALUES (?, ?, ?, ?)",
                     [(session_id, role, text, now) for role, text in
                      (("user", user_text), ("assistant", assistant_text)) if text])
+
+    # -- tokens per day (UTC) ---------------------------------------------
+
+    def add_tokens(self, owner: Owner, tokens: int) -> None:
+        self._write("""INSERT INTO usage VALUES (?, ?, ?, ?)
+                       ON CONFLICT DO UPDATE SET tokens = tokens + excluded.tokens""",
+                    owner.org_id, owner.user_id, _today(), tokens)
+
+    def tokens_today(self, owner: Owner) -> int:
+        rows = self._read("SELECT tokens FROM usage WHERE org_id = ? AND user_id = ? AND day = ?",
+                          owner.org_id, owner.user_id, _today())
+        return rows[0]["tokens"] if rows else 0
 
     # -- responses --------------------------------------------------------
 

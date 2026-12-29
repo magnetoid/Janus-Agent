@@ -13,11 +13,11 @@ import hmac
 import json
 import logging
 import time
-import traceback
 from typing import Any, Callable, Optional
 
 from aiohttp import web
 
+from gateway.portal.audit import AuditLog, log_failure
 from gateway.portal.config import PortalConfig
 from gateway.portal.passes import PassError, PassVerifier, UserPass
 from gateway.portal.runs import Outcome, Run, RunRegistry
@@ -49,7 +49,7 @@ _ROUTES = (
     ("POST", "/v1/chat/completions", "on_chat_completion"),
 )
 # How a run that ended early is told to a caller that waited for it.
-_ERROR_STATUS = {"user_pass_expired": 401}
+_ERROR_STATUS = {"user_pass_expired": 401, "run_time_limit": 429, "token_limit": 429, "server_stopping": 503}
 
 
 class ApiError(Exception):
@@ -72,10 +72,11 @@ def not_found() -> ApiError:
 
 class PortalServer:
     def __init__(self, config: PortalConfig, api_key: str,
-                 engine: Callable[[Run], Outcome], store: PortalStore) -> None:
+                 engine: Callable[[Run], Outcome], store: PortalStore, audit: AuditLog) -> None:
         self.config = config
         self.store = store
-        self.runs = RunRegistry(engine, log_failure)
+        self._audit = audit
+        self.runs = RunRegistry(engine, self._account_for, log_failure)
         self._api_key = api_key.encode()
         self._verifier = PassVerifier(config.passes)
         self.app = web.Application(middlewares=[self._guard], client_max_size=_MAX_BODY_BYTES)
@@ -234,11 +235,25 @@ class PortalServer:
             if earlier[0] != fingerprint:
                 raise ApiError(409, "idempotency_key_reused", "This Idempotency-Key was used for another request.")
             return earlier[1]
+        self._check_limits(owner)
         run = make()
         self.runs.start(run, save)
         if key:
             self.runs.remember(owner, route, key, fingerprint, run)
         return run
+
+    def _check_limits(self, owner: Any) -> None:
+        limits = self.config.limits
+        if self.runs.active_count(owner) >= limits.concurrent_runs_per_user:
+            raise ApiError(429, "too_many_runs", "You have too many runs in progress.")
+        if self.store.tokens_today(owner) >= limits.tokens_per_user_per_day:
+            raise ApiError(429, "daily_token_limit", "You have reached today's token limit.")
+        if self.runs.active_count() >= limits.concurrent_runs_total:
+            raise ApiError(503, "server_busy", "The server is busy. Try again shortly.")
+
+    def _account_for(self, run: Run, outcome: Outcome) -> None:
+        self._audit.run(run, outcome)
+        self.store.add_tokens(run.owner, outcome.usage.get("total_tokens", 0))
 
     # -- responses --------------------------------------------------------
 
@@ -469,10 +484,3 @@ async def _while_allowed(request: web.Request, run: Run) -> Any:
 
 async def _health(request: web.Request) -> web.Response:
     return web.json_response({"status": "ok"})
-
-
-def log_failure(what: str, exc: BaseException) -> None:
-    """Log where something failed, without its message: that may quote a person."""
-    places = " < ".join(f"{frame.filename}:{frame.lineno} {frame.name}"
-                        for frame in reversed(traceback.extract_tb(exc.__traceback__)))
-    logger.error("portal %s failed: %s at %s", what, type(exc).__name__, places)

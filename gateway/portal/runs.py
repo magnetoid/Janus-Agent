@@ -129,11 +129,17 @@ class Run:
         return self.outcome
 
 
+def _failed() -> Outcome:
+    return Outcome("failed", error={"code": "run_failed", "message": "The run failed."})
+
+
 class RunRegistry:
     """Finds runs by owner. Lives on the event loop; only ``_work`` does not."""
 
-    def __init__(self, engine: Callable[[Run], Outcome], on_error: Callable[[str, BaseException], None]) -> None:
+    def __init__(self, engine: Callable[[Run], Outcome], on_end: Callable[[Run, Outcome], None],
+                 on_error: Callable[[str, BaseException], None]) -> None:
         self._engine = engine
+        self._on_end = on_end
         self._on_error = on_error
         self._runs: dict[str, Run] = {}
         self._keys: dict[tuple[Owner, str, str], tuple[str, Run]] = {}
@@ -142,8 +148,10 @@ class RunRegistry:
         run = self._runs.get(run_id)
         return run if run is not None and run.owner == owner and not run.hidden else None
 
-    def active_count(self) -> int:
-        return sum(run.working for run in self._runs.values())
+    def active_count(self, owner: Optional[Owner] = None) -> int:
+        """Runs whose thread still works, of one person or of everyone. A run
+        that was told to stop counts until it has."""
+        return sum(run.working and owner in (None, run.owner) for run in self._runs.values())
 
     def busy(self, owner: Owner, session_id: str) -> bool:
         return any(run.working and run.owner == owner and run.session_id == session_id
@@ -159,11 +167,16 @@ class RunRegistry:
         # thread or context variables can meet the next person's run.
         run.status = "running"
         try:
-            outcome = self._engine(run)
+            try:
+                outcome = self._engine(run)
+            except Exception as exc:
+                self._on_error("run", exc)
+                outcome = _failed()
+            self._on_end(run, outcome)
             save(run, outcome)
         except BaseException as exc:
             self._on_error("run", exc)
-            outcome = Outcome("failed", error={"code": "run_failed", "message": "The run failed."})
+            outcome = _failed()
         finally:
             run.user_pass.wipe()
             run.working = False

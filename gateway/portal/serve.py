@@ -6,11 +6,13 @@ import asyncio
 import logging
 import os
 import signal
+import sys
 from importlib.util import find_spec
-from typing import Any, Mapping
+from typing import Mapping
 
 from aiohttp import web
 
+from agent import isolation
 from janus_constants import get_janus_home
 from gateway.portal.config import PortalConfig, PortalConfigError, _is_loopback
 
@@ -51,14 +53,12 @@ def _enabled_platforms() -> dict[str, bool]:
             for platform, settings in load_gateway_config().platforms.items()}
 
 
-def _no_engine(run: Any) -> Any:
-    raise NotImplementedError("the agent is connected in a later step")
-
-
 async def run(config: PortalConfig) -> bool:
     """Serve until the process is told to stop. False when it could not start."""
     import atexit
 
+    from gateway.portal.agent import PortalEngine, runtime_settings, system_prompt
+    from gateway.portal.audit import AuditLog, log_failure, withhold_text_from_logs
     from gateway.portal.server import PortalServer
     from gateway.portal.store import PortalStore
     from gateway.status import (
@@ -66,10 +66,20 @@ async def run(config: PortalConfig) -> bool:
     )
 
     api_key = os.getenv("API_SERVER_KEY", "").strip()
+    isolation.enable(system_prompt(config))
+    withhold_text_from_logs()
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")  # the agent prints; journals keep it
+    home = get_janus_home()
+    audit = AuditLog(home / "logs" / "portal-audit.jsonl")
     try:
         check_ready(config, api_key, _enabled_platforms())
+        runtime_settings()
+        engine = await asyncio.to_thread(PortalEngine, config, audit)
     except PortalConfigError as exc:
         logger.error("Portal mode refuses to start: %s", exc)
+        return False
+    except Exception as exc:
+        log_failure("start", exc)
         return False
 
     if not acquire_gateway_runtime_lock():
@@ -83,8 +93,8 @@ async def run(config: PortalConfig) -> bool:
         return False
     atexit.register(remove_pid_file)
 
-    store = PortalStore(get_janus_home() / "portal.db")
-    server = PortalServer(config, api_key, _no_engine, store)
+    store = PortalStore(home / "portal.db")
+    server = PortalServer(config, api_key, engine, store, audit)
     runner = web.AppRunner(server.app, access_log=None)
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -104,6 +114,10 @@ async def run(config: PortalConfig) -> bool:
         return False
     finally:
         server.runs.stop_all("server_stopping")
+        for _ in range(100):  # let them save and say how they ended
+            if not server.runs.active_count():
+                break
+            await asyncio.sleep(0.1)
         await runner.cleanup()
         store.close()
         remove_pid_file()

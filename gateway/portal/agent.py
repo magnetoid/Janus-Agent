@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import functools
 import json
 import threading
 import time
@@ -12,6 +13,7 @@ from typing import Any, Callable, Optional
 from agent import isolation
 from agent.model_metadata import estimate_messages_tokens_rough
 from agent.untrusted_content import fence_untrusted
+from gateway.portal.audit import AuditLog, log_failure
 from gateway.portal.config import PortalConfig, PortalConfigError
 from gateway.portal.mcp_client import PortalCallError, PortalClient
 from gateway.portal.runs import Outcome, Run
@@ -37,7 +39,7 @@ class ToolGate:
     """The only way from a run's agents to tools: the portal's, for one person."""
 
     def __init__(self, run: Run, config: PortalConfig, tools: list[dict[str, Any]],
-                 audit: Callable[..., None] = lambda **fields: None) -> None:
+                 audit: Callable[..., None]) -> None:
         self._run = run
         self._limits = config.limits
         self._tools = tools
@@ -161,10 +163,11 @@ def runtime_settings() -> dict[str, Any]:
 class PortalEngine:
     """Runs the agent. Called in a thread of the run's own."""
 
-    def __init__(self, config: PortalConfig) -> None:
+    def __init__(self, config: PortalConfig, audit: AuditLog) -> None:
         if not isolation.active():
             raise PortalConfigError("the process is not isolated")
         self.config = config
+        self._audit = audit
         self._tools = _discover(config)
 
     def __call__(self, run: Run) -> Outcome:
@@ -172,6 +175,9 @@ class PortalEngine:
         try:
             result = agent.run_conversation(run.message, conversation_history=run.history, task_id=run.id)
             return _outcome(run, gate, result)
+        except Exception as exc:
+            log_failure("run", exc)
+            return _outcome(run, gate, {})  # what it used so far still counts
         finally:
             gate.close()
             agent.close()
@@ -194,7 +200,7 @@ class PortalEngine:
             stream_delta_callback=on_text,
         )
         agent._print_fn = lambda *args, **kwargs: None
-        gate = ToolGate(run, self.config, self._tools)
+        gate = ToolGate(run, self.config, self._tools, functools.partial(self._audit.tool, run))
         gate.attach(agent)
         return agent, gate
 
@@ -243,7 +249,8 @@ def _outcome(run: Run, gate: ToolGate, result: dict[str, Any]) -> Outcome:
         error = {"code": "model_error", "message": note}
     if messages and messages[-1]["role"] == "assistant" and not messages[-1].get("tool_calls"):
         messages.pop()  # an unfinished or internal text; the note takes its place
-    messages.append({"role": "assistant", "content": note})
+    if messages:
+        messages.append({"role": "assistant", "content": note})
     return Outcome(status, output=note if status == "waiting_for_approval" else "",
                    messages=messages, usage=usage, error=error, approval=gate.approval)
 
