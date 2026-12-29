@@ -10,6 +10,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from gateway.portal.config import PortalConfig
 from gateway.portal.server import PASS_HEADER, PortalServer
+from gateway.portal.store import PortalStore
 from tests.gateway._portal_helpers import API_KEY, Signer, portal_section
 
 SIGNER = Signer()
@@ -17,10 +18,12 @@ SIGNER = Signer()
 
 @pytest_asyncio.fixture
 async def client(tmp_path):
-    server = PortalServer(PortalConfig.parse(portal_section(tmp_path, SIGNER)), API_KEY)
+    store = PortalStore(tmp_path / "portal.db")
+    server = PortalServer(PortalConfig.parse(portal_section(tmp_path, SIGNER)), API_KEY, None, store)
     async with TestClient(TestServer(server.app)) as test_client:
         test_client.portal = server
         yield test_client
+    store.close()
 
 
 def _headers(key=API_KEY, token=None):

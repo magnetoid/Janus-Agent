@@ -7,10 +7,11 @@ import logging
 import os
 import signal
 from importlib.util import find_spec
-from typing import Mapping
+from typing import Any, Mapping
 
 from aiohttp import web
 
+from janus_constants import get_janus_home
 from gateway.portal.config import PortalConfig, PortalConfigError, _is_loopback
 
 logger = logging.getLogger(__name__)
@@ -50,11 +51,16 @@ def _enabled_platforms() -> dict[str, bool]:
             for platform, settings in load_gateway_config().platforms.items()}
 
 
+def _no_engine(run: Any) -> Any:
+    raise NotImplementedError("the agent is connected in a later step")
+
+
 async def run(config: PortalConfig) -> bool:
     """Serve until the process is told to stop. False when it could not start."""
     import atexit
 
     from gateway.portal.server import PortalServer
+    from gateway.portal.store import PortalStore
     from gateway.status import (
         acquire_gateway_runtime_lock, release_gateway_runtime_lock, remove_pid_file, write_pid_file,
     )
@@ -77,7 +83,8 @@ async def run(config: PortalConfig) -> bool:
         return False
     atexit.register(remove_pid_file)
 
-    server = PortalServer(config, api_key)
+    store = PortalStore(get_janus_home() / "portal.db")
+    server = PortalServer(config, api_key, _no_engine, store)
     runner = web.AppRunner(server.app, access_log=None)
     stopped = asyncio.Event()
     loop = asyncio.get_running_loop()
@@ -96,6 +103,8 @@ async def run(config: PortalConfig) -> bool:
         logger.error("Portal server cannot listen on %s:%d: %s", config.host, config.port, type(exc).__name__)
         return False
     finally:
+        server.runs.stop_all("server_stopping")
         await runner.cleanup()
+        store.close()
         remove_pid_file()
         release_gateway_runtime_lock()
