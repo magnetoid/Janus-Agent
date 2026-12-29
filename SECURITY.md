@@ -218,12 +218,60 @@ authorization model, but the rules below apply uniformly.
 4. **Within the authorized set, all callers are equally trusted.**
    Janus Agent does not model per-caller capabilities inside a
    single adapter. Operators who need capability separation should
-   run separate agent instances with separate allowlists.
+   run separate agent instances with separate allowlists, or
+   use portal mode (§2.7), the one exception to this rule.
 5. **Binding a local-only surface to a non-loopback interface is a
    break-glass operator decision (§3.2).** The dashboard and other
    plugin HTTP servers default to loopback; exposing them via
    `--host 0.0.0.0` or equivalent makes public-exposure hardening
    (§4) the operator's responsibility.
+
+### 2.7 Portal Mode
+
+Portal mode (`portal.enabled`, off by default; `docs/portal-mode.md`)
+serves many people who do **not** trust each other through another web
+app, the portal. It is the only mode in which Janus Agent separates
+callers from one another.
+
+**What it protects.** Each of these is a boundary; a way around one is
+in scope under §3.1.
+
+- **Every request needs the API key and a valid user pass**: signature,
+  algorithm, issuer, audience and expiry are checked. Janus holds only
+  public keys. Broken or incomplete settings stop the start.
+- **Sessions, runs, responses and idempotency keys belong to one user in
+  one organisation.** Anyone else gets the answer for an id that does
+  not exist.
+- **The agent can call only the listed tools of the portal's MCP
+  server.** No tool of Janus Agent itself, no other MCP server and no
+  plugin is available, whatever the model asks for.
+- **A tool call carries the pass of the person who started the run**, on
+  a connection of that run, without redirects or retries.
+- **The pass is not written** to prompts, tool arguments or results,
+  logs, errors or the database.
+- **Janus Agent approves nothing** and never renews a pass.
+
+**What it does not protect.**
+
+- **The portal's own decisions.** What a person may see or do is decided
+  by the portal's MCP server for each call. If it trusts an argument
+  instead of the pass, a tricked model can use that.
+- **What the model says.** Injected text can still make an answer wrong
+  or misleading, or make the model use a tool that the person may use.
+  Actions that matter need an approval in the portal.
+- **Whoever holds both the API key and a pass**, until the pass expires.
+  Used passes are not remembered and cannot be revoked in Janus Agent.
+- **The model provider.** It receives the conversation and the tool
+  results. It does not receive the pass, the user id or the
+  organisation id, unless the portal puts an id in its text.
+- **The operator and the host.** `portal.db` holds conversations
+  unencrypted, and the passes of running requests are in memory.
+- **A pass that a tool returns in another form.** Its exact text is
+  removed from tool results; an encoded copy would not be recognised.
+- **Exact limits.** The model call in progress finishes or is dropped
+  before a run ends, so tokens can go over a limit by one call. Limits on
+  runs at once are per process and start again with it. Run one process
+  per profile.
 
 ---
 
