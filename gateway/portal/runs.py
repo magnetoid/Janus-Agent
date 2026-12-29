@@ -29,7 +29,8 @@ class Outcome:
 
 class Run:
     def __init__(self, user_pass: UserPass, message: str, history: list[dict[str, Any]],
-                 instructions: str = "", session_id: Optional[str] = None) -> None:
+                 instructions: str = "", session_id: Optional[str] = None,
+                 loop: Optional[asyncio.AbstractEventLoop] = None) -> None:
         self.id = f"run_{uuid.uuid4().hex}"
         self.owner: Owner = user_pass.owner
         self.user_pass = user_pass
@@ -44,7 +45,7 @@ class Run:
         self._on_stop: Optional[Callable[[], None]] = None
         self._lock = threading.Lock()
         self._events: list[dict[str, Any]] = []
-        self._loop = asyncio.get_running_loop()
+        self._loop = loop  # the one its readers wait on
         self._changed = asyncio.Event()
 
     # Called from the run's own thread.
@@ -98,6 +99,8 @@ class Run:
         def wake() -> None:
             self._changed.set()
             self._changed = asyncio.Event()
+        if self._loop is None:
+            return
         try:
             self._loop.call_soon_threadsafe(wake)
         except RuntimeError:

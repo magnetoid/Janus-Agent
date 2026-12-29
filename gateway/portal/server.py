@@ -212,7 +212,8 @@ class PortalServer:
             if session_id is not None and self.runs.busy(owner, session_id):
                 raise ApiError(409, "session_busy", "This session already has a run in progress.")
             target = session_id or self.store.create_session(owner, message[:_MAX_TITLE_CHARS])["id"]
-            return Run(request[_USER_PASS], message, self.store.get_context(owner, target), instructions, target)
+            return Run(request[_USER_PASS], message, self.store.get_context(owner, target), instructions, target,
+                       loop=asyncio.get_running_loop())
 
         def save(run: Run, outcome: Outcome) -> None:
             if outcome.messages and run.session_id:
@@ -261,7 +262,8 @@ class PortalServer:
         instructions = "\n\n".join(filter(None, (_string(body, "instructions"), system)))
 
         def make() -> Run:
-            return Run(request[_USER_PASS], message, [*history, *extra], instructions)
+            return Run(request[_USER_PASS], message, [*history, *extra], instructions,
+                       loop=asyncio.get_running_loop())
 
         def save(run: Run, outcome: Outcome) -> None:
             if body.get("store", True) and outcome.messages and _succeeded(outcome):
@@ -292,7 +294,8 @@ class PortalServer:
         _refuse_tools(body)
         history, message, instructions = _conversation(body.get("messages"))
         run = self._start(request, body,
-                          lambda: Run(request[_USER_PASS], message, history, instructions),
+                          lambda: Run(request[_USER_PASS], message, history, instructions,
+                                      loop=asyncio.get_running_loop()),
                           lambda run, outcome: None)
         base = {"id": f"chatcmpl-{run.id.removeprefix('run_')}", "created": int(run.created_at), "model": "janus"}
         if body.get("stream"):
