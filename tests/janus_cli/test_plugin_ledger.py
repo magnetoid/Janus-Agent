@@ -580,3 +580,81 @@ def test_names_differing_only_in_case_are_each_undone(mgr, provider_kind):
 
     mgr.dispose_registrations("beta")
     assert not any(p is second for p in reg.list_providers())
+
+
+# ── Forced reloads (they already happen in production) ─────────────────────
+
+
+def test_forced_reloads_do_not_pile_up_records(mgr, tool_names):
+    ctx = _ctx(mgr, "alpha")
+    for _ in range(3):
+        _tool(ctx, "ledger_probe_tool", "ledger_probe")
+        ctx.register_hook("pre_tool_call", lambda **kw: None)
+        ctx.register_command("ledger-probe", lambda raw: "a")
+        mgr.discover_and_load(force=True)
+
+    # The reload emptied hooks and commands; the tool is still registered.
+    assert mgr.registrations("alpha") == [("tool", "ledger_probe_tool")]
+
+    mgr.dispose_registrations("alpha")
+    assert registry.get_entry("ledger_probe_tool") is None
+
+
+def test_a_plugin_registering_one_tool_twice_holds_one_claim(mgr, tool_names):
+    original = _builtin("ledger_probe_builtin")
+    ctx = _ctx(mgr, "alpha")
+    _tool(ctx, "ledger_probe_builtin", "ledger_a", override=True)
+    _tool(ctx, "ledger_probe_builtin", "ledger_a", override=True)
+    assert mgr.registrations("alpha") == [("tool", "ledger_probe_builtin")]
+
+    mgr.dispose_registrations("alpha")
+
+    assert registry.get_entry("ledger_probe_builtin") is original
+
+
+def test_loaded_plugin_lists_only_what_this_load_registered(mgr, tmp_path, monkeypatch):
+    plugin_dir = tmp_path / "flaky"
+    plugin_dir.mkdir()
+    (plugin_dir / "__init__.py").write_text(
+        "import os\n"
+        "def register(ctx):\n"
+        "    ctx.register_hook('pre_tool_call', lambda **kw: None)\n"
+        "    if os.environ.get('LEDGER_PROBE_ON'):\n"
+        "        ctx.register_hook('post_tool_call', lambda **kw: None)\n",
+        encoding="utf-8",
+    )
+    manifest = PluginManifest(name="flaky", key="flaky", source="bundled", path=str(plugin_dir))
+    monkeypatch.setenv("LEDGER_PROBE_ON", "1")
+    mgr._load_plugin(manifest)
+    assert sorted(mgr._plugins["flaky"].hooks_registered) == ["post_tool_call", "pre_tool_call"]
+
+    monkeypatch.delenv("LEDGER_PROBE_ON")
+    mgr.discover_and_load(force=True)
+    mgr._load_plugin(manifest)
+
+    assert mgr._plugins["flaky"].hooks_registered == ["pre_tool_call"]
+    assert len(mgr._hooks["pre_tool_call"]) == 1
+
+
+def test_a_tool_replaced_from_outside_is_no_longer_counted_as_a_plugin_tool(mgr, tool_names):
+    _builtin("ledger_probe_builtin")
+    _tool(_ctx(mgr, "alpha"), "ledger_probe_builtin", "ledger_a", override=True)
+    registry.deregister("ledger_probe_builtin")
+    owners = _builtin("ledger_probe_builtin")
+
+    mgr.dispose_registrations("alpha")
+
+    assert registry.get_entry("ledger_probe_builtin") is owners
+    assert "ledger_probe_builtin" not in mgr._plugin_tool_names
+
+
+def test_three_plugins_on_names_differing_in_case_leave_nothing_behind(mgr, provider_kind):
+    method, reg, base = provider_kind
+    providers = [_concrete(base, name=n) for n in ("ledger-probe", "Ledger-Probe", "ledger-probe")]
+    for owner, provider in zip(("alpha", "beta", "gamma"), providers):
+        getattr(_ctx(mgr, owner), method)(provider)
+
+    for owner in ("alpha", "gamma", "beta"):
+        mgr.dispose_registrations(owner)
+
+    assert not any(p is q for p in reg.list_providers() for q in providers)

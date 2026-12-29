@@ -349,6 +349,11 @@ class LoadedPlugin:
 
 _NO_LOCK = contextlib.nullcontext()
 
+# Ledger kinds whose tables ``discover_and_load(force=True)`` empties.
+_KINDS_A_RELOAD_CLEARS = frozenset({
+    "hook", "middleware", "command", "cli_command", "skill", "auxiliary_task", "context_engine",
+})
+
 
 def _callback_undo(table: Dict[str, List[Callable]], key: str, callback: Callable) -> Callable[[], None]:
     """The step that takes one *callback* back out of ``table[key]``.
@@ -430,12 +435,15 @@ class PluginContext:
         table[name] = entry
         self._claim(kind, name, previous=previous, entry=entry, swap=_swap)
 
-    def _register_provider(self, kind: str, registry_module: Any, register: Callable, provider: Any) -> None:
+    def _register_provider(
+        self, kind: str, registry_module: Any, register: Callable, provider: Any, *, folds_case: bool = False,
+    ) -> None:
         """Register *provider* and record it, if the registry took it.
 
         A registry may refuse one (a built-in name) or raise; either way
         nothing is recorded. Found by identity, because the registries do
-        not all normalise a name the same way.
+        not all normalise a name the same way; *folds_case* says this one
+        stores names stripped and lower-cased.
         """
         before = registry_module.list_providers()
         register(provider)
@@ -445,7 +453,7 @@ class PluginContext:
         displaced = next((p for p in before if not any(p is q for q in after)), None)
         self._claim(
             kind, str(provider.name),
-            slot=str(provider.name).strip().lower(),
+            slot=str(provider.name).strip().lower() if folds_case else str(provider.name),
             previous=displaced, entry=provider,
             swap=registry_module.replace_provider,
         )
@@ -891,7 +899,7 @@ class PluginContext:
             )
             return
         import agent.tts_registry as _registry_module
-        self._register_provider("tts_provider", _registry_module, _register_tts_provider, provider)
+        self._register_provider("tts_provider", _registry_module, _register_tts_provider, provider, folds_case=True)
         logger.info(
             "Plugin '%s' registered TTS provider: %s",
             self.manifest.name, provider.name,
@@ -936,7 +944,7 @@ class PluginContext:
             )
             return
         import agent.transcription_registry as _registry_module
-        self._register_provider("transcription_provider", _registry_module, _register_stt_provider, provider)
+        self._register_provider("transcription_provider", _registry_module, _register_stt_provider, provider, folds_case=True)
         logger.info(
             "Plugin '%s' registered transcription provider: %s",
             self.manifest.name, provider.name,
@@ -1314,33 +1322,44 @@ class PluginManager:
         key = (kind, slot if slot is not None else name)
         with self._ledger_lock:
             state = self._slots.get(key)
-            # Start over when *previous* is not our own newest claim:
-            # something outside the ledger changed the name since.
-            if state is None or not state["stack"] or state["stack"][-1] is not previous:
+            stack = state["stack"] if state else []
+            held = next((i for i, c in enumerate(stack) if c["entry"] is previous), None)
+            if state is None or held is None:
+                # Not one of our claims: something outside the ledger holds
+                # the name. That is what undo goes back to.
                 state = {"base": previous, "stack": []}
                 self._slots[key] = state
-            state["stack"].append(entry)
+            else:
+                # Claims above *previous* were overwritten behind the ledger.
+                del state["stack"][held + 1:]
+                if state["stack"][-1]["owner"] == owner:
+                    # The same plugin registering again (a reload): the new
+                    # claim takes the old one's place rather than stacking.
+                    stale = state["stack"].pop()
+                    records = self._ledgers.get(owner, [])
+                    records[:] = [r for r in records if r is not stale["record"]]
 
             def _undo() -> None:
                 current = self._slots.get(key)
-                stack = current["stack"] if current else []
-                position = next((i for i, e in enumerate(stack) if e is entry), None)
+                claims = current["stack"] if current else []
+                position = next((i for i, c in enumerate(claims) if c["entry"] is entry), None)
                 if position is None:
                     # No longer tracked: take ours out if it is still there.
                     if swap(entry, None) and released is not None:
                         released()
                     return
-                was_newest = position == len(stack) - 1
-                del stack[position]
-                if not stack:
+                was_newest = position == len(claims) - 1
+                del claims[position]
+                if not claims:
                     del self._slots[key]
-                if not was_newest:
-                    return
-                replacement = stack[-1] if stack else current["base"]
-                if swap(entry, replacement) and not stack and released is not None:
+                if was_newest:
+                    swap(entry, claims[-1]["entry"] if claims else current["base"])
+                if not claims and released is not None:
                     released()
 
-            self.record_registration(owner, kind, name, _undo)
+            record = Registration(kind, name, _undo)
+            state["stack"].append({"owner": owner, "entry": entry, "record": record})
+            self._ledgers.setdefault(owner, []).append(record)
 
     # -----------------------------------------------------------------------
     # Public
@@ -1365,6 +1384,16 @@ class PluginManager:
             self._plugin_skills.clear()
             self._aux_tasks.clear()
             self._context_engine = None
+            # Forget what was just cleared. Tools, providers and platforms
+            # stay registered, so they stay on the ledger.
+            with self._ledger_lock:
+                for owner in list(self._ledgers):
+                    kept = [r for r in self._ledgers[owner] if r.kind not in _KINDS_A_RELOAD_CLEARS]
+                    if kept:
+                        self._ledgers[owner] = kept
+                    else:
+                        del self._ledgers[owner]
+                self._slots = {k: v for k, v in self._slots.items() if k[0] not in _KINDS_A_RELOAD_CLEARS}
         self._discovered = True
 
         manifests: List[PluginManifest] = []
@@ -1768,11 +1797,19 @@ class PluginManager:
                 self._register_load_failure_blocks(manifest, loaded.error)
             else:
                 ctx = PluginContext(manifest, self)
+                owner = manifest.key or manifest.name
+                with self._ledger_lock:
+                    earlier = list(self._ledgers.get(owner, []))
                 register_fn(ctx)
-                recorded = self.registrations(manifest.key or manifest.name)
+                # What this load registered, not what an earlier one left.
+                with self._ledger_lock:
+                    recorded = [
+                        r for r in self._ledgers.get(owner, [])
+                        if not any(r is e for e in earlier)
+                    ]
 
                 def _names(kind: str) -> List[str]:
-                    return list(dict.fromkeys(n for k, n in recorded if k == kind))
+                    return list(dict.fromkeys(r.name for r in recorded if r.kind == kind))
 
                 loaded.tools_registered = _names("tool")
                 loaded.hooks_registered = _names("hook")
