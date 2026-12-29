@@ -19397,6 +19397,19 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
         if _stderr_level < logging.getLogger().level:
             logging.getLogger().setLevel(_stderr_level)
 
+    # Portal mode (portal.enabled) replaces everything below: no messaging
+    # platforms, plugins, MCP discovery, cron or background watchers. A portal
+    # section that cannot be followed starts nothing at all.
+    from gateway.portal.config import PortalConfigError, load_portal_config
+    try:
+        portal_config = load_portal_config()
+    except PortalConfigError as exc:
+        logger.error("Refusing to start: %s", exc)
+        return False
+    if portal_config is not None:
+        from gateway.portal import serve as portal_serve
+        return await portal_serve.run(portal_config)
+
     runner = GatewayRunner(config)
     
     # Track whether an unexpected signal initiated the shutdown. When an

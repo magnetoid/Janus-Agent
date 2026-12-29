@@ -905,6 +905,9 @@ DEFAULT_CONFIG = {
         "allow_training_providers": False,
     },
     "credential_pool_strategies": {},
+    # Janus behind another web app, for many signed-in people. Turning it on
+    # replaces the normal gateway and needs the settings in docs/portal-mode.md.
+    "portal": {"enabled": False},
     "toolsets": ["janus-cli"],
     # Sections below are owned by their own tools/commands. Empty means
     # "nothing configured" — every reader treats it exactly like a missing key.

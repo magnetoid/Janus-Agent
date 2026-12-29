@@ -4547,6 +4547,17 @@ class APIServerAdapter(BasePlatformAdapter):
             logger.warning("[%s] aiohttp not installed", self.name)
             return False
 
+        # This server treats every caller alike and offers every tool. It must
+        # not stand in for the portal server when portal mode is asked for.
+        from gateway.portal.config import PortalConfigError, load_portal_config
+        try:
+            portal_asked = load_portal_config() is not None
+        except PortalConfigError:
+            portal_asked = True
+        if portal_asked:
+            self._set_fatal_error("portal_mode", "portal mode is configured; start it with 'janus gateway'", retryable=False)
+            return False
+
         try:
             mws = [mw for mw in (cors_middleware, body_limit_middleware, security_headers_middleware) if mw is not None]
             self._app = web.Application(middlewares=mws, client_max_size=MAX_REQUEST_BYTES)
