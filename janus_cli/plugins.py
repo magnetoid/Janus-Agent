@@ -1323,6 +1323,10 @@ class PluginManager:
         with self._ledger_lock:
             state = self._slots.get(key)
             stack = state["stack"] if state else []
+            if any(c["entry"] is entry for c in stack):
+                # The same object registered again (a reload handing over a
+                # module-level singleton): the existing claim stands.
+                return
             held = next((i for i, c in enumerate(stack) if c["entry"] is previous), None)
             if state is None or held is None:
                 # Not one of our claims: something outside the ledger holds

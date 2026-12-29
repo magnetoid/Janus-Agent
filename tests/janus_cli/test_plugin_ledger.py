@@ -658,3 +658,18 @@ def test_three_plugins_on_names_differing_in_case_leave_nothing_behind(mgr, prov
         mgr.dispose_registrations(owner)
 
     assert not any(p is q for p in reg.list_providers() for q in providers)
+
+
+def test_registering_the_same_provider_object_twice_keeps_its_claim(mgr, provider_kind):
+    """A reload may hand the registry a module-level singleton again."""
+    method, reg, base = provider_kind
+    first = _concrete(base, name="ledger-probe")
+    second = _concrete(base, name="ledger-probe")
+    getattr(_ctx(mgr, "alpha"), method)(first)
+    getattr(_ctx(mgr, "beta"), method)(second)
+    getattr(_ctx(mgr, "beta"), method)(second)
+    assert len(mgr.registrations("beta")) == 1
+
+    mgr.dispose_registrations("beta")
+
+    assert reg.get_provider("ledger-probe") is first
