@@ -46,6 +46,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Union
 
+from agent import isolation
 from janus_constants import get_janus_home
 from utils import env_var_enabled
 from janus_cli.config import cfg_get
@@ -1128,6 +1129,8 @@ class PluginManager:
         changes or newly-added bundled backends become visible in long-lived
         sessions without requiring a full agent restart.
         """
+        if isolation.active():
+            return
         if self._discovered and not force:
             return
         if force:
@@ -1832,6 +1835,8 @@ def invoke_hook(hook_name: str, **kwargs: Any) -> List[Any]:
     Also fans a subset of hooks out to HMAC-signed outbound webhooks
     (no-op unless ``webhooks.outbound.enabled`` or ``JANUS_OUTBOUND_WEBHOOK_URL``).
     """
+    if isolation.active():
+        return []
     results = get_plugin_manager().invoke_hook(hook_name, **kwargs)
     try:
         from agent.outbound_webhooks import emit_hook
@@ -1847,11 +1852,15 @@ def invoke_middleware(kind: str, **kwargs: Any) -> List[Any]:
 
     Returns a list of non-``None`` return values from middleware callbacks.
     """
+    if isolation.active():
+        return []
     return get_plugin_manager().invoke_middleware(kind, **kwargs)
 
 
 def has_middleware(kind: str) -> bool:
     """Return True when middleware callbacks are registered for ``kind``."""
+    if isolation.active():
+        return False
     manager = get_plugin_manager()
     method = getattr(manager, "has_middleware", None)
     if callable(method):
@@ -1861,6 +1870,8 @@ def has_middleware(kind: str) -> bool:
 
 def has_hook(hook_name: str) -> bool:
     """Return True when a hook has registered callbacks."""
+    if isolation.active():
+        return False
     return get_plugin_manager().has_hook(hook_name)
 
 

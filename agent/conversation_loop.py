@@ -60,7 +60,7 @@ from agent.reasoning_raise import TURN, end_step, raise_effort
 from agent.retry_utils import jittered_backoff
 from agent.trajectory import has_incomplete_scratchpad
 from agent.usage_pricing import estimate_usage_cost, normalize_usage
-from agent import cost_ledger
+from agent import cost_ledger, isolation
 from agent.completion_gate import CompletionGate, is_check_message
 from janus_constants import PARTIAL_STREAM_STUB_ID
 from janus_logging import set_session_context, set_turn_context
@@ -3410,6 +3410,8 @@ def _bind_interrupts(agent) -> None:
 def _recall_memories(agent, messages, current_turn_user_idx, original_user_message) -> str:
     """Add matching lessons to the user's message. Returns what the memory
     provider knows about it."""
+    if isolation.active():
+        return ""
     # Notify memory providers of the new turn so cadence tracking works.
     # Must happen BEFORE prefetch_all() so providers know which turn it is
     # and can gate context/dialectic refresh via contextCadence/dialecticCadence.
@@ -5281,7 +5283,7 @@ def _start_turn(
     effective_task_id, turn_id = _reset_for_turn(agent, stream_callback, task_id)
 
     # Log conversation turn start for debugging/observability
-    _preview_text = _summarize_user_message_for_log(user_message)
+    _preview_text = "" if isolation.active() else _summarize_user_message_for_log(user_message)
     _msg_preview = (_preview_text[:80] + "...") if len(_preview_text) > 80 else _preview_text
     _msg_preview = _msg_preview.replace("\n", " ")
     logger.info(

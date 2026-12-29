@@ -383,6 +383,9 @@ def build_system_prompt(agent: Any, system_message: Optional[str] = None) -> str
     mid-session, which is the only way to keep upstream prompt caches
     warm across turns.
     """
+    from agent import isolation
+    if isolation.active():
+        return isolation.system_prompt(system_message)
     parts = build_system_prompt_parts(agent, system_message=system_message)
     return "\n\n".join(p for p in (parts["stable"], parts["context"], parts["volatile"]) if p)
 

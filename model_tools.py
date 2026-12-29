@@ -922,6 +922,10 @@ def handle_function_call(
     Returns:
         Function result as a JSON string.
     """
+    from agent import isolation
+    if isolation.active():
+        return isolation.refusal()
+
     # Coerce string arguments to their schema-declared types (e.g. "42"→42)
     function_args = coerce_tool_args(function_name, function_args)
     if not isinstance(function_args, dict):

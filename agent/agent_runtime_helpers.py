@@ -1088,6 +1088,9 @@ def dump_api_request_debug(
     like timeout). Intended for debugging provider-side 4xx failures where
     retries are not useful.
     """
+    from agent import isolation
+    if isolation.active():
+        return None
     try:
         body = copy.deepcopy(api_kwargs)
         body.pop("timeout", None)
@@ -1620,6 +1623,10 @@ def invoke_tool(agent, function_name: str, function_args: dict, effective_task_i
     tools. Used by the concurrent execution path; the sequential path retains
     its own inline invocation for backward-compatible display handling.
     """
+    from agent import isolation
+    if isolation.active():
+        return isolation.refusal()
+
     if not isinstance(function_args, dict):
         function_args = {}
 

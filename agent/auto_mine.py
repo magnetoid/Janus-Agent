@@ -44,6 +44,9 @@ def maybe_automine(
     yields "" — pass it explicitly. Returns the worker thread (or None). Fully
     best-effort — never raises, never blocks meaningful work.
     """
+    from agent import isolation
+    if isolation.active():
+        return None
     try:
         if not messages or len(messages) < _MIN_MESSAGES:
             return None
