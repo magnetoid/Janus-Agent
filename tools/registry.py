@@ -330,6 +330,32 @@ class ToolRegistry:
             self._generation += 1
         logger.debug("Deregistered tool: %s", name)
 
+    def remove_entry(self, entry: ToolEntry, restore: Optional[ToolEntry] = None) -> bool:
+        """Remove *entry* if it is still the one registered under its name.
+
+        Returns False, changing nothing, when another registration has
+        replaced it since. *restore* is put back in its place: the tool an
+        ``override=True`` registration displaced.
+        """
+        with self._lock:
+            if self._tools.get(entry.name) is not entry:
+                return False
+            self.deregister(entry.name)
+            # deregister() drops a toolset's check only with its last tool.
+            # If the check was this entry's, hand it to a remaining tool.
+            if entry.check_fn and self._toolset_checks.get(entry.toolset) is entry.check_fn:
+                self._toolset_checks.pop(entry.toolset, None)
+                for other in self._tools.values():
+                    if other.toolset == entry.toolset and other.check_fn:
+                        self._toolset_checks[entry.toolset] = other.check_fn
+                        break
+            if restore is not None:
+                self._tools[restore.name] = restore
+                if restore.check_fn and restore.toolset not in self._toolset_checks:
+                    self._toolset_checks[restore.toolset] = restore.check_fn
+                self._generation += 1
+            return True
+
     # ------------------------------------------------------------------
     # Schema retrieval
     # ------------------------------------------------------------------

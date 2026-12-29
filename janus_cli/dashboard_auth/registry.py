@@ -40,6 +40,24 @@ def register_provider(provider: DashboardAuthProvider) -> None:
     )
 
 
+def replace_provider(
+    expected: DashboardAuthProvider, replacement: Optional[DashboardAuthProvider] = None,
+) -> bool:
+    """Put *replacement* where *expected* is registered; ``None`` removes it.
+
+    Returns False, changing nothing, when *expected* is not registered.
+    """
+    with _lock:
+        for key, current in _providers.items():
+            if current is expected:
+                if replacement is None:
+                    del _providers[key]
+                else:
+                    _providers[key] = replacement
+                return True
+    return False
+
+
 def get_provider(name: str) -> Optional[DashboardAuthProvider]:
     """Return the registered provider for ``name``, or None if unknown."""
     with _lock:

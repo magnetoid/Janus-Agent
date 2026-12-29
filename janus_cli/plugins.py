@@ -40,11 +40,12 @@ import inspect
 import logging
 import os
 import sys
+import contextlib
 import threading
 import types
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set, Union
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from janus_constants import get_janus_home
 from utils import env_var_enabled
@@ -346,6 +347,35 @@ class LoadedPlugin:
     error: Optional[str] = None
 
 
+_NO_LOCK = contextlib.nullcontext()
+
+
+def _callback_undo(table: Dict[str, List[Callable]], key: str, callback: Callable) -> Callable[[], None]:
+    """The step that takes one *callback* back out of ``table[key]``.
+
+    It swaps in a new list rather than editing the old one, so a dispatch
+    already iterating the list is unaffected.
+    """
+
+    def _undo() -> None:
+        current = table.get(key, [])
+        for index, existing in enumerate(current):
+            if existing is callback:
+                table[key] = current[:index] + current[index + 1:]
+                return
+
+    return _undo
+
+
+@dataclass
+class Registration:
+    """One thing a plugin registered, and how to take it back out."""
+
+    kind: str
+    name: str
+    undo: Callable[[], None]
+
+
 # ---------------------------------------------------------------------------
 # PluginContext  – handed to each plugin's ``register()`` function
 # ---------------------------------------------------------------------------
@@ -356,8 +386,69 @@ class PluginContext:
     def __init__(self, manifest: PluginManifest, manager: "PluginManager"):
         self.manifest = manifest
         self._manager = manager
+        # Ledger owner. The key, not the name: ``image_gen/openai`` and
+        # ``tts/openai`` share a name.
+        self._owner = manifest.key or manifest.name
         # Lazy-built host-owned LLM facade — see ctx.llm property below.
         self._llm: Any = None
+
+    def _record(self, kind: str, name: str, undo: Callable[[], None]) -> None:
+        # A stand-in manager (tests, embedders) may keep no ledger.
+        record = getattr(self._manager, "record_registration", None)
+        if record is not None:
+            record(self._owner, kind, name, undo)
+
+    def _claim(
+        self,
+        kind: str,
+        name: str,
+        *,
+        previous: Any,
+        entry: Any,
+        swap: Callable[[Any, Any], bool],
+        slot: Optional[str] = None,
+        released: Optional[Callable[[], None]] = None,
+    ) -> None:
+        claim = getattr(self._manager, "claim_slot", None)
+        if claim is not None:
+            claim(self._owner, kind, name, previous=previous, entry=entry, swap=swap,
+                  slot=slot, released=released)
+
+    def _set_entry(self, kind: str, table: Dict[str, Any], name: str, entry: Any) -> None:
+        """``table[name] = entry``, recorded so the undo hands the name back."""
+
+        def _swap(expected: Any, replacement: Any) -> bool:
+            if table.get(name) is not expected:
+                return False
+            if replacement is None:
+                del table[name]
+            else:
+                table[name] = replacement
+            return True
+
+        previous = table.get(name)
+        table[name] = entry
+        self._claim(kind, name, previous=previous, entry=entry, swap=_swap)
+
+    def _register_provider(self, kind: str, registry_module: Any, register: Callable, provider: Any) -> None:
+        """Register *provider* and record it, if the registry took it.
+
+        A registry may refuse one (a built-in name) or raise; either way
+        nothing is recorded. Found by identity, because the registries do
+        not all normalise a name the same way.
+        """
+        before = registry_module.list_providers()
+        register(provider)
+        after = registry_module.list_providers()
+        if not any(p is provider for p in after):
+            return
+        displaced = next((p for p in before if not any(p is q for q in after)), None)
+        self._claim(
+            kind, str(provider.name),
+            slot=str(provider.name).strip().lower(),
+            previous=displaced, entry=provider,
+            swap=registry_module.replace_provider,
+        )
 
     # -- host-owned LLM access ----------------------------------------------
 
@@ -402,6 +493,8 @@ class PluginContext:
         """
         from tools.registry import registry
 
+        manager = self._manager
+        previous = registry.get_entry(name)
         registry.register(
             name=name,
             toolset=toolset,
@@ -414,7 +507,14 @@ class PluginContext:
             emoji=emoji,
             override=override,
         )
-        self._manager._plugin_tool_names.add(name)
+        manager._plugin_tool_names.add(name)
+        entry = registry.get_entry(name)
+        if entry is not None and entry is not previous:
+            self._claim(
+                "tool", name, previous=previous, entry=entry,
+                swap=lambda expected, replacement: registry.remove_entry(expected, restore=replacement),
+                released=lambda: manager._plugin_tool_names.discard(name),
+            )
         logger.debug(
             "Plugin %s registered tool: %s%s",
             self.manifest.name, name, " (override)" if override else "",
@@ -463,14 +563,14 @@ class PluginContext:
         The *setup_fn* receives an argparse subparser and should add any
         arguments/sub-subparsers.  If *handler_fn* is provided it is set
         as the default dispatch function via ``set_defaults(func=...)``."""
-        self._manager._cli_commands[name] = {
+        self._set_entry("cli_command", self._manager._cli_commands, name, {
             "name": name,
             "help": help,
             "description": description,
             "setup_fn": setup_fn,
             "handler_fn": handler_fn,
             "plugin": self.manifest.name,
-        }
+        })
         logger.debug("Plugin %s registered CLI command: %s", self.manifest.name, name)
 
     # -- slash command registration -------------------------------------------
@@ -521,12 +621,12 @@ class PluginContext:
         except Exception:
             pass  # If commands module isn't available, skip the check
 
-        self._manager._plugin_commands[clean] = {
+        self._set_entry("command", self._manager._plugin_commands, clean, {
             "handler": handler,
             "description": description or "Plugin command",
             "plugin": self.manifest.name,
             "args_hint": (args_hint or "").strip(),
-        }
+        })
         logger.debug("Plugin %s registered command: /%s", self.manifest.name, clean)
 
     # -- tool dispatch -------------------------------------------------------
@@ -586,7 +686,14 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        self._manager._context_engine = engine
+        manager = self._manager
+        manager._context_engine = engine
+
+        def _undo() -> None:
+            if manager._context_engine is engine:
+                manager._context_engine = None
+
+        self._record("context_engine", str(getattr(engine, "name", "")), _undo)
         logger.info(
             "Plugin '%s' registered context engine: %s",
             self.manifest.name, engine.name,
@@ -613,7 +720,8 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        register_provider(provider)
+        import agent.image_gen_registry as _registry_module
+        self._register_provider("image_gen_provider", _registry_module, register_provider, provider)
         logger.info(
             "Plugin '%s' registered image_gen provider: %s",
             self.manifest.name, provider.name,
@@ -645,8 +753,9 @@ class PluginContext:
                 self.manifest.name,
             )
             return
+        from janus_cli.dashboard_auth import registry as _auth_registry
         try:
-            register_provider(provider)
+            self._register_provider("dashboard_auth_provider", _auth_registry, register_provider, provider)
         except (TypeError, ValueError) as e:
             logger.warning(
                 "Plugin '%s' failed to register dashboard-auth provider "
@@ -680,7 +789,8 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        _register_video_provider(provider)
+        import agent.video_gen_registry as _registry_module
+        self._register_provider("video_gen_provider", _registry_module, _register_video_provider, provider)
         logger.info(
             "Plugin '%s' registered video_gen provider: %s",
             self.manifest.name, provider.name,
@@ -708,7 +818,8 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        _register_web_provider(provider)
+        import agent.web_search_registry as _registry_module
+        self._register_provider("web_search_provider", _registry_module, _register_web_provider, provider)
         logger.info(
             "Plugin '%s' registered web provider: %s",
             self.manifest.name, provider.name,
@@ -740,7 +851,8 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        _register_browser_provider(provider)
+        import agent.browser_registry as _registry_module
+        self._register_provider("browser_provider", _registry_module, _register_browser_provider, provider)
         logger.info(
             "Plugin '%s' registered browser provider: %s",
             self.manifest.name, provider.name,
@@ -778,7 +890,8 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        _register_tts_provider(provider)
+        import agent.tts_registry as _registry_module
+        self._register_provider("tts_provider", _registry_module, _register_tts_provider, provider)
         logger.info(
             "Plugin '%s' registered TTS provider: %s",
             self.manifest.name, provider.name,
@@ -822,7 +935,8 @@ class PluginContext:
                 self.manifest.name,
             )
             return
-        _register_stt_provider(provider)
+        import agent.transcription_registry as _registry_module
+        self._register_provider("transcription_provider", _registry_module, _register_stt_provider, provider)
         logger.info(
             "Plugin '%s' registered transcription provider: %s",
             self.manifest.name, provider.name,
@@ -876,8 +990,23 @@ class PluginContext:
             source="plugin",
             **entry_kwargs,
         )
+        manager = self._manager
+        previous = platform_registry.get(name)
         platform_registry.register(entry)
-        self._manager._plugin_platform_names.add(name)
+        manager._plugin_platform_names.add(name)
+
+        def _swap(expected: Any, replacement: Any) -> bool:
+            if platform_registry.get(name) is not expected:
+                return False
+            platform_registry.unregister(name)
+            if replacement is not None:
+                platform_registry.register(replacement)
+            return True
+
+        self._claim(
+            "platform", name, previous=previous, entry=entry, swap=_swap,
+            released=lambda: manager._plugin_platform_names.discard(name),
+        )
         logger.debug(
             "Plugin %s registered platform: %s",
             self.manifest.name,
@@ -985,13 +1114,13 @@ class PluginContext:
             for k, v in defaults.items():
                 merged_defaults[k] = v
 
-        self._manager._aux_tasks[key] = {
+        self._set_entry("auxiliary_task", self._manager._aux_tasks, key, {
             "key": key,
             "display_name": display_name,
             "description": description,
             "defaults": merged_defaults,
             "plugin": self.manifest.name,
-        }
+        })
         logger.debug(
             "Plugin %s registered auxiliary task: %s (%s)",
             self.manifest.name,
@@ -1021,7 +1150,9 @@ class PluginContext:
                     "Plugin '%s': on_failure: block has no effect on observer hook '%s'",
                     self.manifest.name, hook_name,
                 )
-        self._manager._hooks.setdefault(hook_name, []).append(callback)
+        with getattr(self._manager, "_ledger_lock", _NO_LOCK):
+            self._manager._hooks.setdefault(hook_name, []).append(callback)
+            self._record("hook", hook_name, _callback_undo(self._manager._hooks, hook_name, callback))
         logger.debug("Plugin %s registered hook: %s", self.manifest.name, hook_name)
 
     # -- middleware registration -------------------------------------------
@@ -1042,7 +1173,9 @@ class PluginContext:
                 kind,
                 ", ".join(sorted(VALID_MIDDLEWARE)),
             )
-        self._manager._middleware.setdefault(kind, []).append(callback)
+        with getattr(self._manager, "_ledger_lock", _NO_LOCK):
+            self._manager._middleware.setdefault(kind, []).append(callback)
+            self._record("middleware", kind, _callback_undo(self._manager._middleware, kind, callback))
         logger.debug("Plugin %s registered middleware: %s", self.manifest.name, kind)
 
     # -- skill registration -------------------------------------------------
@@ -1081,12 +1214,12 @@ class PluginContext:
             raise FileNotFoundError(f"SKILL.md not found at {path}")
 
         qualified = f"{self.manifest.name}:{name}"
-        self._manager._plugin_skills[qualified] = {
+        self._set_entry("skill", self._manager._plugin_skills, qualified, {
             "path": path,
             "plugin": self.manifest.name,
             "bare_name": name,
             "description": description,
-        }
+        })
         logger.debug(
             "Plugin %s registered skill: %s",
             self.manifest.name, qualified,
@@ -1116,6 +1249,98 @@ class PluginManager:
         # Plugin-registered auxiliary tasks: key → {key, display_name,
         # description, defaults, plugin}. See PluginContext.register_auxiliary_task.
         self._aux_tasks: Dict[str, Dict[str, Any]] = {}
+        # Ownership ledger: plugin key → what it registered, oldest first.
+        self._ledgers: Dict[str, List[Registration]] = {}
+        self._ledger_lock = threading.RLock()
+        # Names several plugins may claim (a tool, a command, a provider):
+        # (kind, name) → what was there before any plugin, and the plugin
+        # entries stacked on it since, newest last.
+        self._slots: Dict[Tuple[str, str], Dict[str, Any]] = {}
+
+    # -----------------------------------------------------------------------
+    # Ownership ledger
+    # -----------------------------------------------------------------------
+
+    def record_registration(self, owner: str, kind: str, name: str, undo: Callable[[], None]) -> None:
+        """Note that *owner* registered *name*, with the step that undoes it."""
+        with self._ledger_lock:
+            self._ledgers.setdefault(owner, []).append(Registration(kind, name, undo))
+
+    def registrations(self, owner: str) -> List[Tuple[str, str]]:
+        """``(kind, name)`` of everything *owner* has registered, oldest first."""
+        with self._ledger_lock:
+            return [(r.kind, r.name) for r in self._ledgers.get(owner, [])]
+
+    def dispose_registrations(self, owner: str) -> List[str]:
+        """Undo everything *owner* registered, newest first.
+
+        A step that raises is reported and the rest still run. Each undo
+        removes an entry only while it is still the one *owner* put there.
+        """
+        with self._ledger_lock:
+            records = self._ledgers.pop(owner, [])
+            errors: List[str] = []
+            for record in reversed(records):
+                try:
+                    record.undo()
+                except Exception as exc:
+                    errors.append(f"{record.kind} '{record.name}': {type(exc).__name__}: {exc}")
+                    logger.warning(
+                        "Plugin '%s': could not undo %s '%s': %s", owner, record.kind, record.name, exc,
+                    )
+            return errors
+
+    def claim_slot(
+        self,
+        owner: str,
+        kind: str,
+        name: str,
+        *,
+        previous: Any,
+        entry: Any,
+        swap: Callable[[Any, Any], bool],
+        slot: Optional[str] = None,
+        released: Optional[Callable[[], None]] = None,
+    ) -> None:
+        """Record that *owner* put *entry* under a name others may also claim.
+
+        *previous* is what held the name just before. ``swap(expected,
+        replacement)`` must replace *expected* with *replacement* (``None``
+        removes it) only if *expected* is still what is registered, and say
+        whether it did. On undo the name goes back to the newest remaining
+        claim, or to what was there before any plugin; ``released()`` runs
+        when no plugin holds it any more.
+        """
+        key = (kind, slot if slot is not None else name)
+        with self._ledger_lock:
+            state = self._slots.get(key)
+            # Start over when *previous* is not our own newest claim:
+            # something outside the ledger changed the name since.
+            if state is None or not state["stack"] or state["stack"][-1] is not previous:
+                state = {"base": previous, "stack": []}
+                self._slots[key] = state
+            state["stack"].append(entry)
+
+            def _undo() -> None:
+                current = self._slots.get(key)
+                stack = current["stack"] if current else []
+                position = next((i for i, e in enumerate(stack) if e is entry), None)
+                if position is None:
+                    # No longer tracked: take ours out if it is still there.
+                    if swap(entry, None) and released is not None:
+                        released()
+                    return
+                was_newest = position == len(stack) - 1
+                del stack[position]
+                if not stack:
+                    del self._slots[key]
+                if not was_newest:
+                    return
+                replacement = stack[-1] if stack else current["base"]
+                if swap(entry, replacement) and not stack and released is not None:
+                    released()
+
+            self.record_registration(owner, kind, name, _undo)
 
     # -----------------------------------------------------------------------
     # Public
@@ -1544,38 +1769,14 @@ class PluginManager:
             else:
                 ctx = PluginContext(manifest, self)
                 register_fn(ctx)
-                loaded.tools_registered = [
-                    t for t in self._plugin_tool_names
-                    if t not in {
-                        n
-                        for name, p in self._plugins.items()
-                        for n in p.tools_registered
-                    }
-                ]
-                loaded.hooks_registered = list(
-                    {
-                        h
-                        for h, cbs in self._hooks.items()
-                        if cbs  # non-empty
-                    }
-                    - {
-                        h
-                        for name, p in self._plugins.items()
-                        for h in p.hooks_registered
-                    }
-                )
-                loaded.middleware_registered = list(
-                    {
-                        kind
-                        for kind, cbs in self._middleware.items()
-                        if cbs
-                    }
-                    - {
-                        kind
-                        for name, p in self._plugins.items()
-                        for kind in p.middleware_registered
-                    }
-                )
+                recorded = self.registrations(manifest.key or manifest.name)
+
+                def _names(kind: str) -> List[str]:
+                    return list(dict.fromkeys(n for k, n in recorded if k == kind))
+
+                loaded.tools_registered = _names("tool")
+                loaded.hooks_registered = _names("hook")
+                loaded.middleware_registered = _names("middleware")
                 loaded.commands_registered = [
                     c for c in self._plugin_commands
                     if self._plugin_commands[c].get("plugin") == manifest.name
@@ -1621,7 +1822,12 @@ class PluginManager:
                 return dict(_veto) if _veto else None
 
             _blocked.__name__ = f"blocked[{manifest.name}:{hook_name}]"
-            self._hooks.setdefault(hook_name, []).append(_blocked)
+            with self._ledger_lock:
+                self._hooks.setdefault(hook_name, []).append(_blocked)
+                self.record_registration(
+                    manifest.key or manifest.name, "hook", hook_name,
+                    _callback_undo(self._hooks, hook_name, _blocked),
+                )
             logger.warning("Plugin '%s' failed to load; %s is blocked (on_failure: block)", manifest.name, hook_name)
 
     def _load_directory_module(self, manifest: PluginManifest) -> types.ModuleType:
