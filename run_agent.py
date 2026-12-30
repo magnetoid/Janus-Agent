@@ -4860,7 +4860,7 @@ class AIAgent:
         file reads/writes may do so only when their target paths do not overlap.
         """
         from agent import isolation
-        if isolation.active() or getattr(self, "tool_gate", None) is not None:
+        if isolation.active() or vars(self).get("tool_gate") is not None:
             return isolation.execute_tool_calls(self, assistant_message, messages)
 
         tool_calls = assistant_message.tool_calls
