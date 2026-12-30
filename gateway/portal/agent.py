@@ -360,7 +360,7 @@ class PortalEngine:
                 run.instructions, f"Today is {date.today().isoformat()}."))),
             stream_delta_callback=on_text,
         )
-        agent._print_fn = lambda *args, **kwargs: None
+        setattr(agent, "_print_fn", lambda *args, **kwargs: None)  # set by init_agent, unknown to the type checker
         gate = ToolGate(run, self.config, self._tools, functools.partial(self._audit.tool, run))
         gate.attach(agent)
         return agent, gate

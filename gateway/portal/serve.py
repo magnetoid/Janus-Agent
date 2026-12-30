@@ -86,7 +86,7 @@ class _Runner(web.AppRunner):
 def _enabled_platforms() -> dict[str, bool]:
     from gateway.config import load_gateway_config
 
-    return {platform.value: bool(settings.enabled)
+    return {str(platform.value): bool(settings.enabled)
             for platform, settings in load_gateway_config().platforms.items()}
 
 
