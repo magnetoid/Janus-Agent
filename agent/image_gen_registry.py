@@ -22,7 +22,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from typing import Dict, List, Optional
+from typing import Any, Dict, List, Optional
 
 from agent.image_gen_provider import ImageGenProvider
 
@@ -55,6 +55,23 @@ def register_provider(provider: ImageGenProvider) -> None:
         logger.debug("Image gen provider '%s' re-registered (was %r)", name, type(existing).__name__)
     else:
         logger.debug("Registered image gen provider '%s' (%s)", name, type(provider).__name__)
+
+
+def replace_provider(expected: Any, replacement: Optional[Any] = None) -> bool:
+    """Put *replacement* where *expected* is registered; ``None`` removes it.
+
+    Does nothing and returns False when *expected* is no longer registered,
+    so a later registration under the same name is left alone.
+    """
+    with _lock:
+        for key, current in _providers.items():
+            if current is expected:
+                if replacement is None:
+                    del _providers[key]
+                else:
+                    _providers[key] = replacement
+                return True
+    return False
 
 
 def list_providers() -> List[ImageGenProvider]:
