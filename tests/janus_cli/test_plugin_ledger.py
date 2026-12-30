@@ -593,10 +593,8 @@ def test_forced_reloads_do_not_pile_up_records(mgr, tool_names):
         ctx.register_command("ledger-probe", lambda raw: "a")
         mgr.discover_and_load(force=True)
 
-    # The reload emptied hooks and commands; the tool is still registered.
-    assert mgr.registrations("alpha") == [("tool", "ledger_probe_tool")]
-
-    mgr.dispose_registrations("alpha")
+    # No such plugin on disk, so each reload took out all it had.
+    assert mgr.registrations("alpha") == []
     assert registry.get_entry("ledger_probe_tool") is None
 
 
