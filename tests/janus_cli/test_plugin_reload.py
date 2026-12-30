@@ -377,6 +377,31 @@ def test_aborted_reload_keeps_the_guards_it_did_not_get_to(mgr):
     assert [r["message"] for r in mgr.invoke_hook("pre_tool_call")] == ["guarded"]
 
 
+def test_plugin_interrupted_while_registering_does_not_run_twice(mgr):
+    def middleware(tag):
+        return f"    ctx.register_middleware('tool_request', lambda **kw: {tag!r})\n"
+
+    def running():
+        return (
+            [r["message"] for r in mgr.invoke_hook("pre_tool_call")],
+            [cb() for cb in mgr._middleware.get("tool_request", [])],
+        )
+
+    write("alpha", _guard(message="old") + middleware("old"))
+    configure("alpha")
+    mgr.discover_and_load()
+
+    write("alpha", _guard(message="new") + middleware("new") + "    raise KeyboardInterrupt\n")
+    with pytest.raises(KeyboardInterrupt):
+        reload(mgr)
+    assert running() == (["old"], ["old"])
+
+    write("alpha", _guard(message="newer") + middleware("newer"))
+    reload(mgr)
+    assert running() == (["newer"], ["newer"])
+    assert len(mgr.registrations("alpha")) == 2
+
+
 def test_two_reloads_do_not_overlap(mgr, monkeypatch):
     active, most = [], []
     release = threading.Event()

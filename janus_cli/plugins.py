@@ -1672,10 +1672,12 @@ class PluginManager:
         """Put the staged hooks and middleware in service, the *retired* out.
 
         Each list is replaced in one step. Callbacks no plugin owns (shell
-        hooks from config) stay, after the plugins' own.
+        hooks from config) stay, after the plugins' own. A plugin whose load
+        was interrupted keeps its old callbacks, and only those.
         """
         with self._ledger_lock:
             staged, self._staged = self._staged or {}, None
+            self._discard_half_loaded(staged)
             for kind, table in (("hook", self._hooks), ("middleware", self._middleware)):
                 fresh = staged.get(kind, {})
                 for name in [*table, *(n for n in fresh if n not in table)]:
@@ -1690,6 +1692,24 @@ class PluginManager:
                         table[name] = current
                     else:
                         table.pop(name, None)
+
+    def _discard_half_loaded(self, staged: Dict[str, Dict[str, List[Callable]]]) -> None:
+        """Drop the *staged* callbacks of plugins whose old ones were not retired.
+
+        That is a plugin interrupted before its load ended. With both in
+        service every hook of it would run twice.
+        """
+        for owner, records in self._ledgers.items():
+            callbacks = [r for r in records if r.kind in _CALLBACK_KINDS]
+            fresh = [r for r in callbacks if r.load == self._load_number]
+            if len(fresh) == len(callbacks):
+                continue
+            for record in fresh:
+                entries = staged.get(record.kind, {}).get(record.name, [])
+                at = next((i for i in reversed(range(len(entries))) if entries[i] is record.entry), None)
+                if at is not None:
+                    del entries[at]
+            self._ledgers[owner] = [r for r in records if not any(r is f for f in fresh)]
 
     # -----------------------------------------------------------------------
     # Directory scanning
