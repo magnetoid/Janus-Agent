@@ -232,8 +232,11 @@ def _has_middleware(kind: str) -> bool:
 
 
 def _get_middleware_callbacks(kind: str) -> List[Callable]:
+    from agent import isolation
     from janus_cli.plugins import get_plugin_manager
 
+    if isolation.active():
+        return []
     return list(get_plugin_manager()._middleware.get(kind, []))
 
 

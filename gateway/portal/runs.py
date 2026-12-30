@@ -42,6 +42,9 @@ class Run:
         self.stop_reason: Optional[str] = None
         self.working = True  # until its thread is really gone
         self.hidden = False  # its session was deleted
+        self.tokens = 0  # used so far
+        self.over_daily_limit: Callable[[], bool] = lambda: False
+        self.listeners = 0  # requests that wait for the answer
         self._on_stop: Optional[Callable[[], None]] = None
         self._lock = threading.Lock()
         self._events: list[dict[str, Any]] = []
@@ -143,6 +146,7 @@ class RunRegistry:
         self._on_error = on_error
         self._runs: dict[str, Run] = {}
         self._keys: dict[tuple[Owner, str, str], tuple[str, Run]] = {}
+        self.stopping = False
 
     def get(self, owner: Owner, run_id: str) -> Optional[Run]:
         run = self._runs.get(run_id)
@@ -151,7 +155,11 @@ class RunRegistry:
     def active_count(self, owner: Optional[Owner] = None) -> int:
         """Runs whose thread still works, of one person or of everyone. A run
         that was told to stop counts until it has."""
-        return sum(run.working and owner in (None, run.owner) for run in self._runs.values())
+        return sum(run.working and owner in (None, run.owner) for run in list(self._runs.values()))
+
+    def tokens_in_progress(self, owner: Owner) -> int:
+        """What this person's working runs have used. From any thread."""
+        return sum(run.tokens for run in list(self._runs.values()) if run.working and run.owner == owner)
 
     def busy(self, owner: Owner, session_id: str) -> bool:
         return any(run.working and run.owner == owner and run.session_id == session_id
@@ -160,7 +168,12 @@ class RunRegistry:
     def start(self, run: Run, save: Callable[[Run, Outcome], None]) -> None:
         self._forget_old()
         self._runs[run.id] = run
-        threading.Thread(target=self._work, args=(run, save), name=f"portal-{run.id[:12]}", daemon=True).start()
+        try:
+            threading.Thread(target=self._work, args=(run, save), name=f"portal-{run.id[:12]}", daemon=True).start()
+        except BaseException:
+            del self._runs[run.id]
+            run.user_pass.wipe()
+            raise
 
     def _work(self, run: Run, save: Callable[[Run, Outcome], None]) -> None:
         # A thread per run, never a pooled one: nothing that a run leaves in
@@ -190,6 +203,8 @@ class RunRegistry:
                 run.hidden = True
 
     def stop_all(self, reason: str) -> None:
+        """Stop every run, for good: the caller must start no more."""
+        self.stopping = True
         for run in self._runs.values():
             run.stop(reason)
 
@@ -198,7 +213,9 @@ class RunRegistry:
     def recall(self, owner: Owner, route: str, key: str) -> Optional[tuple[str, Run]]:
         """The fingerprint and run that this person's key was used for."""
         found = self._keys.get((owner, route, key))
-        return found if found is not None and not found[1].hidden else None
+        if found is None or found[1].hidden or found[1].stop_reason == "abandoned":
+            return None
+        return found
 
     def remember(self, owner: Owner, route: str, key: str, fingerprint: str, run: Run) -> None:
         self._keys[(owner, route, key)] = (fingerprint, run)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 
@@ -148,3 +149,18 @@ def test_audit_file_is_private(tmp_path):
         assert (tmp_path / "a.jsonl").stat().st_mode & 0o777 == 0o600
 
 
+
+
+@pytest.mark.asyncio
+async def test_the_daily_limit_counts_runs_in_progress(serve):
+    engine, server, alice, bob = await serve(tokens_per_user_per_day=100, concurrent_runs_per_user=5)
+    engine.go.clear()
+    await alice("POST", "/v1/runs", {"input": "a"})
+    for _ in range(100):
+        if engine.runs:
+            break
+        await asyncio.sleep(0.02)
+    engine.runs[0].tokens = 100
+    assert engine.runs[0].over_daily_limit()
+    assert (await alice("POST", "/v1/runs", {"input": "b"}))[1]["error"]["code"] == "daily_token_limit"
+    assert (await bob("POST", "/v1/runs", {"input": "b"}))[0] == 202

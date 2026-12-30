@@ -282,3 +282,92 @@ def test_a_runtime_with_its_own_tools_is_refused(start, make_run, monkeypatch):
             "api_key": "k", "base_url": f"{world.url}/v1", "provider": "custom", **change})
         with pytest.raises(PortalConfigError):
             real()
+
+
+def _words(count):
+    return "word " * count
+
+
+def test_a_run_stopped_during_a_model_call_still_counts(start, make_run):
+    world, engine = start(lambda messages, tools: time.sleep(3) or "late")
+    run = make_run(_words(4000))
+    threading.Timer(0.7, run.stop, args=("cancelled",)).start()
+    outcome = engine(run)
+    assert outcome.status == "cancelled" and outcome.usage["total_tokens"] > 3000
+
+
+def test_a_plain_answer_counts_when_the_model_reports_no_usage(start, make_run):
+    world, engine = start(lambda messages, tools: _words(400), report_usage=False)
+    usage = engine(make_run(_words(4000))).usage
+    assert usage["input_tokens"] > 3000 and usage["output_tokens"] > 300
+
+
+def test_a_refused_model_call_costs_nothing(start, make_run, monkeypatch):
+    def broken(messages, tools):
+        raise RuntimeError("no")
+    monkeypatch.setattr("agent.conversation_loop.jittered_backoff", lambda *a, **k: 0.01)
+    world, engine = start(broken)
+    assert engine(make_run(_words(4000))).usage["total_tokens"] == 0
+
+
+def _long_history():
+    return [{"role": role, "content": f"{i} {_words(6000)}"} for i in range(30) for role in ("user", "assistant")]
+
+
+def _set_config(**sections):
+    path = get_janus_home() / "config.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    for name, value in sections.items():
+        data[name] = {**data.get(name, {}), **value}
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+
+
+def test_compression_counts(start, make_run):
+    world, engine = start(lambda messages, tools: "short answer", limits={"tokens_per_run": 10_000_000})
+    outcome = engine(make_run("And now?", history=_long_history()))
+    assert outcome.status == "completed" and len(world.model_requests) >= 2
+    assert outcome.usage["total_tokens"] == 110 * len(world.model_requests)
+
+
+def test_a_run_can_be_stopped_while_it_compresses(start, make_run):
+    world, engine = start(lambda messages, tools: "x" if tools else time.sleep(8) or "summary",
+                          limits={"tokens_per_run": 10_000_000, "run_seconds": 2})
+    started = time.monotonic()
+    outcome = engine(make_run("And now?", history=_long_history()))
+    assert outcome.error["code"] == "run_time_limit" and time.monotonic() - started < 6
+    assert outcome.usage["total_tokens"] > 1000
+
+
+def test_too_many_steps_is_said_and_leaves_no_foreign_words(start, make_run):
+    world, engine = start(lambda messages, tools: [("list_orders", {})])
+    _set_config(agent={"max_turns": 3})
+    outcome = engine(make_run("x"))
+    assert outcome.error["code"] == "turn_limit" and len(world.model_requests) == 3
+    assert [m["content"] for m in outcome.messages if m["role"] == "user"] == ["x"]
+
+
+def test_a_refused_tool_is_in_the_audit_log(start, make_run, tmp_path):
+    world, engine = start(ask_then_answer("terminal", {"command": "zebra"}))
+    engine(make_run("x"))
+    [line] = [json.loads(x) for x in (tmp_path / "audit.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert (line["tool"], line["outcome"]) == (None, "refused") and "zebra" not in str(line)
+
+
+def test_the_daily_limit_ends_a_run_in_progress(start, make_run):
+    world, engine = start(lambda messages, tools: [("list_orders", {})])
+    run = make_run("x")
+    run.over_daily_limit = lambda: run.tokens >= 200
+    assert engine(run).error["code"] == "daily_token_limit" and len(world.model_requests) == 2
+
+
+@pytest.mark.parametrize("sections", [
+    {"fallback_providers": [{"provider": "copilot-acp", "model": "m"}]},
+    {"auxiliary": {"compression": {"provider": "copilot-acp"}}},
+])
+def test_a_fallback_with_its_own_tools_stops_the_start(start, sections):
+    from gateway.portal.agent import runtime_settings
+    start(ask_then_answer())
+    path = get_janus_home() / "config.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text(encoding="utf-8")), **sections}), encoding="utf-8")
+    with pytest.raises(PortalConfigError, match="copilot-acp"):
+        runtime_settings()

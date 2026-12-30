@@ -259,3 +259,72 @@ def test_store_file_is_private(tmp_path):
     store = PortalStore(tmp_path / "portal.db")
     store.close()
     assert stat.S_IMODE((tmp_path / "portal.db").stat().st_mode) == 0o600
+
+
+@pytest.mark.asyncio
+async def test_half_an_emoji_does_not_lose_the_turn(world):
+    status, answer = await world.alice("POST", "/v1/runs", {"input": "cut \ud83d here"})
+    assert status == 202
+    await _wait_status(world.alice, answer["run_id"], "completed")
+    _, messages = await world.alice("GET", f"/api/sessions/{answer['session_id']}/messages")
+    assert len(messages["data"]) == 2
+    assert (await world.alice("POST", "/api/sessions", {"title": "\ud83d"}))[0] == 201
+
+
+@pytest.mark.asyncio
+async def test_a_run_whose_thread_cannot_start_leaves_nothing_taken(world, monkeypatch):
+    _, session = await world.alice("POST", "/api/sessions", {})
+    path = f"/api/sessions/{session['session']['id']}/chat"
+    real = threading.Thread.start
+
+    def failing(thread):
+        if thread.name.startswith("portal-run"):
+            raise RuntimeError("can't start new thread")
+        real(thread)
+    monkeypatch.setattr(threading.Thread, "start", failing)
+    assert (await world.alice("POST", path, {"message": "a"}))[0] == 503
+    monkeypatch.setattr(threading.Thread, "start", real)
+    assert world.server.runs.active_count() == 0
+    assert (await world.alice("POST", path, {"message": "a"}))[0] == 200
+
+
+@pytest.mark.asyncio
+async def test_a_lost_listener_does_not_stop_the_run_for_its_retry(world):
+    world.engine.go.clear()
+    body = {"messages": [{"role": "user", "content": "a"}], "stream": True}
+    headers = {"Authorization": f"Bearer {API_KEY}", PASS_HEADER: SIGNER.issue(*WHO["alice"]), "Idempotency-Key": "k"}
+    first = await world.client.post("/v1/chat/completions", json=body, headers=headers)
+    second = await world.client.post("/v1/chat/completions", json=body, headers=headers)
+    await second.content.readany()
+    first.close()
+    await asyncio.sleep(0.1)
+    for _ in range(3):  # writes that the first listener no longer takes
+        world.engine.runs[0].emit("message.delta", delta="more")
+        await asyncio.sleep(0.05)
+    assert len(world.engine.runs) == 1 and world.engine.runs[0].stop_reason is None
+    world.engine.go.set()
+    assert '"finish_reason": "stop"' in (await second.read()).decode()
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_nobody_waits_for_is_not_given_to_a_retry(world):
+    world.engine.go.clear()
+    body = {"messages": [{"role": "user", "content": "a"}], "stream": True}
+    headers = {"Authorization": f"Bearer {API_KEY}", PASS_HEADER: SIGNER.issue(*WHO["alice"]), "Idempotency-Key": "k"}
+    first = await world.client.post("/v1/chat/completions", json=body, headers=headers)
+    first.close()
+    for _ in range(40):
+        if world.engine.runs[0].stop_reason:
+            break
+        world.engine.runs[0].emit("message.delta", delta="more")
+        await asyncio.sleep(0.05)
+    assert world.engine.runs[0].stop_reason
+    assert (await world.client.post("/v1/chat/completions", json=body, headers=headers)).status == 200
+    assert len(world.engine.runs) == 2
+
+
+@pytest.mark.asyncio
+async def test_no_run_starts_while_the_server_stops(world):
+    world.server.runs.stop_all("server_stopping")
+    status, refused = await world.alice("POST", "/v1/responses", {"input": "a"})
+    assert (status, refused["error"]["code"]) == (503, "server_stopping")

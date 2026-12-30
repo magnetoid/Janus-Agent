@@ -268,10 +268,11 @@ in scope under §3.1.
   unencrypted, and the passes of running requests are in memory.
 - **A pass that a tool returns in another form.** Its exact text is
   removed from tool results; an encoded copy would not be recognised.
-- **Exact limits.** The model call in progress finishes or is dropped
-  before a run ends, so tokens can go over a limit by one call. Limits on
-  runs at once are per process and start again with it. Run one process
-  per profile.
+- **Exact limits.** Limits are checked before each model call and each
+  tool call, so a run can go over a token limit by one call. A dropped
+  call is counted by an estimate, and the provider may go on with it for
+  a while. Limits on runs at once are per process and start again with
+  it. Run one process per profile.
 
 ---
 

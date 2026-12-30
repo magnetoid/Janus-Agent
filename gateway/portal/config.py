@@ -10,7 +10,7 @@ import ipaddress
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Mapping, Optional
+from typing import Any, Iterator, Mapping, Optional
 from urllib.parse import urlsplit
 
 import yaml
@@ -245,18 +245,45 @@ def _parse_limits(reader: _Reader) -> LimitSettings:
     return LimitSettings(**{name: reader.number(name, getattr(defaults, name)) for name in names})
 
 
-def _misplaced(data: Mapping[str, Any]) -> bool:
-    """True when someone put ``portal:`` under the API server's settings."""
-    for parent in ("platforms", "gateway"):
-        section = data.get(parent)
-        if parent == "gateway" and isinstance(section, Mapping):
-            section = section.get("platforms")
-        server = section.get("api_server") if isinstance(section, Mapping) else None
-        if isinstance(server, Mapping):
-            extra = server.get("extra")
-            if "portal" in server or (isinstance(extra, Mapping) and "portal" in extra):
-                return True
-    return False
+_NAMES = frozenset({"portal", "portal_mode", "portal-mode", "portalmode"})
+_SERVER_PARENTS = frozenset({"gateway", "platforms", "api_server", "extra"})
+# The name as a key, in a file that cannot be parsed. Comments don't match.
+_MENTION = re.compile(r"(?:^|[{,\-])[ \t\ufeff]*['\"]?portal(?:[_-]?mode)?['\"]?\s*:", re.IGNORECASE | re.MULTILINE)
+
+
+def _is_name(key: Any) -> bool:
+    return isinstance(key, str) and key.strip().casefold() in _NAMES
+
+
+def _strays(data: Any, parents: tuple[str, ...] = ()) -> Iterator[str]:
+    """Where a portal section stands in a place, or under a name, that is not read."""
+    if isinstance(data, list):
+        for item in data:
+            yield from _strays(item, (*parents, "a list"))
+    elif isinstance(data, Mapping):
+        for key, value in data.items():
+            path = (*parents, str(key))
+            if _is_name(key) and path != ("portal",) and isinstance(value, Mapping):
+                # An MCP server may well be called "portal": elsewhere in the
+                # file the section must also look like one.
+                likely = _SERVER_PARENTS.issuperset(parents) or "pass" in value or "mcp" in value
+                if likely and value.get("enabled") is not False:
+                    yield ".".join(path)
+            yield from _strays(value, path)
+
+
+def _repeated(node: Optional[yaml.Node], inside: bool = False) -> bool:
+    """True when ``portal``, or a setting in it, is given twice. YAML itself
+    keeps the last one without a word."""
+    if isinstance(node, yaml.SequenceNode):
+        return any(_repeated(item, inside) for item in node.value)
+    if not isinstance(node, yaml.MappingNode):
+        return False
+    names = [str(key.value) for key, _ in node.value]
+    if inside:
+        return len(set(names)) != len(names) or any(_repeated(value, True) for _, value in node.value)
+    ours = [value for key, value in node.value if _is_name(key.value)]
+    return len(ours) > 1 or any(_repeated(value, True) for value in ours)
 
 
 def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
@@ -271,21 +298,28 @@ def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
         from janus_cli.config import get_config_path
         path = get_config_path()
     try:
-        text = Path(path).read_text(encoding="utf-8")
+        raw = Path(path).read_bytes()
     except FileNotFoundError:
         return None
-    except (OSError, UnicodeDecodeError) as exc:
+    except OSError as exc:
         raise PortalConfigError(f"cannot read {path}: {type(exc).__name__}") from None
     try:
+        text = raw.decode("utf-8")
         data = yaml.safe_load(text)
-    except yaml.YAMLError:
-        if re.search(r"^\s*['\"]?portal['\"]?\s*:", text, re.MULTILINE):
-            raise PortalConfigError(f"{path} has a portal section but is not valid YAML") from None
+        repeated = _repeated(yaml.compose(text, Loader=yaml.SafeLoader))
+    except (UnicodeDecodeError, yaml.YAMLError, RecursionError):
+        # The normal loaders start with defaults here. So do we, unless the
+        # file mentions portal mode.
+        if _MENTION.search(raw.replace(b"\0", b"").decode("utf-8", "replace")):
+            raise PortalConfigError(f"{path} has a portal section but cannot be read as YAML in UTF-8") from None
         return None
+    if repeated:
+        raise PortalConfigError(f"{path} gives the portal section, or a setting in it, twice")
+    strays = list(_strays(data))
+    if strays:
+        raise PortalConfigError(f"found {strays[0]}; the section must be called portal, at the top level of {path}")
     if not isinstance(data, Mapping):
         return None
-    if _misplaced(data):
-        raise PortalConfigError("the portal section belongs at the top level of config.yaml")
     section = data.get("portal")
     if section is None:
         return None

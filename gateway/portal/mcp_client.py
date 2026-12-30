@@ -142,7 +142,10 @@ class PortalClient:
         error = reply.get("error")
         if error is not None:
             detail = error.get("message") if isinstance(error, dict) else None
-            raise PortalCallError(f"The portal refused the call: {str(detail or 'no reason given')[:300]}")
+            reason = str(detail or "no reason given")
+            if self._pass is not None:
+                reason = self._pass.scrub(reason)  # before the cut: a part of the pass is not recognised
+            raise PortalCallError(f"The portal refused the call: {reason[:300]}")
         if not isinstance(reply.get("result"), dict):
             raise PortalCallError("The portal gave no usable answer.")
         return reply["result"]

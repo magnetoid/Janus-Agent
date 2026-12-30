@@ -41,6 +41,7 @@ class FakeWorld:
         self.broken_status = 0
         self.answer_with_sse = False
         self.report_usage = True
+        self.refuse_with: Callable[[Any], str] | None = None
         self.before_answer: Callable[[str], Any] = lambda user: None
         self._ready = threading.Event()
         self._thread = threading.Thread(target=self._serve, daemon=True)
@@ -136,6 +137,9 @@ class FakeWorld:
             return web.Response(status=307, headers={"Location": "/elsewhere"})
         if self.broken_status:
             return web.Response(status=self.broken_status, text="broken")
+        if self.refuse_with:
+            return web.json_response({"jsonrpc": "2.0", "id": body["id"], "error": {
+                "code": -32000, "message": self.refuse_with(request.headers)}})
         if user is None:
             return web.json_response({"error": "no pass"}, status=401)
         await asyncio.to_thread(self.before_answer, user)

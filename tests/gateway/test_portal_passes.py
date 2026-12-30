@@ -149,3 +149,11 @@ def test_expiry_is_read_from_the_clock(verifier, signer):
     assert not user_pass.expired(now=user_pass.expires_at - 1)
     assert user_pass.expired(now=user_pass.expires_at)
     assert jwt.__version__
+
+
+def test_leeway_counts_for_the_whole_life_of_a_pass(tmp_path):
+    signer = Signer()
+    section = portal_section(tmp_path, signer)
+    section["pass"]["leeway_seconds"] = 60
+    checked = PassVerifier(PortalConfig.parse(section).passes).verify(signer.issue(ttl=-20))
+    assert not checked.expired()

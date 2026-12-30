@@ -98,7 +98,7 @@ class PassVerifier:
             Owner(org_id=_name(claims, names.org_id), user_id=_name(claims, names.user_id)),
             token_id=_name(claims, names.token_id),
             scope_id=None if scope is None else _name(claims, names.scope_id),
-            expires_at=expires_at,
+            expires_at=expires_at + self._settings.leeway_seconds,
         )
 
     def _decode(self, token: str) -> dict[str, Any]:

@@ -112,3 +112,59 @@ def test_every_problem_is_reported_at_once(tmp_path, signer):
     with pytest.raises(PortalConfigError) as caught:
         PortalConfig.parse(section)
     assert "issuer" in str(caught.value) and "url" in str(caught.value)
+
+
+def _load(tmp_path, text):
+    path = tmp_path / "config.yaml"
+    path.write_bytes(text if isinstance(text, bytes) else text.encode("utf-8"))
+    return load_portal_config(path)
+
+
+def test_a_second_portal_section_is_an_error(tmp_path, signer):
+    """YAML keeps the last one, which could be 'enabled: false'."""
+    text = yaml.safe_dump({"portal": portal_section(tmp_path, signer)})
+    with pytest.raises(PortalConfigError, match="twice"):
+        _load(tmp_path, text + "portal:\n  enabled: false\n")
+
+
+def test_a_setting_given_twice_is_an_error(tmp_path, signer):
+    text = yaml.safe_dump({"portal": portal_section(tmp_path, signer)})
+    with pytest.raises(PortalConfigError, match="twice"):
+        _load(tmp_path, text + "  host: 0.0.0.0\n")
+
+
+@pytest.mark.parametrize("place", [
+    lambda s: {"gateway": {"portal": s}}, lambda s: {"platforms": {"portal": s}},
+    lambda s: {"api_server": {"portal": s}}, lambda s: {"Portal": s}, lambda s: {"portal_mode": s},
+    lambda s: {"agent": {"deep": [{"portal": s}]}}, lambda s: [{"portal": s}],
+])
+def test_a_misplaced_or_misspelled_section_is_an_error(tmp_path, signer, place):
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, yaml.safe_dump(place(portal_section(tmp_path, signer))))
+
+
+@pytest.mark.parametrize("text", [
+    "{model: x, portal: {enabled: true}", "\ufeffportal:\n  enabled: true\n bad: [", 'a: [\n"portal": x',
+])
+def test_broken_yaml_that_asks_for_portal_mode_is_an_error(tmp_path, text):
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, text)
+
+
+@pytest.mark.parametrize("text", [
+    b"model: x  # caf\xe9\n", b"model: [broken\n# portal: see the docs\n",
+    b"mcp_servers:\n  portal: {url: 'https://x.example/mcp', enabled: true}\n",
+    b"a: 1\na: 2\n", b"portal:\n  enabled: false\n",
+])
+def test_files_that_do_not_ask_for_portal_mode_mean_off(tmp_path, text):
+    assert _load(tmp_path, text) is None
+
+
+def test_undecodable_file_that_asks_for_portal_mode_is_an_error(tmp_path):
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, b"# caf\xe9\nportal:\n  enabled: true\n")
+
+
+def test_a_saved_config_has_no_portal_section_of_its_own():
+    from janus_cli.config import DEFAULT_CONFIG
+    assert "portal" not in DEFAULT_CONFIG

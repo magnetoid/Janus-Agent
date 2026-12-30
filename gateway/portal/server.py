@@ -49,7 +49,8 @@ _ROUTES = (
     ("POST", "/v1/chat/completions", "on_chat_completion"),
 )
 # How a run that ended early is told to a caller that waited for it.
-_ERROR_STATUS = {"user_pass_expired": 401, "run_time_limit": 429, "token_limit": 429, "server_stopping": 503}
+_ERROR_STATUS = {"user_pass_expired": 401, "run_time_limit": 429, "token_limit": 429,
+                 "daily_token_limit": 429, "turn_limit": 429, "server_stopping": 503}
 
 
 class ApiError(Exception):
@@ -63,6 +64,10 @@ class ApiError(Exception):
         kind = "server_error" if self.status >= 500 else "invalid_request_error"
         return web.json_response(
             {"error": {"message": self.message, "type": kind, "code": self.code}}, status=self.status)
+
+
+def _busy() -> ApiError:
+    return ApiError(503, "server_busy", "The server is busy. Try again shortly.")
 
 
 def not_found() -> ApiError:
@@ -237,19 +242,30 @@ class PortalServer:
             return earlier[1]
         self._check_limits(owner)
         run = make()
-        self.runs.start(run, save)
+        run.over_daily_limit = lambda: self._over_daily_limit(owner)
+        try:
+            self.runs.start(run, save)
+        except RuntimeError as exc:  # no more threads
+            log_failure("run", exc)
+            raise _busy() from None
         if key:
             self.runs.remember(owner, route, key, fingerprint, run)
         return run
 
     def _check_limits(self, owner: Any) -> None:
         limits = self.config.limits
+        if self.runs.stopping:
+            raise ApiError(503, "server_stopping", "The server is stopping. Try again shortly.")
         if self.runs.active_count(owner) >= limits.concurrent_runs_per_user:
             raise ApiError(429, "too_many_runs", "You have too many runs in progress.")
-        if self.store.tokens_today(owner) >= limits.tokens_per_user_per_day:
+        if self._over_daily_limit(owner):
             raise ApiError(429, "daily_token_limit", "You have reached today's token limit.")
         if self.runs.active_count() >= limits.concurrent_runs_total:
-            raise ApiError(503, "server_busy", "The server is busy. Try again shortly.")
+            raise _busy()
+
+    def _over_daily_limit(self, owner: Any) -> bool:
+        used = self.store.tokens_today(owner) + self.runs.tokens_in_progress(owner)
+        return used >= self.config.limits.tokens_per_user_per_day
 
     def _account_for(self, run: Run, outcome: Outcome) -> None:
         self._audit.run(run, outcome)
@@ -313,9 +329,13 @@ class PortalServer:
                                       loop=asyncio.get_running_loop()),
                           lambda run, outcome: None)
         base = {"id": f"chatcmpl-{run.id.removeprefix('run_')}", "created": int(run.created_at), "model": "janus"}
-        if body.get("stream"):
-            return await self._stream_completion(request, run, base)
-        outcome = await run.done()
+        run.listeners += 1
+        try:
+            if body.get("stream"):
+                return await self._stream_completion(request, run, base)
+            outcome = await run.done()
+        finally:
+            run.listeners -= 1
         _raise_for(outcome)
         return web.json_response({
             **base, "object": "chat.completion",
@@ -348,7 +368,8 @@ class PortalServer:
                 await stream.write(chunk({}, "error", error=error))
             await stream.write(b"data: [DONE]\n\n")
         except (ConnectionError, asyncio.CancelledError):
-            run.stop("cancelled")  # the only listener has gone
+            if run.listeners == 1:  # nobody else waits for this answer
+                run.stop("abandoned")
             raise
         return stream
 
@@ -372,7 +393,7 @@ def _number(request: web.Request, name: str, default: int, highest: int) -> int:
 async def _body(request: web.Request, *allowed: str) -> dict[str, Any]:
     """The JSON object in a request. With ``allowed``, no other fields."""
     try:
-        body = json.loads(await request.text() or "{}")
+        body = _whole_characters(json.loads(await request.text() or "{}"))
     except (ValueError, RecursionError, LookupError):
         raise bad_request("The body must be JSON.") from None
     if not isinstance(body, dict):
@@ -381,6 +402,17 @@ async def _body(request: web.Request, *allowed: str) -> dict[str, Any]:
     if unknown:
         raise bad_request(f"Only these fields are accepted here: {', '.join(allowed)}.")
     return body
+
+
+def _whole_characters(value: Any) -> Any:
+    """Replace halves of characters, such as a cut emoji, that can't be stored."""
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, list):
+        return [_whole_characters(item) for item in value]
+    if isinstance(value, dict):
+        return {_whole_characters(key): _whole_characters(item) for key, item in value.items()}
+    return value
 
 
 def _string(body: dict[str, Any], key: str) -> str:

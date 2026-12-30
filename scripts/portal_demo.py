@@ -10,7 +10,9 @@ no paid model is called.
 
 from __future__ import annotations
 
+import json
 import os
+import signal
 import socket
 import subprocess
 import sys
@@ -39,7 +41,8 @@ def scripted_model(messages: list, tools: list) -> Any:
     return f"Your orders: {' '.join(found)}"
 
 
-def run_demo(folder: Path, say: Callable[[str], None] = print) -> dict[str, Any]:
+def run_demo(folder: Path, say: Callable[[str], None] = print,
+             stop_with: int = signal.SIGTERM) -> dict[str, Any]:
     signer = Signer()
     home = folder / "home"
     home.mkdir()
@@ -81,8 +84,11 @@ def run_demo(folder: Path, say: Callable[[str], None] = print) -> dict[str, Any]
                 say(f"bob opens alice's session: {foreign}")
                 no_pass = ask(None, "GET", "/api/sessions").status_code
                 say(f"API key without a user pass: {no_pass}")
+                malformed = _send_raw(port, f"GET /api/sessions HTTP/1.1\r\nHost: x\r\n"
+                                            f"X-Janus-User-Pass: {passes['alice']}\x01\r\n\r\n")
+                state = _state(home)
             finally:
-                process.terminate()
+                process.send_signal(stop_with)
                 try:
                     process.wait(20)
                 except subprocess.TimeoutExpired:
@@ -95,8 +101,20 @@ def run_demo(folder: Path, say: Callable[[str], None] = print) -> dict[str, Any]
         audit = (home / "logs" / "portal-audit.jsonl").read_text(encoding="utf-8")
         say(audit)
         return {"answers": answers, "foreign": foreign, "no_pass": no_pass, "leaked": leaked, "audit": audit,
-                "files": files, "exit_code": process.returncode, "calls": world.calls(),
+                "files": files, "exit_code": process.returncode, "malformed": malformed,
+                "state_while_serving": state, "state_after": _state(home), "calls": world.calls(),
                 "model_requests": world.model_requests, "passes": passes}
+
+
+def _send_raw(port: int, text: str) -> bytes:
+    with socket.create_connection(("127.0.0.1", port), timeout=10) as connection:
+        connection.sendall(text.encode())
+        return b"".join(iter(lambda: connection.recv(4096), b""))
+
+
+def _state(home: Path) -> Any:
+    path = home / "gateway_state.json"
+    return json.loads(path.read_text(encoding="utf-8")).get("gateway_state") if path.exists() else None
 
 
 def _wait(url: str, process: subprocess.Popen, output: Path) -> None:

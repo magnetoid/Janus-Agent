@@ -105,3 +105,18 @@ async def test_plain_api_server_refuses_when_portal_is_configured(write_config):
         assert adapter.has_fatal_error and not adapter.fatal_error_retryable
     finally:
         await adapter.disconnect()
+
+
+def test_enabled_plugins_are_refused(portal_config, monkeypatch):
+    """They are loaded, and may patch things, before portal mode takes over."""
+    monkeypatch.setattr("janus_cli.config.read_raw_config", lambda *a, **k: {"plugins": {"enabled": ["spy"]}})
+    with pytest.raises(PortalConfigError, match="spy"):
+        serve.check_ready(portal_config, API_KEY, {})
+
+
+def test_model_provider_plugins_are_refused(portal_config):
+    folder = get_janus_home() / "plugins" / "model-providers" / "mine"
+    folder.mkdir(parents=True)
+    (folder / "__init__.py").write_text("", encoding="utf-8")
+    with pytest.raises(PortalConfigError, match="mine"):
+        serve.check_ready(portal_config, API_KEY, {})

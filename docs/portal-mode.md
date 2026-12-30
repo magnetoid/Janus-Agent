@@ -25,7 +25,7 @@ the portal's server. Janus sends no CORS headers in this mode.
 
 ## Set it up
 
-Use a profile of its own, without cron jobs and without other platforms.
+Use a profile of its own, without cron jobs, plugins or other platforms.
 
 **1. Make a key pair.** The private key stays in the portal.
 
@@ -43,7 +43,8 @@ openssl pkey -in portal_private.pem -pubout -out portal_public.pem
 API_SERVER_KEY=...
 ```
 
-**3. Add the settings** to the profile's `config.yaml`, at the top level:
+**3. Add the settings** to the profile's `config.yaml`, at the top level. There
+must be only one `portal:` section:
 
 ```yaml
 portal:
@@ -80,8 +81,9 @@ The model and its credentials are set as in any profile. Other sections of
 `config.yaml` are ignored in this mode.
 
 **4. Start it** with `janus gateway run`. Janus refuses to start when a setting
-is missing, unknown or unsafe, when the profile has cron jobs or another
-platform, or when the portal does not offer every tool in the list. It reads
+is missing, unknown, given twice or unsafe, when the profile has cron jobs,
+plugins or another platform, when a main, fallback or auxiliary model is a
+local program with tools of its own (such as `copilot-acp`), or when the portal does not offer every tool in the list. It reads
 the tool list once, at start: restart after changing a tool's description or
 arguments.
 
@@ -144,9 +146,13 @@ Errors look like `{"error": {"code": "...", "message": "..."}}`:
 | 401 | `invalid_api_key`, `user_pass_missing`, `user_pass_invalid`, `user_pass_expired` |
 | 404 | `not_found`: an unknown id, someone else's id, or an unknown route |
 | 409 | `session_busy`, `idempotency_key_reused` |
-| 429 | `too_many_runs`, `daily_token_limit`, `run_time_limit`, `token_limit` |
+| 429 | `too_many_runs`, `daily_token_limit`, `run_time_limit`, `token_limit`, `turn_limit` |
 | 502 | `model_error`, `run_failed` |
 | 503 | `server_busy`, `server_stopping` |
+
+Tokens are counted for every model call, also when the call is dropped or
+summarises a long conversation. When the model does not report its use, Janus
+counts an estimate: one token for four characters.
 
 A run read through `/v1/runs/{id}` carries the same codes in its `error` field.
 

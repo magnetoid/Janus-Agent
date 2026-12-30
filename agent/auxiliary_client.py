@@ -4693,6 +4693,9 @@ def call_llm(
     Raises:
         RuntimeError: If no provider is configured.
     """
+    from agent import isolation
+    if isolation.active() and task != "compression":
+        raise RuntimeError(f"an isolated process makes no {task or 'other'} model calls")
     resolved_provider, resolved_model, resolved_base_url, resolved_api_key, resolved_api_mode = _resolve_task_provider_model(
         task, provider, model, base_url, api_key)
     effective_extra_body = _get_task_extra_body(task)

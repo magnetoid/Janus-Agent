@@ -882,6 +882,9 @@ def _summarize_over_budget(agent, messages, api_call_count):
 
     Also tells the kanban dispatcher, when this is a worker. Returns the reply.
     """
+    if getattr(agent, "tool_gate", None) is not None:
+        agent.tool_gate.out_of_turns()
+        return ""
     # Budget exhausted — ask the model for a summary via one extra
     # API call with tools stripped.  _handle_max_iterations injects a
     # user message and makes a single toolless request.
@@ -2697,6 +2700,9 @@ def _refuse_unknown_tools(
     conversation_history, *, api_call_count,
 ):
     """Tell the model which tools exist. Returns a result after three tries."""
+    if getattr(agent, "tool_gate", None) is not None:
+        for _ in invalid_tool_calls:
+            agent.tool_gate.refused()
     # Track retries for invalid tool calls
     agent._invalid_tool_retries += 1
 
@@ -4120,6 +4126,12 @@ def _send_request(
     use_streaming = _wants_streaming(agent)
 
     def _perform_api_call(next_api_kwargs):
+        gate = getattr(agent, "tool_gate", None)
+        if gate is not None:
+            return gate.ask(agent, next_api_kwargs, lambda: _ask(next_api_kwargs))
+        return _ask(next_api_kwargs)
+
+    def _ask(next_api_kwargs):
         if use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=on_first_delta

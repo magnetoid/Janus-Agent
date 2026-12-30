@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import signal
+
+import pytest
 
 from scripts.portal_demo import QUESTION, run_demo
 
@@ -20,3 +23,17 @@ def test_two_people_get_their_own_answers_from_a_real_process(tmp_path):
         if "portal.db" not in name:
             assert QUESTION.encode() not in data and b"order A-1" not in data, name
     assert {json.loads(line)["user_id"] for line in seen["audit"].splitlines()} == {"alice", "bob"}
+
+
+@pytest.mark.skipif(not hasattr(signal, "SIGUSR1"), reason="no SIGUSR1 here")
+def test_restart_signal_stops_cleanly_and_asks_for_a_new_start(tmp_path):
+    seen = run_demo(tmp_path, say=lambda text: None, stop_with=signal.SIGUSR1)
+    assert seen["exit_code"] == 75  # what the service manager restarts on
+    assert seen["state_while_serving"] == "running" and seen["state_after"] == "stopped"
+
+
+def test_a_malformed_pass_header_is_not_repeated_in_the_answer(tmp_path):
+    seen = run_demo(tmp_path, say=lambda text: None)
+    token = next(iter(seen["passes"].values()))
+    assert b" 400 " in seen["malformed"].splitlines()[0]
+    assert token.split(".")[2].encode() not in seen["malformed"] and b"no-store" in seen["malformed"]

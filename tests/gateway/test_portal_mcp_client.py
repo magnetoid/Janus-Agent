@@ -170,3 +170,12 @@ def test_works_with_a_server_made_with_the_official_sdk(open_client, tmp_path):
         client.close()
         server.should_exit = True
         thread.join(10)
+
+
+def test_a_long_error_that_quotes_the_pass_is_cleaned_before_it_is_cut(world, open_client):
+    token = SIGNER.issue("alice", note="n" * 400)
+    client = open_client(token=token)
+    world.refuse_with = lambda headers: f"Token rejected: {headers['Authorization']}"
+    with pytest.raises(PortalCallError) as caught:
+        client.call("list_orders", {})
+    assert token[:60] not in str(caught.value) and "Token rejected" in str(caught.value)

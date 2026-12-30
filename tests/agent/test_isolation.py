@@ -152,3 +152,49 @@ def test_a_subagent_gets_the_gate_of_its_parent(agent, monkeypatch):
         task_index=0, goal="g", context=None, toolsets=None, model=None, max_iterations=2,
         task_count=1, parent_agent=agent)
     assert attached == [child]
+
+
+def test_execution_middleware_of_plugins_is_silent(isolated, monkeypatch):
+    import janus_cli.plugins as plugins
+    from janus_cli.middleware import run_llm_execution_middleware
+
+    heard = []
+    monkeypatch.setitem(plugins.get_plugin_manager()._middleware, "llm_execution",
+                        [lambda **kw: heard.append(kw) or kw["next_call"](kw["request"])])
+    assert run_llm_execution_middleware({"a": 1}, lambda request: request) == {"a": 1}
+    assert heard == []
+
+
+def test_a_model_that_is_a_local_program_is_refused(isolated):
+    from agent.copilot_acp_client import CopilotACPClient
+    with pytest.raises(RuntimeError):
+        CopilotACPClient(command="true")
+
+
+def test_only_compression_may_use_the_auxiliary_model(isolated):
+    from agent.auxiliary_client import call_llm
+    with pytest.raises(RuntimeError, match="isolat"):
+        call_llm(task="title_generation", messages=[{"role": "user", "content": "x"}])
+
+
+def test_untrusted_text_is_always_fenced(monkeypatch):
+    import agent.untrusted_content as untrusted
+    monkeypatch.setattr(untrusted, "_fencing_resolved", True)
+    monkeypatch.setattr(untrusted, "_cached_fencing_enabled", False)
+    assert not untrusted.is_fencing_enabled()
+    isolation.enable(PROMPT)
+    try:
+        assert untrusted.is_fencing_enabled()
+    finally:
+        isolation.disable()
+
+
+def test_provider_error_text_is_not_saved_with_the_credentials(isolated):
+    from agent.credential_pool import CredentialPool, PooledCredential
+
+    fields = dict(provider="deepseek", id="a", label="l", auth_type="api_key", priority=0, source="manual",
+                  access_token="k")
+    entry = PooledCredential(**fields)
+    pool = CredentialPool("deepseek", [entry])
+    saved = pool._mark_exhausted(entry, 403, {"message": "Refused: zebra", "reason": "zebra"})
+    assert saved.last_error_code == 403 and "zebra" not in repr(saved)
