@@ -1418,6 +1418,9 @@ class AIAgent:
         here so existing tests that patch ``run_agent.threading.Thread``
         keep working.
         """
+        from agent import isolation
+        if isolation.active():
+            return
         from agent.background_review import spawn_background_review_thread
         target, _prompt = spawn_background_review_thread(
             self,
@@ -1670,7 +1673,8 @@ class AIAgent:
             user_query (str): Original user query
             completed (bool): Whether the conversation completed successfully
         """
-        if not self.save_trajectories:
+        from agent import isolation
+        if not self.save_trajectories or isolation.active():
             return
         
         trajectory = self._convert_to_trajectory_format(messages, user_query, completed)
@@ -4855,6 +4859,10 @@ class AIAgent:
         independent: read-only tools may always share the parallel path, while
         file reads/writes may do so only when their target paths do not overlap.
         """
+        from agent import isolation
+        if isolation.active() or vars(self).get("tool_gate") is not None:
+            return isolation.execute_tool_calls(self, assistant_message, messages)
+
         tool_calls = assistant_message.tool_calls
 
         # Allow _vprint during tool execution even with stream consumers

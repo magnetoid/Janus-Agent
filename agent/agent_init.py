@@ -193,6 +193,9 @@ def _init_state(agent) -> None:
     agent._tool_worker_threads: set[int] = set()
     agent._tool_worker_threads_lock = threading.Lock()
 
+    # When set, the only way this agent runs tools (see agent/isolation.py)
+    agent.tool_gate: Any = None
+
     # Subagent delegation state
     agent._delegate_depth = 0        # 0 = top-level agent, incremented for children
     agent._active_children = []      # Running child AIAgents (for interrupt propagation)

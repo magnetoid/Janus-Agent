@@ -347,6 +347,9 @@ class CopilotACPClient:
         args: list[str] | None = None,
         **_: Any,
     ):
+        from agent import isolation
+        if isolation.active():
+            raise RuntimeError("an isolated process may not use a model with tools of its own")
         self.api_key = api_key or "copilot-acp"
         self.base_url = base_url or ACP_MARKER_BASE_URL
         self._default_headers = dict(default_headers or {})

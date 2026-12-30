@@ -6038,6 +6038,8 @@ def load_config_readonly() -> Dict[str, Any]:
 
 
 def _load_config_impl(*, want_deepcopy: bool) -> Dict[str, Any]:
+    from agent import isolation
+
     with _CONFIG_LOCK:
         ensure_janus_home()
         config_path = get_config_path()
@@ -6066,6 +6068,8 @@ def _load_config_impl(*, want_deepcopy: bool) -> Dict[str, Any]:
                     user_config["agent"] = agent_user_config
                     user_config.pop("max_turns", None)
 
+                if isolation.active():
+                    user_config = isolation.only_model_settings(user_config)
                 config = _deep_merge(config, user_config)
             except Exception as e:
                 _warn_config_parse_failure(config_path, e)

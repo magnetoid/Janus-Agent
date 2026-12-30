@@ -436,6 +436,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
 
     active_client = client or agent._ensure_primary_openai_client(reason="codex_stream_direct")
     max_stream_retries = 1
+    gate = getattr(agent, "tool_gate", None)  # portal mode counts what arrives
+    counter = gate.counter(agent) if gate is not None else None
     # Accumulate streamed text so callers / compat shims can read it.
     agent._codex_streamed_text_parts: list = []
 
@@ -450,6 +452,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
         # TTFB watchdog and activity touch — runs once per SSE event.
         agent._codex_stream_last_event_ts = time.time()
         agent._touch_activity("receiving stream response")
+        if counter is not None:
+            counter.arrived(event)
 
     def _interrupt_check() -> bool:
         return bool(agent._interrupt_requested)
@@ -457,6 +461,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
     for attempt in range(max_stream_retries + 1):
         if agent._interrupt_requested:
             raise InterruptedError("Agent interrupted before Codex stream retry")
+        if counter is not None and attempt:
+            counter.again()
 
         stream_kwargs = dict(api_kwargs)
         stream_kwargs["stream"] = True
@@ -472,6 +478,8 @@ def run_codex_stream(agent, api_kwargs: dict, client: Any = None, on_first_delta
                 )
                 continue
             raise
+        if counter is not None:
+            counter.opened()
 
         try:
             # Compatibility: some mocks/providers return a concrete response

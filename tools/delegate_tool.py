@@ -1222,6 +1222,10 @@ def _build_child_agent(
         tool_progress_callback=child_progress_cb,
         iteration_budget=None,  # fresh budget per subagent
     )
+    # A gated parent's child gets the same gate: same tools, person and limits.
+    tool_gate = getattr(parent_agent, "tool_gate", None)
+    if tool_gate is not None:
+        tool_gate.attach(child)
     child._print_fn = getattr(parent_agent, "_print_fn", None)
     # Set delegation depth so children can't spawn grandchildren
     child._delegate_depth = child_depth

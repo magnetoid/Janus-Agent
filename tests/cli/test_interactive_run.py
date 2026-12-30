@@ -74,9 +74,11 @@ class _Session:
         drawn = self.cli._app.renderer.last_rendered_screen
         if drawn is None:
             return ""
-        rows = drawn.data_buffer
+        # Rows and cells are defaultdicts. Indexing would add the missing ones from
+        # this thread, and break a redraw that is going through them.
+        rows = [drawn.data_buffer.get(y, {}) for y in range(drawn.height)]
         return "\n".join(
-            "".join(rows[y][x].char for x in range(100)).rstrip() for y in range(drawn.height)
+            "".join(row[x].char if x in row else " " for x in range(100)).rstrip() for row in rows
         )
 
     def sees(self, text):

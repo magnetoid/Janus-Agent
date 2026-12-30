@@ -547,6 +547,10 @@ class CredentialPool:
                 normalized_error["reset_at"] = time.time() + _next_throttle_cooldown(
                     self.provider, entry.id
                 )
+        from agent import isolation
+        if isolation.active():
+            # Written to auth.json, and a provider may quote the request in it.
+            normalized_error = {"reset_at": normalized_error.get("reset_at")}
         updated = replace(
             entry,
             last_status=terminal_status,

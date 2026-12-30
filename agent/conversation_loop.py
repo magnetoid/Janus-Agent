@@ -60,7 +60,7 @@ from agent.reasoning_raise import TURN, end_step, raise_effort
 from agent.retry_utils import jittered_backoff
 from agent.trajectory import has_incomplete_scratchpad
 from agent.usage_pricing import estimate_usage_cost, normalize_usage
-from agent import cost_ledger
+from agent import cost_ledger, isolation
 from agent.completion_gate import CompletionGate, is_check_message
 from janus_constants import PARTIAL_STREAM_STUB_ID
 from janus_logging import set_session_context, set_turn_context
@@ -882,6 +882,9 @@ def _summarize_over_budget(agent, messages, api_call_count):
 
     Also tells the kanban dispatcher, when this is a worker. Returns the reply.
     """
+    if getattr(agent, "tool_gate", None) is not None:
+        agent.tool_gate.out_of_turns()
+        return ""
     # Budget exhausted — ask the model for a summary via one extra
     # API call with tools stripped.  _handle_max_iterations injects a
     # user message and makes a single toolless request.
@@ -2697,6 +2700,9 @@ def _refuse_unknown_tools(
     conversation_history, *, api_call_count,
 ):
     """Tell the model which tools exist. Returns a result after three tries."""
+    if getattr(agent, "tool_gate", None) is not None:
+        for _ in invalid_tool_calls:
+            agent.tool_gate.refused()
     # Track retries for invalid tool calls
     agent._invalid_tool_retries += 1
 
@@ -3410,6 +3416,8 @@ def _bind_interrupts(agent) -> None:
 def _recall_memories(agent, messages, current_turn_user_idx, original_user_message) -> str:
     """Add matching lessons to the user's message. Returns what the memory
     provider knows about it."""
+    if isolation.active():
+        return ""
     # Notify memory providers of the new turn so cadence tracking works.
     # Must happen BEFORE prefetch_all() so providers know which turn it is
     # and can gate context/dialectic refresh via contextCadence/dialecticCadence.
@@ -4118,6 +4126,12 @@ def _send_request(
     use_streaming = _wants_streaming(agent)
 
     def _perform_api_call(next_api_kwargs):
+        gate = getattr(agent, "tool_gate", None)
+        if gate is not None:
+            return gate.ask(agent, next_api_kwargs, lambda: _ask(next_api_kwargs))
+        return _ask(next_api_kwargs)
+
+    def _ask(next_api_kwargs):
         if use_streaming:
             return agent._interruptible_streaming_api_call(
                 next_api_kwargs, on_first_delta=on_first_delta
@@ -5281,7 +5295,7 @@ def _start_turn(
     effective_task_id, turn_id = _reset_for_turn(agent, stream_callback, task_id)
 
     # Log conversation turn start for debugging/observability
-    _preview_text = _summarize_user_message_for_log(user_message)
+    _preview_text = "" if isolation.active() else _summarize_user_message_for_log(user_message)
     _msg_preview = (_preview_text[:80] + "...") if len(_preview_text) > 80 else _preview_text
     _msg_preview = _msg_preview.replace("\n", " ")
     logger.info(

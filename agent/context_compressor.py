@@ -21,7 +21,7 @@ import json
 import logging
 import re
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 from agent.auxiliary_client import call_llm, _is_connection_error
 from agent.context_engine import ContextEngine
@@ -587,6 +587,10 @@ class ContextCompressor(ContextEngine):
         self.max_summary_tokens = min(
             int(context_length * 0.05), _SUMMARY_TOKENS_CEILING,
         )
+
+    # When set, summary calls go through it, so that they are counted and can
+    # be stopped: ``model_gate(request, send) -> response``.
+    model_gate: Optional[Callable[[Dict[str, Any], Callable[[], Any]], Any]] = None
 
     def __init__(
         self,
@@ -1464,7 +1468,10 @@ The user has requested that this compaction PRIORITISE preserving all informatio
             }
             if self.summary_model:
                 call_kwargs["model"] = self.summary_model
-            response = call_llm(**call_kwargs)
+            if self.model_gate is not None:
+                response = self.model_gate(call_kwargs, lambda: call_llm(**call_kwargs))
+            else:
+                response = call_llm(**call_kwargs)
             content = response.choices[0].message.content
             # Handle cases where content is not a string (e.g., dict from llama.cpp)
             if not isinstance(content, str):

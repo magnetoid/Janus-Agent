@@ -50,6 +50,9 @@ def is_fencing_enabled() -> bool:
     ``tools/url_safety.py``).
     """
     global _fencing_resolved, _cached_fencing_enabled
+    from agent import isolation
+    if isolation.active():
+        return True
     if _fencing_resolved:
         return _cached_fencing_enabled
 
