@@ -300,6 +300,8 @@ class ToolRegistry:
                 max_result_size_chars=max_result_size_chars,
                 dynamic_schema_overrides=dynamic_schema_overrides,
             )
+            if existing:
+                self._release_check(existing)
             if check_fn and toolset not in self._toolset_checks:
                 self._toolset_checks[toolset] = check_fn
             self._generation += 1
@@ -342,19 +344,22 @@ class ToolRegistry:
                 return False
             self.deregister(entry.name)
             # deregister() drops a toolset's check only with its last tool.
-            # If the check was this entry's, hand it to a remaining tool.
-            if entry.check_fn and self._toolset_checks.get(entry.toolset) is entry.check_fn:
-                self._toolset_checks.pop(entry.toolset, None)
-                for other in self._tools.values():
-                    if other.toolset == entry.toolset and other.check_fn:
-                        self._toolset_checks[entry.toolset] = other.check_fn
-                        break
+            self._release_check(entry)
             if restore is not None:
                 self._tools[restore.name] = restore
                 if restore.check_fn and restore.toolset not in self._toolset_checks:
                     self._toolset_checks[restore.toolset] = restore.check_fn
                 self._generation += 1
             return True
+
+    def _release_check(self, entry: ToolEntry) -> None:
+        """If a toolset's check was *entry*'s, hand it to a remaining tool."""
+        if entry.check_fn and self._toolset_checks.get(entry.toolset) is entry.check_fn:
+            self._toolset_checks.pop(entry.toolset, None)
+            for other in self._tools.values():
+                if other.toolset == entry.toolset and other.check_fn:
+                    self._toolset_checks[entry.toolset] = other.check_fn
+                    break
 
     # ------------------------------------------------------------------
     # Schema retrieval
