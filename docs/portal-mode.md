@@ -150,8 +150,9 @@ Errors look like `{"error": {"code": "...", "message": "..."}}`:
 | 502 | `model_error`, `run_failed` |
 | 503 | `server_busy`, `server_stopping` |
 
-Tokens are counted for every model call, also when the call is dropped or
-summarises a long conversation. When the model does not report its use, Janus
+Tokens are counted for every model call, also when the call is dropped, breaks
+off and is sent again, or summarises a long conversation. A call that the model
+refused, or that never reached it, costs nothing. When the model does not report its use, Janus
 counts an estimate: one token for four characters.
 
 A run read through `/v1/runs/{id}` carries the same codes in its `error` field.

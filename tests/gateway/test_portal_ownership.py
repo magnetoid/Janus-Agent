@@ -328,3 +328,21 @@ async def test_no_run_starts_while_the_server_stops(world):
     world.server.runs.stop_all("server_stopping")
     status, refused = await world.alice("POST", "/v1/responses", {"input": "a"})
     assert (status, refused["error"]["code"]) == (503, "server_stopping")
+
+
+@pytest.mark.asyncio
+async def test_an_abandoned_run_that_acted_is_not_repeated_by_a_retry(world):
+    """An Idempotency-Key is there so that an action is not done twice."""
+    world.engine.go.clear()
+    body = {"messages": [{"role": "user", "content": "a"}], "stream": True}
+    headers = {"Authorization": f"Bearer {API_KEY}", PASS_HEADER: SIGNER.issue(*WHO["alice"]), "Idempotency-Key": "k"}
+    first = await world.client.post("/v1/chat/completions", json=body, headers=headers)
+    world.engine.runs[0].acted = True
+    first.close()
+    for _ in range(40):
+        if world.engine.runs[0].stop_reason:
+            break
+        world.engine.runs[0].emit("message.delta", delta="more")
+        await asyncio.sleep(0.05)
+    second = await world.client.post("/v1/chat/completions", json=body, headers=headers)
+    assert "The run was stopped." in (await second.read()).decode() and len(world.engine.runs) == 1

@@ -19404,7 +19404,9 @@ async def start_gateway(config: Optional[GatewayConfig] = None, replace: bool = 
     try:
         portal_config = load_portal_config()
     except PortalConfigError as exc:
+        from gateway.status import write_runtime_status
         logger.error("Refusing to start: %s", exc)
+        write_runtime_status(gateway_state="startup_failed", exit_reason=str(exc))
         return False
     if portal_config is not None:
         from gateway.portal import serve as portal_serve

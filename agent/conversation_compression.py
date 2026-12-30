@@ -668,6 +668,12 @@ def _compress_locked(
         # focus_topic / force — fall back to calling without them.
         compressed = agent.context_compressor.compress(messages, current_tokens=approx_tokens)
 
+    # Portal mode: a run that ends during the summary has no summary. Its
+    # conversation must stay whole for the next turn.
+    gate = getattr(agent, "tool_gate", None)
+    if gate is not None and gate.ending():
+        return messages, _current_system_prompt(agent, system_message)
+
     # If compression aborted (aux LLM failed to produce a usable summary)
     # the compressor returns the input messages unchanged.  Surface the
     # error to the user, skip the session-rotation work entirely (no

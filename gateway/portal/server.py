@@ -12,6 +12,7 @@ import hashlib
 import hmac
 import json
 import logging
+import threading
 import time
 from typing import Any, Callable, Optional
 
@@ -20,7 +21,7 @@ from aiohttp import web
 from gateway.portal.audit import AuditLog, log_failure
 from gateway.portal.config import PortalConfig
 from gateway.portal.passes import PassError, PassVerifier, UserPass
-from gateway.portal.runs import Outcome, Run, RunRegistry
+from gateway.portal.runs import Outcome, Run, RunRegistry, whole_characters
 from gateway.portal.store import PortalStore
 
 logger = logging.getLogger(__name__)
@@ -82,6 +83,7 @@ class PortalServer:
         self.store = store
         self._audit = audit
         self.runs = RunRegistry(engine, self._account_for, log_failure)
+        self._counting = threading.Lock()
         self._api_key = api_key.encode()
         self._verifier = PassVerifier(config.passes)
         self.app = web.Application(middlewares=[self._guard], client_max_size=_MAX_BODY_BYTES)
@@ -264,12 +266,15 @@ class PortalServer:
             raise _busy()
 
     def _over_daily_limit(self, owner: Any) -> bool:
-        used = self.store.tokens_today(owner) + self.runs.tokens_in_progress(owner)
+        with self._counting:
+            used = self.store.tokens_today(owner) + self.runs.tokens_in_progress(owner)
         return used >= self.config.limits.tokens_per_user_per_day
 
     def _account_for(self, run: Run, outcome: Outcome) -> None:
         self._audit.run(run, outcome)
-        self.store.add_tokens(run.owner, outcome.usage.get("total_tokens", 0))
+        with self._counting:  # they move from the run to the day in one step
+            self.store.add_tokens(run.owner, outcome.usage.get("total_tokens", 0))
+            run.tokens = 0
 
     # -- responses --------------------------------------------------------
 
@@ -393,7 +398,7 @@ def _number(request: web.Request, name: str, default: int, highest: int) -> int:
 async def _body(request: web.Request, *allowed: str) -> dict[str, Any]:
     """The JSON object in a request. With ``allowed``, no other fields."""
     try:
-        body = _whole_characters(json.loads(await request.text() or "{}"))
+        body = whole_characters(json.loads(await request.text() or "{}"))
     except (ValueError, RecursionError, LookupError):
         raise bad_request("The body must be JSON.") from None
     if not isinstance(body, dict):
@@ -402,17 +407,6 @@ async def _body(request: web.Request, *allowed: str) -> dict[str, Any]:
     if unknown:
         raise bad_request(f"Only these fields are accepted here: {', '.join(allowed)}.")
     return body
-
-
-def _whole_characters(value: Any) -> Any:
-    """Replace halves of characters, such as a cut emoji, that can't be stored."""
-    if isinstance(value, str):
-        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
-    if isinstance(value, list):
-        return [_whole_characters(item) for item in value]
-    if isinstance(value, dict):
-        return {_whole_characters(key): _whole_characters(item) for key, item in value.items()}
-    return value
 
 
 def _string(body: dict[str, Any], key: str) -> str:

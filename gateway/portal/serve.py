@@ -108,26 +108,34 @@ async def run(config: PortalConfig) -> bool:
     sys.stdout = open(os.devnull, "w", encoding="utf-8")  # the agent prints; journals keep it
     home = get_janus_home()
     audit = AuditLog(home / "logs" / "portal-audit.jsonl")
+
+    if not acquire_gateway_runtime_lock():
+        logger.error("Another gateway already runs in this profile.")
+        return False
+    atexit.register(release_gateway_runtime_lock)
+
+    def refused(reason: str) -> bool:
+        write_runtime_status(gateway_state="startup_failed", exit_reason=reason)
+        release_gateway_runtime_lock()
+        return False
+
+    write_runtime_status(gateway_state="starting", exit_reason=None)
     try:
         check_ready(config, api_key, _enabled_platforms())
         runtime_settings()
         engine = await asyncio.to_thread(PortalEngine, config, audit)
     except PortalConfigError as exc:
         logger.error("Portal mode refuses to start: %s", exc)
-        return False
+        return refused(str(exc))
     except Exception as exc:
         log_failure("start", exc)
-        return False
+        return refused(type(exc).__name__)
 
-    if not acquire_gateway_runtime_lock():
-        logger.error("Another gateway already runs in this profile.")
-        return False
-    atexit.register(release_gateway_runtime_lock)
     try:
         write_pid_file()
     except FileExistsError:
         logger.error("Another gateway already runs in this profile.")
-        return False
+        return refused("another gateway wrote its process id first")
     atexit.register(remove_pid_file)
 
     store = PortalStore(home / "portal.db")
@@ -135,6 +143,7 @@ async def run(config: PortalConfig) -> bool:
     runner = _Runner(server.app, access_log=None)
     stopped = asyncio.Event()
     restart = False
+    ended = {"gateway_state": "stopped"}
 
     def stop(for_restart: bool) -> None:
         nonlocal restart
@@ -158,6 +167,7 @@ async def run(config: PortalConfig) -> bool:
         await stopped.wait()
     except OSError as exc:
         logger.error("Portal server cannot listen on %s:%d: %s", config.host, config.port, type(exc).__name__)
+        ended = {"gateway_state": "startup_failed", "exit_reason": f"cannot listen on port {config.port}"}
         return False
     finally:
         server.runs.stop_all("server_stopping")
@@ -167,7 +177,7 @@ async def run(config: PortalConfig) -> bool:
             await asyncio.sleep(0.1)
         await runner.cleanup()
         store.close()
-        write_runtime_status(gateway_state="stopped")
+        write_runtime_status(**ended)
         remove_pid_file()
         release_gateway_runtime_lock()
     if restart:

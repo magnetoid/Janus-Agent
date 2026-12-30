@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import threading
 
 import pytest
 import pytest_asyncio
@@ -164,3 +165,28 @@ async def test_the_daily_limit_counts_runs_in_progress(serve):
     assert engine.runs[0].over_daily_limit()
     assert (await alice("POST", "/v1/runs", {"input": "b"}))[1]["error"]["code"] == "daily_token_limit"
     assert (await bob("POST", "/v1/runs", {"input": "b"}))[0] == 202
+
+
+@pytest.mark.asyncio
+async def test_tokens_are_never_counted_twice(serve):
+    """Not even at the moment a run ends and they move to the daily total."""
+    engine, server, alice, _ = await serve(tokens_per_user_per_day=100)
+    engine.go.clear()
+    real, seen = server.store.add_tokens, []
+
+    def add_and_look(owner, tokens):
+        real(owner, 60)
+        looking = threading.Thread(target=lambda: seen.append(server._over_daily_limit(owner)))
+        looking.start()
+        looking.join(0.3)
+    server.store.add_tokens = add_and_look
+    _, run = await alice("POST", "/v1/runs", {"input": "a"})
+    await _wait_status(alice, run["run_id"], "running")
+    engine.runs[0].tokens = 60
+    engine.go.set()
+    await _wait_status(alice, run["run_id"], "completed")
+    for _ in range(100):
+        if seen:
+            break
+        await asyncio.sleep(0.02)
+    assert seen == [False]

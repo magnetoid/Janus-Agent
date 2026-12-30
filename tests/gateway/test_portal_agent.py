@@ -371,3 +371,64 @@ def test_a_fallback_with_its_own_tools_stops_the_start(start, sections):
     path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text(encoding="utf-8")), **sections}), encoding="utf-8")
     with pytest.raises(PortalConfigError, match="copilot-acp"):
         runtime_settings()
+
+
+def test_a_run_that_stops_while_it_compresses_keeps_the_conversation(start, make_run):
+    world, engine = start(lambda messages, tools: "x" if tools else time.sleep(8) or "summary",
+                          limits={"tokens_per_run": 10_000_000, "run_seconds": 2})
+    history = _long_history()
+    outcome = engine(make_run("And now?", history=history))
+    assert outcome.error["code"] == "run_time_limit"
+    assert [m["content"] for m in outcome.messages[:len(history)]] == [m["content"] for m in history]
+
+
+def test_an_answer_on_the_last_step_is_an_answer(start, make_run):
+    world, engine = start(ask_then_answer())
+    _set_config(agent={"max_turns": 2})
+    outcome = engine(make_run("x"))
+    assert outcome.status == "completed" and "order A-1 of alice" in outcome.output
+
+
+def test_half_an_emoji_in_the_answer_can_be_saved(start, make_run):
+    world, engine = start(lambda messages, tools: "half \ud83d emoji")
+    outcome = engine(make_run("x"))
+    assert outcome.status == "completed"
+    (outcome.output + str([m["content"] for m in outcome.messages])).encode("utf-8")
+
+
+@pytest.mark.parametrize("delta", [
+    {"reasoning_content": "thinking " * 500},
+    {"tool_calls": [{"index": 0, "id": "c", "type": "function",
+                     "function": {"name": "list_orders", "arguments": '{"user": "' + "x" * 4000}}]},
+])
+def test_calls_that_break_off_count_each_time(start, make_run, monkeypatch, delta):
+    monkeypatch.setattr("agent.conversation_loop.jittered_backoff", lambda *a, **k: 0.01)
+    world, engine = start(lambda messages, tools: "never", break_off_after=delta,
+                          limits={"tokens_per_run": 10_000_000})
+    usage = engine(make_run(_words(4000))).usage
+    assert len(world.model_requests) > 1
+    assert usage["total_tokens"] > 5000 * len(world.model_requests)
+
+
+def test_a_tool_call_marks_the_run_as_one_that_acted(start, make_run):
+    world, engine = start(ask_then_answer())
+    run = make_run("x")
+    assert not run.acted
+    engine(run)
+    assert run.acted
+
+
+@pytest.mark.parametrize("sections", [
+    {"fallback_providers": [{"provider": "github-copilot-acp", "model": "m"}]},
+    {"auxiliary": {"compression": {"provider": "copilot-acp-agent"}}},
+    {"fallback_providers": [{"provider": "custom:loc", "model": "m"}],
+     "custom_providers": [{"name": "loc", "base_url": "acp://copilot"}]},
+])
+def test_other_names_of_a_local_program_stop_the_start(start, sections):
+    from gateway.portal.agent import runtime_settings
+    start(ask_then_answer())
+    _set_config(**{k: v for k, v in sections.items() if isinstance(v, dict)})
+    path = get_janus_home() / "config.yaml"
+    path.write_text(yaml.safe_dump({**yaml.safe_load(path.read_text(encoding="utf-8")), **sections}), encoding="utf-8")
+    with pytest.raises(PortalConfigError, match="tools of its own"):
+        runtime_settings()

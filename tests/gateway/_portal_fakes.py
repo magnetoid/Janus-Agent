@@ -41,6 +41,7 @@ class FakeWorld:
         self.broken_status = 0
         self.answer_with_sse = False
         self.report_usage = True
+        self.break_off_after: dict | None = None  # send this delta, then drop the connection
         self.refuse_with: Callable[[Any], str] | None = None
         self.before_answer: Callable[[str], Any] = lambda user: None
         self._ready = threading.Event()
@@ -101,6 +102,15 @@ class FakeWorld:
         if not body.get("stream"):
             return web.json_response({**base, "object": "chat.completion", **usage,
                                       "choices": [{"index": 0, "message": message, "finish_reason": finish}]})
+        if self.break_off_after:
+            response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
+            await response.prepare(request)
+            piece = {**base, "object": "chat.completion.chunk",
+                     "choices": [{"index": 0, "delta": self.break_off_after, "finish_reason": None}]}
+            await response.write(f"data: {json.dumps(piece)}\n\n".encode())
+            await asyncio.sleep(0.05)
+            request.transport.abort()
+            return response
         chunks = [{"choices": [{"index": 0, "delta": message, "finish_reason": None}]},
                   {"choices": [{"index": 0, "delta": {}, "finish_reason": finish}]}, {"choices": [], **usage}]
         text = "".join(f"data: {json.dumps({**base, 'object': 'chat.completion.chunk', **c})}\n\n" for c in chunks)

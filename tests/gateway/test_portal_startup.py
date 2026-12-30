@@ -120,3 +120,25 @@ def test_model_provider_plugins_are_refused(portal_config):
     (folder / "__init__.py").write_text("", encoding="utf-8")
     with pytest.raises(PortalConfigError, match="mine"):
         serve.check_ready(portal_config, API_KEY, {})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("problem", ["weak key", "bad section"])
+async def test_a_refused_start_is_not_left_as_running(write_config, no_full_gateway, monkeypatch, problem):
+    """A supervisor starts again what was running when it died."""
+    from gateway.status import read_runtime_status, write_runtime_status
+
+    data = write_config()
+    if problem == "bad section":
+        data["portal"].pop("mcp")
+        (get_janus_home() / "config.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
+    monkeypatch.setenv("API_SERVER_KEY", "short")
+    monkeypatch.setattr("sys.stdout", __import__("sys").stdout)
+    write_runtime_status(gateway_state="running")
+    try:
+        assert await no_full_gateway.start_gateway(verbosity=None) is False
+    finally:
+        from agent import isolation
+        isolation.disable()
+    status = read_runtime_status()
+    assert status["gateway_state"] == "startup_failed" and status["exit_reason"]

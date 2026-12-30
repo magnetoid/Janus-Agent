@@ -1611,8 +1611,15 @@ class _StreamCall:
         self.first_delta()
         self.agent._fire_tool_gen_started(name)
 
+    def count(self, chunk: Any) -> None:
+        """Portal mode counts what arrives, for calls that never finish."""
+        gate = getattr(self.agent, "tool_gate", None)
+        if gate is not None:
+            gate.arrived(self.agent, chunk)
+
     def chunk_arrived(self, chunk: Any) -> None:
         """Note that data is flowing, so the stale detector leaves the stream alone."""
+        self.count(chunk)
         self.last_chunk_at = time.time()
         self.agent._touch_activity("receiving stream response")
         # Best-effort — failures are swallowed so the streaming hot path is
@@ -1635,6 +1642,10 @@ def _stream_bedrock(call: _StreamCall) -> Any:
     """Bedrock Converse uses boto3's converse_stream() with real-time delta
     callbacks — same UX as Anthropic and chat_completions streaming."""
     agent, api_kwargs = call.agent, call.api_kwargs
+
+    def _interrupted() -> bool:  # asked once per event
+        call.count(None)
+        return agent._interrupt_requested
 
     def _worker():
         try:
@@ -1660,7 +1671,7 @@ def _stream_bedrock(call: _StreamCall) -> Any:
                 on_text_delta=call.text if agent._has_stream_consumers() else None,
                 on_tool_start=call.tool_started,
                 on_reasoning_delta=call.reasoning if agent.reasoning_callback or agent.stream_delta_callback else None,
-                on_interrupt_check=lambda: agent._interrupt_requested,
+                on_interrupt_check=_interrupted,
             )
         except Exception as e:
             call.error = e
@@ -2144,6 +2155,9 @@ def _run_stream(call: _StreamCall) -> None:
                 # an interrupt noticed here before the waiting thread sees it.
                 call.error = InterruptedError("Agent interrupted before stream retry")
                 return
+            gate = getattr(agent, "tool_gate", None)
+            if gate is not None and attempt > 1:
+                gate.asks_again(agent)
             try:
                 if agent.api_mode == "anthropic_messages":
                     agent._try_refresh_anthropic_client_credentials()

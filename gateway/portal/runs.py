@@ -44,6 +44,7 @@ class Run:
         self.hidden = False  # its session was deleted
         self.tokens = 0  # used so far
         self.over_daily_limit: Callable[[], bool] = lambda: False
+        self.acted = False  # a tool was called
         self.listeners = 0  # requests that wait for the answer
         self._on_stop: Optional[Callable[[], None]] = None
         self._lock = threading.Lock()
@@ -132,6 +133,17 @@ class Run:
         return self.outcome
 
 
+def whole_characters(value: Any) -> Any:
+    """Replace halves of characters, such as a cut emoji, that can't be stored."""
+    if isinstance(value, str):
+        return value.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
+    if isinstance(value, list):
+        return [whole_characters(item) for item in value]
+    if isinstance(value, dict):
+        return {whole_characters(key): whole_characters(item) for key, item in value.items()}
+    return value
+
+
 def _failed() -> Outcome:
     return Outcome("failed", error={"code": "run_failed", "message": "The run failed."})
 
@@ -213,8 +225,10 @@ class RunRegistry:
     def recall(self, owner: Owner, route: str, key: str) -> Optional[tuple[str, Run]]:
         """The fingerprint and run that this person's key was used for."""
         found = self._keys.get((owner, route, key))
-        if found is None or found[1].hidden or found[1].stop_reason == "abandoned":
+        if found is None or found[1].hidden:
             return None
+        if found[1].stop_reason == "abandoned" and not found[1].acted:
+            return None  # nobody got its answer, and it did nothing yet
         return found
 
     def remember(self, owner: Owner, route: str, key: str, fingerprint: str, run: Run) -> None:

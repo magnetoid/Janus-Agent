@@ -16,7 +16,7 @@ from agent.usage_pricing import normalize_usage
 from gateway.portal.audit import AuditLog, log_failure
 from gateway.portal.config import PortalConfig, PortalConfigError
 from gateway.portal.mcp_client import PortalCallError, PortalClient
-from gateway.portal.runs import Outcome, Run
+from gateway.portal.runs import Outcome, Run, whole_characters
 
 DEFAULT_INSTRUCTIONS = """\
 You are an assistant inside a web portal. You help one signed-in person.
@@ -38,24 +38,57 @@ _STOPS = {
 
 
 class _ModelCall:
-    """The tokens of one model call: an estimate until the model reports them."""
+    """The tokens of one model call and its reconnects. An estimate until the
+    model reports them, which it does only at the end."""
 
     def __init__(self, request: dict[str, Any]) -> None:
-        self.input = len(json.dumps(request, default=str, ensure_ascii=False)) // 4
-        self.output = 0
-        self.total: Optional[int] = None
+        self._asked = len(json.dumps(request, default=str, ensure_ascii=False)) // 4
+        self._earlier_input = self._earlier_output = 0  # of attempts that broke off
+        self._arrived = False
+        self._heard = 0  # characters
+        self.input, self.output, self.total = self._asked, 0, self._asked
 
-    def heard(self, text: str) -> None:
-        self.output += max(1, len(text) // 4)
+    def arrived(self, chunk: Any) -> None:
+        self._arrived = True
+        self._heard += _said(chunk)
+        self._set(self._asked, self._heard // 4)
+
+    def again(self) -> None:
+        """The attempt broke off and the next begins."""
+        self.failed()
+        self._earlier_input, self._earlier_output = self.input, self.output
+        self._arrived, self._heard = False, 0
+        self._set(self._asked, 0)
+
+    def failed(self) -> None:
+        if not self._arrived:  # refused or never reached: nothing was used
+            self._set(0, 0)
 
     def finish(self, response: Any, provider: str, api_mode: str) -> None:
         reported = getattr(response, "usage", None)
         usage = normalize_usage(reported, provider=provider, api_mode=api_mode) if reported else None
         if usage is not None and usage.total_tokens:
-            self.input, self.output, self.total = usage.prompt_tokens, usage.output_tokens, usage.total_tokens
+            self._set(usage.prompt_tokens, usage.output_tokens, usage.total_tokens)
         else:
             answer = getattr(response, "choices", None) or getattr(response, "output", None) or ""
-            self.output = max(self.output, len(str(answer)) // 4)
+            self._set(self._asked, max(self._heard, len(str(answer))) // 4)
+
+    def _set(self, given: int, answered: int, total: Optional[int] = None) -> None:
+        self.input, self.output = self._earlier_input + given, self._earlier_output + answered
+        self.total = self._earlier_input + self._earlier_output + (given + answered if total is None else total)
+
+
+def _said(chunk: Any) -> int:
+    """Characters of answer, reasoning and tool arguments in a piece of a stream."""
+    parts: list[Any] = []
+    for choice in getattr(chunk, "choices", None) or ():
+        delta = getattr(choice, "delta", None)
+        parts += [getattr(delta, name, None) for name in ("content", "reasoning_content", "reasoning")]
+        parts += [getattr(getattr(tool, "function", None), "arguments", None)
+                  for tool in getattr(delta, "tool_calls", None) or ()]
+    delta = getattr(chunk, "delta", None)
+    parts += [delta, *(getattr(delta, name, None) for name in ("text", "thinking", "partial_json"))]
+    return sum(len(part) for part in parts if isinstance(part, str))
 
 
 class ToolGate:
@@ -72,7 +105,7 @@ class ToolGate:
         self._audit = audit
         self._agents: list[Any] = []
         self._model_calls: list[_ModelCall] = []
-        self._speaking: Optional[_ModelCall] = None
+        self._current: dict[int, _ModelCall] = {}  # by agent
         self._lock = threading.Lock()
         self.approval: Optional[dict[str, Any]] = None
         self._timers = [
@@ -103,13 +136,12 @@ class ToolGate:
         call = _ModelCall(request)
         with self._lock:
             self._model_calls.append(call)
-            self._speaking = call
+            self._current[id(agent)] = call
         try:
             response = send()
         except BaseException:
-            if self._run.stop_reason is None and not call.output:
-                with self._lock:  # refused or never reached: nothing was used
-                    self._model_calls.remove(call)
+            if self._run.stop_reason is None:  # else it was dropped, and may well go on
+                call.failed()
             raise
         finally:
             self._run.tokens = self.usage()["total_tokens"]
@@ -142,10 +174,20 @@ class ToolGate:
 
         return self.ask(agent, request, wait_for_answer)
 
-    def heard(self, text: str) -> None:
-        """A piece of the answer that is being given."""
-        if self._speaking is not None:
-            self._speaking.heard(text)
+    def arrived(self, agent: Any, chunk: Any) -> None:
+        """A piece of the answer that this agent's model is giving."""
+        call = self._current.get(id(agent))
+        if call is not None:
+            call.arrived(chunk)
+
+    def asks_again(self, agent: Any) -> None:
+        """The connection broke off, and the same request is sent once more."""
+        call = self._current.get(id(agent))
+        if call is not None:
+            call.again()
+
+    def ending(self) -> bool:
+        return self._run.stop_reason is not None
 
     def refused(self) -> None:
         """The model asked for a tool that isn't there. Its name is not logged:
@@ -168,6 +210,12 @@ class ToolGate:
             given = None
         if not isinstance(given, dict):
             return "The arguments must be a JSON object."
+
+        # From here on a retry with the same Idempotency-Key may not start over.
+        # Marked before the last look at the stop, so that no moment is missed.
+        self._run.acted = True
+        if self._run.stop_reason is not None:
+            return _NOT_RUN
 
         self._run.emit("tool.started", tool=name)
         started, outcome = time.monotonic(), "ok"
@@ -196,7 +244,7 @@ class ToolGate:
             calls = list(self._model_calls)
         return {"input_tokens": sum(call.input for call in calls),
                 "output_tokens": sum(call.output for call in calls),
-                "total_tokens": sum(call.input + call.output if call.total is None else call.total for call in calls)}
+                "total_tokens": sum(call.total for call in calls)}
 
     def close(self) -> None:
         for timer in self._timers:
@@ -222,7 +270,7 @@ class ToolGate:
             agent.interrupt()
 
     def _clean(self, approval: dict[str, Any]) -> dict[str, Any]:
-        return json.loads(self._run.user_pass.scrub(json.dumps(approval)))
+        return whole_characters(json.loads(self._run.user_pass.scrub(json.dumps(approval))))
 
 
 def runtime_settings() -> dict[str, Any]:
@@ -242,12 +290,13 @@ def _refuse_local_programs() -> None:
     """A model that is a program on this computer brings its own tools."""
     from janus_cli.auth import PROVIDER_REGISTRY
     from janus_cli.config import load_config
+    from janus_cli.models import normalize_provider
 
     programs = {name for name, known in PROVIDER_REGISTRY.items() if known.auth_type == "external_process"}
 
     def look(settings: Any) -> None:
         if isinstance(settings, dict):
-            name = str(settings.get("provider") or "").strip().lower()
+            name = normalize_provider(str(settings.get("provider") or ""))
             address = str(settings.get("base_url") or "").lower()
             if name in programs or address.startswith("acp"):
                 raise PortalConfigError(f"the provider {name or address} has tools of its own; "
@@ -256,7 +305,8 @@ def _refuse_local_programs() -> None:
             look(item)
 
     config = load_config()
-    look([config.get(key) for key in ("model", "fallback_providers", "fallback_model", "fallback", "auxiliary")])
+    look([config.get(key) for key in (
+        "model", "fallback_providers", "fallback_model", "fallback", "auxiliary", "custom_providers", "providers")])
 
 
 class PortalEngine:
@@ -287,7 +337,6 @@ class PortalEngine:
 
         def on_text(text: Optional[str]) -> None:
             if text:
-                gate.heard(text)
                 run.emit("message.delta", delta=text)
 
         agent = AIAgent(
@@ -331,8 +380,10 @@ def _discover(config: PortalConfig) -> list[dict[str, Any]]:
 
 def _outcome(run: Run, gate: ToolGate, result: dict[str, Any]) -> Outcome:
     usage, reason = gate.usage(), run.stop_reason
-    finished = result.get("completed") and not result.get("interrupted")
-    output = run.user_pass.scrub(result.get("final_response") or "") if finished else ""
+    # The loop does not call an answer on the last allowed step "completed".
+    answered = result.get("completed") or str(result.get("turn_exit_reason")).startswith("text_response")
+    finished = answered and not result.get("interrupted") and not result.get("failed")
+    output = whole_characters(run.user_pass.scrub(result.get("final_response") or "")) if finished else ""
     messages = [_plain(message) for message in result.get("messages") or [] if message.get("role") != "system"]
 
     if finished and reason != "waiting_for_approval":
@@ -361,4 +412,5 @@ _KEPT = ("role", "content", "tool_calls", "tool_call_id", "name", "reasoning", "
 
 def _plain(message: dict[str, Any]) -> dict[str, Any]:
     """What the next turn needs of a message, as plain JSON."""
-    return json.loads(json.dumps({key: message[key] for key in _KEPT if message.get(key) is not None}, default=str))
+    return whole_characters(json.loads(json.dumps(
+        {key: message[key] for key in _KEPT if message.get(key) is not None}, default=str)))

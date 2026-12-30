@@ -245,10 +245,12 @@ def _parse_limits(reader: _Reader) -> LimitSettings:
     return LimitSettings(**{name: reader.number(name, getattr(defaults, name)) for name in names})
 
 
-_NAMES = frozenset({"portal", "portal_mode", "portal-mode", "portalmode"})
+_NAMES = frozenset({"portal", "portal_mode", "portal-mode", "portalmode", "portal.enabled"})
 _SERVER_PARENTS = frozenset({"gateway", "platforms", "api_server", "extra"})
-# The name as a key, in a file that cannot be parsed. Comments don't match.
-_MENTION = re.compile(r"(?:^|[{,\-])[ \t\ufeff]*['\"]?portal(?:[_-]?mode)?['\"]?\s*:", re.IGNORECASE | re.MULTILINE)
+# The name as a key, in a file that cannot be parsed: at the top level, or anywhere.
+_KEY = r"(?:[?!]\S*[ \t]+)*['\"]?portal(?:[_-]?mode|\.enabled)?['\"]?\s*:"
+_AT_THE_TOP = re.compile(rf"^\ufeff?{_KEY}", re.IGNORECASE | re.MULTILINE)
+_ANYWHERE = re.compile(rf"(?:^|[{{,\-])[ \t\ufeff]*{_KEY}", re.IGNORECASE | re.MULTILINE)
 
 
 def _is_name(key: Any) -> bool:
@@ -263,11 +265,12 @@ def _strays(data: Any, parents: tuple[str, ...] = ()) -> Iterator[str]:
     elif isinstance(data, Mapping):
         for key, value in data.items():
             path = (*parents, str(key))
-            if _is_name(key) and path != ("portal",) and isinstance(value, Mapping):
+            if _is_name(key) and path != ("portal",):
                 # An MCP server may well be called "portal": elsewhere in the
                 # file the section must also look like one.
-                likely = _SERVER_PARENTS.issuperset(parents) or "pass" in value or "mcp" in value
-                if likely and value.get("enabled") is not False:
+                settings = value if isinstance(value, Mapping) else {"enabled": value}
+                likely = _SERVER_PARENTS.issuperset(parents) or "pass" in settings or "mcp" in settings
+                if likely and settings.get("enabled") is not False:
                     yield ".".join(path)
             yield from _strays(value, path)
 
@@ -284,6 +287,26 @@ def _repeated(node: Optional[yaml.Node], inside: bool = False) -> bool:
         return len(set(names)) != len(names) or any(_repeated(value, True) for _, value in node.value)
     ours = [value for key, value in node.value if _is_name(key.value)]
     return len(ours) > 1 or any(_repeated(value, True) for value in ours)
+
+
+def _may_ask(path: Path, raw: bytes) -> bool:
+    """Whether a file that cannot be parsed may ask for portal mode. The normal
+    loaders go on with the last copy that parsed, so that copy counts too."""
+    from janus_cli.config import _last_good_path
+
+    text = re.sub(r"(?m)^[ \t]*#.*$", "", raw.replace(b"\0", b"").decode("utf-8", "replace"))
+    if _AT_THE_TOP.search(text):
+        return True
+    copy = _last_good_path(path)
+    try:
+        if copy.is_file() and copy != path:
+            yaml.safe_load(copy.read_text(encoding="utf-8"))
+            return load_portal_config(copy) is not None
+    except PortalConfigError:
+        return True
+    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+        pass  # no usable copy: only this file can tell
+    return bool(_ANYWHERE.search(text))
 
 
 def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
@@ -308,10 +331,9 @@ def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
         data = yaml.safe_load(text)
         repeated = _repeated(yaml.compose(text, Loader=yaml.SafeLoader))
     except (UnicodeDecodeError, yaml.YAMLError, RecursionError):
-        # The normal loaders start with defaults here. So do we, unless the
-        # file mentions portal mode.
-        if _MENTION.search(raw.replace(b"\0", b"").decode("utf-8", "replace")):
-            raise PortalConfigError(f"{path} has a portal section but cannot be read as YAML in UTF-8") from None
+        if _may_ask(Path(path), raw):
+            raise PortalConfigError(f"{path} cannot be read as YAML in UTF-8, and it or its last good copy "
+                                    "may ask for portal mode") from None
         return None
     if repeated:
         raise PortalConfigError(f"{path} gives the portal section, or a setting in it, twice")
@@ -322,6 +344,8 @@ def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
         return None
     section = data.get("portal")
     if section is None:
+        if "portal" in data and not {"enabled", "pass", "mcp", "limits"}.isdisjoint(data):
+            raise PortalConfigError(f"the settings under portal: must be indented in {path}")
         return None
     if not isinstance(section, Mapping) or type(section.get("enabled")) is not bool:
         raise PortalConfigError("portal.enabled must be true or false")

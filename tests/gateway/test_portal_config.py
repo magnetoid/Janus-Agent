@@ -168,3 +168,42 @@ def test_undecodable_file_that_asks_for_portal_mode_is_an_error(tmp_path):
 def test_a_saved_config_has_no_portal_section_of_its_own():
     from janus_cli.config import DEFAULT_CONFIG
     assert "portal" not in DEFAULT_CONFIG
+
+
+def test_a_section_that_lost_its_indent_is_an_error(tmp_path, signer):
+    text = "portal:\n" + yaml.safe_dump(portal_section(tmp_path, signer))
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, text)
+
+
+@pytest.mark.parametrize("text", [
+    "portal_mode: true", "Portal: true", "portal.enabled: true", "gateway:\n  portal: true",
+])
+def test_a_misspelled_switch_is_an_error(tmp_path, text):
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, text)
+
+
+@pytest.mark.parametrize("text", ["portal_mode: false", "gateway:\n  portal: false"])
+def test_a_misspelled_switch_that_is_off_means_off(tmp_path, text):
+    assert _load(tmp_path, text) is None
+
+
+BROKEN = "model: {default: m"
+
+
+@pytest.mark.parametrize("broken", [
+    BROKEN, "? portal\n: {enabled: true}\nmodel: [x", "!!str portal:\n  enabled: true\nmodel: [x"])
+def test_a_broken_file_is_an_error_when_the_last_good_copy_asks_for_portal_mode(tmp_path, signer, broken):
+    """The normal loaders would go on with that copy."""
+    (tmp_path / "config.yaml.last-good").write_text(
+        yaml.safe_dump({"portal": portal_section(tmp_path, signer)}), encoding="utf-8")
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, broken)
+
+
+@pytest.mark.parametrize("broken", [
+    "mcp_servers:\n  portal: {url: x}\nmodel: [broken", "# modes: gateway, portal: later\nmodel: [broken", BROKEN])
+def test_a_broken_file_that_never_asked_for_portal_mode_means_off(tmp_path, broken):
+    (tmp_path / "config.yaml.last-good").write_text("mcp_servers:\n  portal: {url: x}\n", encoding="utf-8")
+    assert _load(tmp_path, broken) is None
