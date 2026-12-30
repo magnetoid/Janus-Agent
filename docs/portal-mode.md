@@ -77,8 +77,15 @@ portal:
     tokens_per_user_per_day: 1000000
 ```
 
-The model and its credentials are set as in any profile. Other sections of
-`config.yaml` are ignored in this mode.
+The model and its credentials are set as in any profile. A run may take as many
+steps as `agent.max_turns` says (90 by default); then it ends with `turn_limit`.
+
+Outside `portal:`, Janus reads only what concerns the model and the process:
+`model`, `providers`, `custom_providers`, `fallback*`, `auxiliary`,
+`compression`, `prompt_caching`, `bedrock`, `openrouter`, `model_catalog`,
+`credential_pool_strategies`, `secrets`, `network`, `logging`, `timezone`, and
+`max_turns`, `reasoning_effort` and `api_max_retries` under `agent`. Every other
+section of `config.yaml` is ignored in this mode.
 
 **4. Start it** with `janus gateway run`. Janus refuses to start when a setting
 is missing, unknown, given twice or unsafe, when the profile has cron jobs,
@@ -135,7 +142,11 @@ X-Janus-User-Pass: <user pass>
 - Messages are text only. Images, files and a `tools` field are refused.
 - Janus makes all ids. A request cannot choose one.
 - One run at a time per session.
-- `Idempotency-Key` works per person and route, while the process runs.
+- `Idempotency-Key` works per person and route, on routes that start a run,
+  until an hour after that run ended or until Janus restarts. After that the
+  same key starts a new run.
+- When the pass expires during a stream, the last event is an error with the
+  code `user_pass_expired`. The result can be read with a new pass.
 - A finished run can be read for an hour. Sessions and responses stay until
   they are deleted.
 

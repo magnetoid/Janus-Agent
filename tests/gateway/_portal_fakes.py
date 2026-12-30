@@ -41,6 +41,7 @@ class FakeWorld:
         self.broken_status = 0
         self.answer_with_sse = False
         self.report_usage = True
+        self.answer_text, self.answer_is_error = "", False  # what every tool says, instead of its own
         self.break_off_after: dict | None = None  # send this delta, then drop the connection
         self.refuse_with: Callable[[Any], str] | None = None
         self.before_answer: Callable[[str], Any] = lambda user: None
@@ -105,6 +106,10 @@ class FakeWorld:
         if self.break_off_after:
             response = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
             await response.prepare(request)
+            if "nothing" in self.break_off_after:
+                await asyncio.sleep(0.05)
+                request.transport.abort()
+                return response
             piece = {**base, "object": "chat.completion.chunk",
                      "choices": [{"index": 0, "delta": self.break_off_after, "finish_reason": None}]}
             await response.write(f"data: {json.dumps(piece)}\n\n".encode())
@@ -164,6 +169,8 @@ class FakeWorld:
                 "approval_required": {"id": "appr-1", "summary": f"Cancel {arguments.get('id')}"}}}
         if name == "echo_headers":
             return {"content": [{"type": "text", "text": f"you sent {request.headers['Authorization']}"}]}
+        if self.answer_text:
+            return {"isError": self.answer_is_error, "content": [{"type": "text", "text": self.answer_text}]}
         if name == "fail":
             return {"isError": True, "content": [{"type": "text", "text": "No such order."}]}
         # Who asks is taken from the pass. What the model says about it is ignored.

@@ -356,20 +356,22 @@ class PortalServer:
         stream = await _open_stream(request)
         try:
             await stream.write(chunk({"role": "assistant"}))
-            sent = False
+            sent, expired = False, None
             async for event in _while_allowed(request, run):
                 if event is None:
                     await stream.write(b": keepalive\n\n")
                 elif event["event"] == "message.delta":
                     sent = True
                     await stream.write(chunk({"content": event["delta"]}))
-            outcome = run.outcome
+                elif event["event"] == "error":
+                    expired = event["error"]
+            outcome = None if expired else run.outcome
             if outcome is not None and _succeeded(outcome):
                 if outcome.output and not sent:
                     await stream.write(chunk({"content": outcome.output}))
                 await stream.write(chunk({}, "stop", usage=_openai_usage(outcome), **_approval(outcome)))
             else:
-                error = (outcome.error if outcome else None) or {"code": "stopped", "message": "The run was stopped."}
+                error = expired or (outcome.error if outcome else None) or {"code": "stopped", "message": "The run was stopped."}
                 await stream.write(chunk({}, "error", error=error))
             await stream.write(b"data: [DONE]\n\n")
         except (ConnectionError, asyncio.CancelledError):
@@ -500,10 +502,13 @@ async def _open_stream(request: web.Request) -> web.StreamResponse:
 
 
 async def _while_allowed(request: web.Request, run: Run) -> Any:
-    """The run's events, for as long as the reader's own pass holds."""
+    """The run's events, for as long as the reader's own pass holds. When it
+    no longer does, the last event says so, and nothing about the run."""
     expires_at = request[_USER_PASS].expires_at
     async for event in run.events():
         if time.time() >= expires_at:
+            yield {"event": "error", "error": {
+                "code": "user_pass_expired", "message": "The user pass expired. Sign in again."}}
             return
         yield event
 

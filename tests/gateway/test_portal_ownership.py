@@ -346,3 +346,22 @@ async def test_an_abandoned_run_that_acted_is_not_repeated_by_a_retry(world):
         await asyncio.sleep(0.05)
     second = await world.client.post("/v1/chat/completions", json=body, headers=headers)
     assert "The run was stopped." in (await second.read()).decode() and len(world.engine.runs) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path, body", [
+    ("/v1/chat/completions", {"messages": [{"role": "user", "content": "a"}], "stream": True}), ("events", None)])
+async def test_a_stream_says_that_the_pass_expired(world, path, body):
+    """The events that tell of the stop come after the expiry themselves."""
+    world.engine.go.clear()
+    headers = {"Authorization": f"Bearer {API_KEY}", PASS_HEADER: SIGNER.issue(*WHO["alice"], ttl=2)}
+    if body is None:
+        _, run = await world.alice("POST", "/v1/runs", {"input": "a"})
+        stream = await world.client.get(f"/v1/runs/{run['run_id']}/events", headers=headers)
+    else:
+        stream = await world.client.post(path, json=body, headers=headers)
+    await asyncio.sleep(2.2)
+    world.engine.runs[0].emit("message.delta", delta="SECRET-AFTER-EXPIRY")
+    world.engine.runs[0].stop("user_pass_expired")
+    text = (await asyncio.wait_for(stream.read(), 10)).decode()
+    assert "user_pass_expired" in text and "SECRET-AFTER-EXPIRY" not in text

@@ -44,27 +44,38 @@ class _ModelCall:
     def __init__(self, request: dict[str, Any]) -> None:
         self._asked = len(json.dumps(request, default=str, ensure_ascii=False)) // 4
         self._earlier_input = self._earlier_output = 0  # of attempts that broke off
-        self._arrived = False
+        self._accepted = False
+        self._finished = False
         self._heard = 0  # characters
         self.input, self.output, self.total = self._asked, 0, self._asked
 
+    def opened(self) -> None:
+        """The model took the request. It may work on it before it says a word."""
+        self._accepted = True
+
     def arrived(self, chunk: Any) -> None:
-        self._arrived = True
+        if self._finished:
+            return  # a stream that was given up, but goes on
         self._heard += _said(chunk)
+        # Some refuse only after the stream was opened.
+        self._accepted = bool(self._heard) or getattr(chunk, "type", None) not in ("error", "response.failed")
         self._set(self._asked, self._heard // 4)
 
     def again(self) -> None:
         """The attempt broke off and the next begins."""
+        if self._finished:
+            return
         self.failed()
         self._earlier_input, self._earlier_output = self.input, self.output
-        self._arrived, self._heard = False, 0
+        self._accepted, self._heard = False, 0
         self._set(self._asked, 0)
 
     def failed(self) -> None:
-        if not self._arrived:  # refused or never reached: nothing was used
+        if not self._accepted:  # refused or never reached: nothing was used
             self._set(0, 0)
 
     def finish(self, response: Any, provider: str, api_mode: str) -> None:
+        self._finished = True
         reported = getattr(response, "usage", None)
         usage = normalize_usage(reported, provider=provider, api_mode=api_mode) if reported else None
         if usage is not None and usage.total_tokens:
@@ -80,6 +91,12 @@ class _ModelCall:
 
 def _said(chunk: Any) -> int:
     """Characters of answer, reasoning and tool arguments in a piece of a stream."""
+    if isinstance(chunk, dict):  # Bedrock
+        delta = (chunk.get("contentBlockDelta") or {}).get("delta") or {}
+        inner = [delta.get(name) for name in ("toolUse", "reasoningContent")]
+        said = [delta.get("text"), *(part.get(name) for part in inner if isinstance(part, dict)
+                                     for name in ("input", "text"))]
+        return sum(len(part) for part in said if isinstance(part, str))
     parts: list[Any] = []
     for choice in getattr(chunk, "choices", None) or ():
         delta = getattr(choice, "delta", None)
@@ -174,17 +191,9 @@ class ToolGate:
 
         return self.ask(agent, request, wait_for_answer)
 
-    def arrived(self, agent: Any, chunk: Any) -> None:
-        """A piece of the answer that this agent's model is giving."""
-        call = self._current.get(id(agent))
-        if call is not None:
-            call.arrived(chunk)
-
-    def asks_again(self, agent: Any) -> None:
-        """The connection broke off, and the same request is sent once more."""
-        call = self._current.get(id(agent))
-        if call is not None:
-            call.again()
+    def counter(self, agent: Any) -> Optional[_ModelCall]:
+        """The call that this agent is making. A stream tells it what arrives."""
+        return self._current.get(id(agent))
 
     def ending(self) -> bool:
         return self._run.stop_reason is not None
@@ -236,7 +245,10 @@ class ToolGate:
         text = self._run.user_pass.scrub(text)
         if len(text) > _MAX_RESULT_CHARS:
             text = f"{text[:_MAX_RESULT_CHARS]}\n[The rest was cut off.]"
-        return fence_untrusted(text, "the portal") if outcome == "ok" else text or "The tool failed."
+        if outcome == "approval_required":
+            return text
+        # Errors as well: they often quote what somebody has written.
+        return fence_untrusted(text, "the portal") or ("" if outcome == "ok" else "The tool failed.")
 
     def usage(self) -> dict[str, int]:
         """Tokens of every model call of this run, by any of its agents."""

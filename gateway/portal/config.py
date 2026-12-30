@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Iterator, Mapping, Optional
@@ -247,10 +248,9 @@ def _parse_limits(reader: _Reader) -> LimitSettings:
 
 _NAMES = frozenset({"portal", "portal_mode", "portal-mode", "portalmode", "portal.enabled"})
 _SERVER_PARENTS = frozenset({"gateway", "platforms", "api_server", "extra"})
-# The name as a key, in a file that cannot be parsed: at the top level, or anywhere.
-_KEY = r"(?:[?!]\S*[ \t]+)*['\"]?portal(?:[_-]?mode|\.enabled)?['\"]?\s*:"
-_AT_THE_TOP = re.compile(rf"^\ufeff?{_KEY}", re.IGNORECASE | re.MULTILINE)
-_ANYWHERE = re.compile(rf"(?:^|[{{,\-])[ \t\ufeff]*{_KEY}", re.IGNORECASE | re.MULTILINE)
+# The name as a key, in a file that cannot be parsed.
+_MENTION = re.compile(r"(?:^|[{,\-])[ \t\ufeff]*(?:[?!]\S*[ \t]+)*['\"]?portal(?:[_-]?mode|\.enabled)?['\"]?\s*:",
+                      re.IGNORECASE | re.MULTILINE)
 
 
 def _is_name(key: Any) -> bool:
@@ -289,24 +289,33 @@ def _repeated(node: Optional[yaml.Node], inside: bool = False) -> bool:
     return len(ours) > 1 or any(_repeated(value, True) for value in ours)
 
 
+def _mentions(raw: bytes) -> Counter[str]:
+    """The lines that may hold the portal key, whatever is wrong with the file."""
+    text = raw.lstrip(b"\xff\xfe\xef\xbb\xbf").replace(b"\0", b"").decode("utf-8", "replace")
+    text = re.sub(r"(?m)^[ \t]*#.*$", "", text)
+    return Counter(text[text.rfind("\n", 0, found.end()) + 1:].partition("\n")[0].rstrip()
+                   for found in _MENTION.finditer(text))
+
+
 def _may_ask(path: Path, raw: bytes) -> bool:
     """Whether a file that cannot be parsed may ask for portal mode. The normal
     loaders go on with the last copy that parsed, so that copy counts too."""
     from janus_cli.config import _last_good_path
 
-    text = re.sub(r"(?m)^[ \t]*#.*$", "", raw.replace(b"\0", b"").decode("utf-8", "replace"))
-    if _AT_THE_TOP.search(text):
-        return True
+    known: Counter[str] = Counter()
     copy = _last_good_path(path)
     try:
         if copy.is_file() and copy != path:
-            yaml.safe_load(copy.read_text(encoding="utf-8"))
-            return load_portal_config(copy) is not None
+            good = copy.read_bytes()
+            yaml.safe_load(good.decode("utf-8"))
+            if load_portal_config(copy) is not None:
+                return True
+            known = _mentions(good)  # harmless there, such as an MCP server's name
     except PortalConfigError:
         return True
-    except (OSError, UnicodeDecodeError, yaml.YAMLError, RecursionError):
+    except Exception:
         pass  # no usable copy: only this file can tell
-    return bool(_ANYWHERE.search(text))
+    return bool(_mentions(raw) - known)
 
 
 def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
@@ -330,7 +339,7 @@ def load_portal_config(path: Optional[Path] = None) -> Optional[PortalConfig]:
         text = raw.decode("utf-8")
         data = yaml.safe_load(text)
         repeated = _repeated(yaml.compose(text, Loader=yaml.SafeLoader))
-    except (UnicodeDecodeError, yaml.YAMLError, RecursionError):
+    except Exception:  # as wide as the normal loaders: an impossible date is a ValueError
         if _may_ask(Path(path), raw):
             raise PortalConfigError(f"{path} cannot be read as YAML in UTF-8, and it or its last good copy "
                                     "may ask for portal mode") from None

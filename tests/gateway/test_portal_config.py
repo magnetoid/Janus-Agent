@@ -207,3 +207,27 @@ def test_a_broken_file_is_an_error_when_the_last_good_copy_asks_for_portal_mode(
 def test_a_broken_file_that_never_asked_for_portal_mode_means_off(tmp_path, broken):
     (tmp_path / "config.yaml.last-good").write_text("mcp_servers:\n  portal: {url: x}\n", encoding="utf-8")
     assert _load(tmp_path, broken) is None
+
+
+@pytest.mark.parametrize("broken", [
+    "model:\n  default: m\n portal:\n   enabled: true\n", "model:\n  default: m\n\tportal:\n   enabled: true\n",
+    "{portal: {enabled: true}, model: [x", " portal:\n   enabled: true\n  model: [x",
+    "mcp_servers:\n  portal: {url: x}\n portal:\n  enabled: true\n",
+])
+def test_an_old_copy_without_portal_does_not_overrule_the_broken_file(tmp_path, broken):
+    (tmp_path / "config.yaml.last-good").write_text("mcp_servers:\n  portal: {url: x}\n", encoding="utf-8")
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, broken)
+
+
+def test_an_impossible_date_does_not_stop_a_normal_gateway(tmp_path):
+    """PyYAML raises a plain ValueError for it."""
+    assert _load(tmp_path, "note: 2026-02-30\n") is None
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, "note: 2026-02-30\nportal:\n  enabled: true\n")
+
+
+@pytest.mark.parametrize("encoding", ["utf-16", "utf-16-le", "utf-16-be", "utf-8-sig"])
+def test_a_windows_file_that_starts_with_portal_is_an_error(tmp_path, encoding):
+    with pytest.raises(PortalConfigError):
+        _load(tmp_path, "portal:\n  enabled: true\n".encode(encoding))
