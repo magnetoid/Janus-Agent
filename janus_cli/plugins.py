@@ -350,10 +350,8 @@ class LoadedPlugin:
 
 _NO_LOCK = contextlib.nullcontext()
 
-# Ledger kinds whose tables ``discover_and_load(force=True)`` empties.
-_KINDS_A_RELOAD_CLEARS = frozenset({
-    "hook", "middleware", "command", "cli_command", "skill", "auxiliary_task", "context_engine",
-})
+# Ledger kinds that a reload swaps in one go at its end (see ``PluginManager._load_all``).
+_CALLBACK_KINDS = ("hook", "middleware")
 
 
 def _callback_undo(table: Dict[str, List[Callable]], key: str, callback: Callable) -> Callable[[], None]:
@@ -380,6 +378,8 @@ class Registration:
     kind: str
     name: str
     undo: Callable[[], None]
+    entry: Any = None  # the object in the registry or table
+    load: int = 0      # ``PluginManager._load_number`` when it was registered
 
 
 # ---------------------------------------------------------------------------
@@ -398,11 +398,31 @@ class PluginContext:
         # Lazy-built host-owned LLM facade — see ctx.llm property below.
         self._llm: Any = None
 
-    def _record(self, kind: str, name: str, undo: Callable[[], None]) -> None:
+    def _record(self, kind: str, name: str, undo: Callable[[], None], entry: Any = None) -> None:
         # A stand-in manager (tests, embedders) may keep no ledger.
         record = getattr(self._manager, "record_registration", None)
         if record is not None:
-            record(self._owner, kind, name, undo)
+            record(self._owner, kind, name, undo, entry)
+
+    def _is_leftover(self, entry: Any) -> bool:
+        find = getattr(self._manager, "find_leftover", None)
+        return find is not None and find(entry) is not None
+
+    def _drop_leftover(self, entry: Any, *, undo: bool = True) -> bool:
+        """Drop *entry* if a running reload has yet to retire it.
+
+        For names a registry gives out only once: what is left from before
+        the reload must not turn away the plugin that asks for it now.
+        """
+        drop = getattr(self._manager, "drop_leftover", None)
+        return entry is not None and drop is not None and drop(entry, undo=undo)
+
+    def _add_callback(self, kind: str, table: Dict[str, List[Callable]], name: str, callback: Callable) -> None:
+        with getattr(self._manager, "_ledger_lock", _NO_LOCK):
+            staged = getattr(self._manager, "_staged", None)
+            target = table if staged is None else staged[kind]
+            target.setdefault(name, []).append(callback)
+            self._record(kind, name, _callback_undo(table, name, callback), callback)
 
     def _claim(
         self,
@@ -504,6 +524,9 @@ class PluginContext:
 
         manager = self._manager
         previous = registry.get_entry(name)
+        if previous is not None and previous.toolset != toolset and not override:
+            if self._drop_leftover(previous):
+                previous = registry.get_entry(name)
         registry.register(
             name=name,
             toolset=toolset,
@@ -679,19 +702,21 @@ class PluginContext:
 
         The engine must be an instance of ``agent.context_engine.ContextEngine``.
         """
-        if self._manager._context_engine is not None:
-            logger.warning(
-                "Plugin '%s' tried to register a context engine, but one is "
-                "already registered. Only one context engine plugin is allowed.",
-                self.manifest.name,
-            )
-            return
         # Defer the import to avoid circular deps at module level
         from agent.context_engine import ContextEngine
         if not isinstance(engine, ContextEngine):
             logger.warning(
                 "Plugin '%s' tried to register a context engine that does not "
                 "inherit from ContextEngine. Ignoring.",
+                self.manifest.name,
+            )
+            return
+        if self._manager._context_engine is not None and not self._drop_leftover(
+            self._manager._context_engine, undo=False,
+        ):
+            logger.warning(
+                "Plugin '%s' tried to register a context engine, but one is "
+                "already registered. Only one context engine plugin is allowed.",
                 self.manifest.name,
             )
             return
@@ -702,7 +727,7 @@ class PluginContext:
             if manager._context_engine is engine:
                 manager._context_engine = None
 
-        self._record("context_engine", str(getattr(engine, "name", "")), _undo)
+        self._record("context_engine", str(getattr(engine, "name", "")), _undo, engine)
         logger.info(
             "Plugin '%s' registered context engine: %s",
             self.manifest.name, engine.name,
@@ -752,7 +777,7 @@ class PluginContext:
         ``register_image_gen_provider``.
         """
         from janus_cli.dashboard_auth import (
-            DashboardAuthProvider, register_provider,
+            DashboardAuthProvider, assert_protocol_compliance, register_provider,
         )
 
         if not isinstance(provider, DashboardAuthProvider):
@@ -763,8 +788,19 @@ class PluginContext:
             )
             return
         from janus_cli.dashboard_auth import registry as _auth_registry
+
+        def _register(new: DashboardAuthProvider) -> None:
+            # This registry refuses a name that is taken. One left from before
+            # a reload is replaced in place, so a sign-in never finds no provider.
+            held = _auth_registry.get_provider(new.name)
+            if held is not None and self._is_leftover(held):
+                assert_protocol_compliance(type(new))
+                _auth_registry.replace_provider(held, new)
+            else:
+                register_provider(new)
+
         try:
-            self._register_provider("dashboard_auth_provider", _auth_registry, register_provider, provider)
+            self._register_provider("dashboard_auth_provider", _auth_registry, _register, provider)
         except (TypeError, ValueError) as e:
             logger.warning(
                 "Plugin '%s' failed to register dashboard-auth provider "
@@ -1102,7 +1138,7 @@ class PluginContext:
 
         # Reject duplicate registrations across plugins
         existing = self._manager._aux_tasks.get(key)
-        if existing is not None and existing.get("plugin") != self.manifest.name:
+        if existing is not None and existing.get("plugin") != self.manifest.name and not self._drop_leftover(existing):
             raise ValueError(
                 f"Plugin '{self.manifest.name}' cannot register auxiliary task "
                 f"{key!r} — already registered by plugin "
@@ -1159,9 +1195,7 @@ class PluginContext:
                     "Plugin '%s': on_failure: block has no effect on observer hook '%s'",
                     self.manifest.name, hook_name,
                 )
-        with getattr(self._manager, "_ledger_lock", _NO_LOCK):
-            self._manager._hooks.setdefault(hook_name, []).append(callback)
-            self._record("hook", hook_name, _callback_undo(self._manager._hooks, hook_name, callback))
+        self._add_callback("hook", self._manager._hooks, hook_name, callback)
         logger.debug("Plugin %s registered hook: %s", self.manifest.name, hook_name)
 
     # -- middleware registration -------------------------------------------
@@ -1182,9 +1216,7 @@ class PluginContext:
                 kind,
                 ", ".join(sorted(VALID_MIDDLEWARE)),
             )
-        with getattr(self._manager, "_ledger_lock", _NO_LOCK):
-            self._manager._middleware.setdefault(kind, []).append(callback)
-            self._record("middleware", kind, _callback_undo(self._manager._middleware, kind, callback))
+        self._add_callback("middleware", self._manager._middleware, kind, callback)
         logger.debug("Plugin %s registered middleware: %s", self.manifest.name, kind)
 
     # -- skill registration -------------------------------------------------
@@ -1265,15 +1297,25 @@ class PluginManager:
         # (kind, name) → what was there before any plugin, and the plugin
         # entries stacked on it since, newest last.
         self._slots: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # One discovery at a time; a reload may be asked for from any tool call.
+        self._load_lock = threading.RLock()
+        self._loading = False
+        # Goes up with every reload. A record with a lower number than this is
+        # from before, and goes unless its plugin registers it again.
+        self._load_number = 0
+        # Hooks and middleware registered by the reload in progress, by kind.
+        self._staged: Optional[Dict[str, Dict[str, List[Callable]]]] = None
 
     # -----------------------------------------------------------------------
     # Ownership ledger
     # -----------------------------------------------------------------------
 
-    def record_registration(self, owner: str, kind: str, name: str, undo: Callable[[], None]) -> None:
+    def record_registration(
+        self, owner: str, kind: str, name: str, undo: Callable[[], None], entry: Any = None,
+    ) -> None:
         """Note that *owner* registered *name*, with the step that undoes it."""
         with self._ledger_lock:
-            self._ledgers.setdefault(owner, []).append(Registration(kind, name, undo))
+            self._ledgers.setdefault(owner, []).append(Registration(kind, name, undo, entry, self._load_number))
 
     def registrations(self, owner: str) -> List[Tuple[str, str]]:
         """``(kind, name)`` of everything *owner* has registered, oldest first."""
@@ -1287,17 +1329,59 @@ class PluginManager:
         removes an entry only while it is still the one *owner* put there.
         """
         with self._ledger_lock:
-            records = self._ledgers.pop(owner, [])
-            errors: List[str] = []
-            for record in reversed(records):
-                try:
-                    record.undo()
-                except Exception as exc:
-                    errors.append(f"{record.kind} '{record.name}': {type(exc).__name__}: {exc}")
-                    logger.warning(
-                        "Plugin '%s': could not undo %s '%s': %s", owner, record.kind, record.name, exc,
-                    )
-            return errors
+            return self._undo_records(owner, self._ledgers.pop(owner, []))
+
+    @staticmethod
+    def _undo_records(owner: str, records: List[Registration]) -> List[str]:
+        errors: List[str] = []
+        for record in reversed(records):
+            try:
+                record.undo()
+            except Exception as exc:
+                errors.append(f"{record.kind} '{record.name}': {type(exc).__name__}: {exc}")
+                logger.warning(
+                    "Plugin '%s': could not undo %s '%s': %s", owner, record.kind, record.name, exc,
+                )
+        return errors
+
+    def _take_leftovers(self, owner: str, *, callbacks: bool) -> List[Registration]:
+        """Take *owner*'s records from before this reload off the ledger.
+
+        *callbacks* picks hooks and middleware, or everything but those.
+        """
+        with self._ledger_lock:
+            taken: List[Registration] = []
+            kept: List[Registration] = []
+            for record in self._ledgers.get(owner, []):
+                old = record.load < self._load_number and (record.kind in _CALLBACK_KINDS) is callbacks
+                (taken if old else kept).append(record)
+            if kept:
+                self._ledgers[owner] = kept
+            else:
+                self._ledgers.pop(owner, None)
+            return taken
+
+    def find_leftover(self, entry: Any) -> Optional[Tuple[str, Registration]]:
+        """``(owner, record)`` of *entry* if a running reload has yet to retire it."""
+        with self._ledger_lock:
+            if self._loading:
+                for owner, records in self._ledgers.items():
+                    for record in records:
+                        if record.entry is entry and record.load < self._load_number:
+                            return owner, record
+        return None
+
+    def drop_leftover(self, entry: Any, *, undo: bool = True) -> bool:
+        """Retire *entry* now instead of after its plugin has loaded again."""
+        with self._ledger_lock:
+            found = self.find_leftover(entry)
+            if found is None:
+                return False
+            owner, record = found
+            self._ledgers[owner] = [r for r in self._ledgers[owner] if r is not record]
+            if undo:
+                self._undo_records(owner, [record])
+            return True
 
     def claim_slot(
         self,
@@ -1324,9 +1408,12 @@ class PluginManager:
         with self._ledger_lock:
             state = self._slots.get(key)
             stack = state["stack"] if state else []
-            if any(c["entry"] is entry for c in stack):
+            same = next((c for c in stack if c["entry"] is entry), None)
+            if same is not None:
                 # The same object registered again (a reload handing over a
                 # module-level singleton): the existing claim stands.
+                if same["owner"] == owner:
+                    same["record"].load = self._load_number
                 return
             held = next((i for i, c in enumerate(stack) if c["entry"] is previous), None)
             if state is None or held is None:
@@ -1362,7 +1449,7 @@ class PluginManager:
                 if not claims and released is not None:
                     released()
 
-            record = Registration(kind, name, _undo)
+            record = Registration(kind, name, _undo, entry, self._load_number)
             state["stack"].append({"owner": owner, "entry": entry, "record": record})
             self._ledgers.setdefault(owner, []).append(record)
 
@@ -1373,36 +1460,30 @@ class PluginManager:
     def discover_and_load(self, force: bool = False) -> None:
         """Scan all plugin sources and load each plugin found.
 
-        When ``force`` is true, clear cached discovery state first so config
-        changes or newly-added bundled backends become visible in long-lived
-        sessions without requiring a full agent restart.
+        When ``force`` is true, load again so config changes or newly-added
+        bundled backends become visible in long-lived sessions without
+        requiring a full agent restart. What a plugin registered before and
+        does not register again is removed; see :meth:`_load_all`.
         """
         if isolation.active():
             return
-        if self._discovered and not force:
-            return
-        if force:
-            self._plugins.clear()
-            self._hooks.clear()
-            self._middleware.clear()
-            self._plugin_tool_names.clear()
-            self._cli_commands.clear()
-            self._plugin_commands.clear()
-            self._plugin_skills.clear()
-            self._aux_tasks.clear()
-            self._context_engine = None
-            # Forget what was just cleared. Tools, providers and platforms
-            # stay registered, so they stay on the ledger.
+        if not force:
             with self._ledger_lock:
-                for owner in list(self._ledgers):
-                    kept = [r for r in self._ledgers[owner] if r.kind not in _KINDS_A_RELOAD_CLEARS]
-                    if kept:
-                        self._ledgers[owner] = kept
-                    else:
-                        del self._ledgers[owner]
-                self._slots = {k: v for k, v in self._slots.items() if k[0] not in _KINDS_A_RELOAD_CLEARS}
-        self._discovered = True
+                if self._discovered:
+                    return
+                self._discovered = True
+        with self._load_lock:
+            if self._loading:
+                return  # asked for by a plugin that is being loaded
+            self._discovered = True
+            self._loading = True
+            try:
+                self._load_all(self._find_manifests(), again=force)
+            finally:
+                self._loading = False
 
+    def _find_manifests(self) -> Dict[str, PluginManifest]:
+        """Scan every plugin source; the manifest that wins each key."""
         manifests: List[PluginManifest] = []
 
         # 1. Bundled plugins (<repo>/plugins/<name>/)
@@ -1464,14 +1545,24 @@ class PluginManager:
         # winner. Keys are path-derived (``image_gen/openai``,
         # ``disk-cleanup``) so ``tts/openai`` and ``image_gen/openai``
         # don't collide even when both manifests say ``name: openai``.
-        disabled = _get_disabled_plugins()
-        enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
         winners: Dict[str, PluginManifest] = {}
         for manifest in manifests:
             winners[manifest.key or manifest.name] = manifest
-        for manifest in winners.values():
-            lookup_key = manifest.key or manifest.name
+        return winners
 
+    def _load_all(self, winners: Dict[str, PluginManifest], *, again: bool) -> None:
+        """Load the plugins that are on; *again* retires what is left from before.
+
+        On a reload, a plugin that is still on registers its new version
+        first and loses the old one after, so a tool call or a new
+        conversation in between finds one or the other. Hooks and middleware
+        are swapped together at the end: until then the old ones answer, and
+        none run twice.
+        """
+        disabled = _get_disabled_plugins()
+        enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
+        to_load: List[PluginManifest] = []
+        for lookup_key, manifest in winners.items():
             # Explicit disable always wins (matches on key or on legacy
             # bare name for back-compat with existing user configs).
             if lookup_key in disabled or manifest.name in disabled:
@@ -1520,7 +1611,7 @@ class PluginManager:
             # for the same reason: every platform Janus ships must be
             # available out of the box without the user having to opt in.
             if manifest.source == "bundled" and manifest.kind in {"backend", "platform"}:
-                self._load_plugin(manifest)
+                to_load.append(manifest)
                 continue
 
             # Everything else (standalone, user-installed backends,
@@ -1542,14 +1633,63 @@ class PluginManager:
                     "Skipping '%s' (not in plugins.enabled)", lookup_key
                 )
                 continue
-            self._load_plugin(manifest)
+            to_load.append(manifest)
 
-        if manifests:
+        retired: List[Registration] = []
+
+        def _retire(owner: str) -> None:
+            retired.extend(self._take_leftovers(owner, callbacks=True))
+            with self._ledger_lock:
+                self._undo_records(owner, self._take_leftovers(owner, callbacks=False))
+
+        with self._ledger_lock:
+            gone: List[str] = []
+            if again:
+                self._load_number += 1
+                self._staged = {kind: {} for kind in _CALLBACK_KINDS}
+                loading = {m.key or m.name for m in to_load}
+                gone = [owner for owner in self._ledgers if owner not in loading]
+        try:
+            # First, so a plugin that is on now can take over their names.
+            for owner in gone:
+                _retire(owner)
+            for manifest in to_load:
+                self._load_plugin(manifest)
+                _retire(manifest.key or manifest.name)
+            for lookup_key in [k for k in self._plugins if k not in winners]:
+                del self._plugins[lookup_key]
+        finally:
+            self._swap_callbacks(retired)
+
+        if winners:
             logger.info(
                 "Plugin discovery complete: %d found, %d enabled",
                 len(self._plugins),
                 sum(1 for p in self._plugins.values() if p.enabled),
             )
+
+    def _swap_callbacks(self, retired: List[Registration]) -> None:
+        """Put the staged hooks and middleware in service, the *retired* out.
+
+        Each list is replaced in one step. Callbacks no plugin owns (shell
+        hooks from config) stay, after the plugins' own.
+        """
+        with self._ledger_lock:
+            staged, self._staged = self._staged or {}, None
+            for kind, table in (("hook", self._hooks), ("middleware", self._middleware)):
+                fresh = staged.get(kind, {})
+                for name in [*table, *(n for n in fresh if n not in table)]:
+                    current = list(table.get(name, []))
+                    for record in retired:
+                        if record.kind == kind and record.name == name:
+                            at = next((i for i, cb in enumerate(current) if cb is record.entry), None)
+                            if at is not None:
+                                del current[at]
+                    current = fresh.get(name, []) + current
+                    if current:
+                        table[name] = current
+                    else:
+                        table.pop(name, None)
 
     # -----------------------------------------------------------------------
     # Directory scanning
@@ -1805,15 +1945,14 @@ class PluginManager:
             else:
                 ctx = PluginContext(manifest, self)
                 owner = manifest.key or manifest.name
-                with self._ledger_lock:
-                    earlier = list(self._ledgers.get(owner, []))
+
+                def _of_this_load() -> List[Registration]:
+                    with self._ledger_lock:
+                        return [r for r in self._ledgers.get(owner, []) if r.load == self._load_number]
+
+                earlier = _of_this_load()
                 register_fn(ctx)
-                # What this load registered, not what an earlier one left.
-                with self._ledger_lock:
-                    recorded = [
-                        r for r in self._ledgers.get(owner, [])
-                        if not any(r is e for e in earlier)
-                    ]
+                recorded = [r for r in _of_this_load() if not any(r is e for e in earlier)]
 
                 def _names(kind: str) -> List[str]:
                     return list(dict.fromkeys(r.name for r in recorded if r.kind == kind))
@@ -1821,10 +1960,7 @@ class PluginManager:
                 loaded.tools_registered = _names("tool")
                 loaded.hooks_registered = _names("hook")
                 loaded.middleware_registered = _names("middleware")
-                loaded.commands_registered = [
-                    c for c in self._plugin_commands
-                    if self._plugin_commands[c].get("plugin") == manifest.name
-                ]
+                loaded.commands_registered = _names("command")
                 loaded.enabled = True
                 logger.debug(
                     "  registered: %d tool(s), %d hook(s), %d middleware, %d slash command(s), %d CLI command(s)",
@@ -1832,10 +1968,7 @@ class PluginManager:
                     len(loaded.hooks_registered),
                     len(loaded.middleware_registered),
                     len(loaded.commands_registered),
-                    sum(
-                        1 for c in self._cli_commands
-                        if self._cli_commands[c].get("plugin") == manifest.name
-                    ),
+                    len(_names("cli_command")),
                 )
 
         except Exception as exc:
@@ -1866,12 +1999,7 @@ class PluginManager:
                 return dict(_veto) if _veto else None
 
             _blocked.__name__ = f"blocked[{manifest.name}:{hook_name}]"
-            with self._ledger_lock:
-                self._hooks.setdefault(hook_name, []).append(_blocked)
-                self.record_registration(
-                    manifest.key or manifest.name, "hook", hook_name,
-                    _callback_undo(self._hooks, hook_name, _blocked),
-                )
+            PluginContext(manifest, self)._add_callback("hook", self._hooks, hook_name, _blocked)
             logger.warning("Plugin '%s' failed to load; %s is blocked (on_failure: block)", manifest.name, hook_name)
 
     def _load_directory_module(self, manifest: PluginManifest) -> types.ModuleType:

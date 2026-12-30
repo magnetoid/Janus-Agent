@@ -213,7 +213,9 @@ def register_from_config(
         with _registered_lock:
             if key in _registered:
                 continue
-            manager._hooks.setdefault(spec.event, []).append(_make_callback(spec))
+            # A plugin reload on another thread replaces these lists.
+            with manager._ledger_lock:
+                manager._hooks.setdefault(spec.event, []).append(_make_callback(spec))
             _registered.add(key)
             registered.append(spec)
             logger.info(
