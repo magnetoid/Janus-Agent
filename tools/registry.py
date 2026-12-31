@@ -15,13 +15,14 @@ Import chain (circular-import safe):
 """
 
 import ast
+import contextlib
 import importlib
 import json
 import logging
 import threading
 import time
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set
+from typing import Callable, Dict, Iterator, List, Optional, Set
 
 logger = logging.getLogger(__name__)
 
@@ -165,6 +166,48 @@ class ToolRegistry:
         # against it: a cache entry keyed on the generation is valid for as
         # long as the generation hasn't changed.
         self._generation: int = 0
+        # How much of ``_generation`` came from ``holding`` blocks, and where
+        # each toolset last changed in one (see ``agent_generation``).
+        self._held: int = 0
+        self._holding = threading.local()
+        self._held_toolsets: Dict[str, int] = {}
+
+    def _bump(self, *toolsets: str) -> None:
+        self._generation += 1
+        if getattr(self._holding, "on", False):
+            self._held += 1
+            self._held_toolsets.update(dict.fromkeys(toolsets, self._generation))
+
+    @contextlib.contextmanager
+    def holding(self) -> Iterator[None]:
+        """Tool changes this thread makes inside do not reach open conversations.
+
+        An agent keeps the tools it started with, and one whose
+        ``agent_generation`` moved on is built anew, which costs the
+        conversation its prompt cache.
+        """
+        self._holding.on = True
+        try:
+            yield
+        finally:
+            self._holding.on = False
+
+    @property
+    def agent_generation(self) -> int:
+        """Moves with every change that open conversations have to follow."""
+        with self._lock:
+            return self._generation - self._held
+
+    @property
+    def generation(self) -> int:
+        """Moves with every change."""
+        with self._lock:
+            return self._generation
+
+    def held_since(self, generation: int) -> Set[str]:
+        """Toolsets changed in a ``holding`` block after *generation*."""
+        with self._lock:
+            return {name for name, changed in self._held_toolsets.items() if changed > generation}
 
     def _snapshot_state(self) -> tuple[List[ToolEntry], Dict[str, Callable]]:
         """Return a coherent snapshot of registry entries and toolset checks."""
@@ -215,7 +258,7 @@ class ToolRegistry:
                     alias, existing, toolset,
                 )
             self._toolset_aliases[alias] = toolset
-            self._generation += 1
+            self._bump(toolset)
 
     def get_registered_toolset_aliases(self) -> Dict[str, str]:
         """Return a snapshot of ``{alias: canonical_toolset}`` mappings."""
@@ -304,7 +347,7 @@ class ToolRegistry:
                 self._release_check(existing)
             if check_fn and toolset not in self._toolset_checks:
                 self._toolset_checks[toolset] = check_fn
-            self._generation += 1
+            self._bump(toolset, *([existing.toolset] if existing else []))
 
     def deregister(self, name: str) -> None:
         """Remove a tool from the registry.
@@ -329,7 +372,7 @@ class ToolRegistry:
                     for alias, target in self._toolset_aliases.items()
                     if target != entry.toolset
                 }
-            self._generation += 1
+            self._bump(entry.toolset)
         logger.debug("Deregistered tool: %s", name)
 
     def remove_entry(self, entry: ToolEntry, restore: Optional[ToolEntry] = None) -> bool:
@@ -349,7 +392,7 @@ class ToolRegistry:
                 self._tools[restore.name] = restore
                 if restore.check_fn and restore.toolset not in self._toolset_checks:
                     self._toolset_checks[restore.toolset] = restore.check_fn
-                self._generation += 1
+                self._bump(restore.toolset)
             return True
 
     def _release_check(self, entry: ToolEntry) -> None:

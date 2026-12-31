@@ -96,6 +96,7 @@ Type `/` in the CLI to open the autocomplete menu. Built-in commands are case-in
 | `/reload-skills` (alias: `/reload_skills`) | Re-scan `~/.janus/skills/` for newly installed or removed skills |
 | `/reload` | Reload `.env` variables into the running session (picks up new API keys without restarting) |
 | `/plugins` | List installed plugins and their status |
+| `/plugins enable\|disable\|reload <name> [--now]` | Turn a plugin on, off or load it again without a restart. Needs `plugins.hot_reload: true` in `config.yaml` (off by default). Hooks, slash commands and providers change at once. Open conversations keep their tool list, and so their prompt cache; new ones (`/new`) get the current list. `--now` updates open conversations too, after a confirmation. A conversation also takes the current list when its agent is built again, for example after another setting changes. Turning off a guard plugin (`on_failure: block`) always asks first. |
 | `/aspire [set <goal>\|list\|show\|done\|clear]` | Long-term aspirations Janus keeps across sessions, with a drafted roadmap and recurring check-ins. Same as `janus aspire`. |
 | `/interest [add <field>\|list\|remove]` | Track a field Janus researches on a schedule and proposes what to learn. Same as `janus interest`. |
 
@@ -230,6 +231,7 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 | `/curator [status\|run\|pin\|archive]` | Background skill maintenance controls. |
 | `/kanban <action>` | Drive the multi-profile, multi-project collaboration board from chat — identical argument surface to the CLI. Bypasses the running-agent guard, so `/kanban unblock t_abc`, `/kanban comment t_abc "…"`, `/kanban list --mine`, `/kanban boards switch <slug>`, etc. work mid-turn. `/kanban create …` auto-subscribes the originating chat to the new task's terminal events. See [Kanban slash command](/user-guide/features/kanban#kanban-slash-command). |
 | `/reload-mcp` (alias: `/reload_mcp`) | Reload MCP servers from config. |
+| `/plugins [enable\|disable\|reload <name> [--now]]` | List plugins, or change one in the running gateway. Only with `plugins.hot_reload: true`; works as in the CLI. Limit who may use it with [slash command access control](../user-guide/messaging/telegram.md#slash-command-access-control) if several people can write to the bot. |
 | `/yolo` | Toggle YOLO mode — skip all dangerous command approval prompts. |
 | `/commands [page]` | Browse all commands and skills (paginated). |
 | `/approve [session\|always]` | Approve and execute a pending dangerous command. `session` approves for this session only; `always` adds to permanent allowlist. |
@@ -242,9 +244,10 @@ The messaging gateway supports the following built-in commands inside Telegram, 
 
 ## Notes
 
-- `/skin`, `/snapshot`, `/gquota`, `/reload`, `/tools`, `/toolsets`, `/browser`, `/config`, `/cron`, `/skills`, `/platforms`, `/paste`, `/image`, `/statusbar`, `/plugins`, `/busy`, `/indicator`, `/redraw`, `/clear`, `/history`, `/save`, `/copy`, `/handoff`, and `/quit` are **CLI-only** commands.
+- `/skin`, `/snapshot`, `/gquota`, `/reload`, `/tools`, `/toolsets`, `/browser`, `/config`, `/cron`, `/skills`, `/platforms`, `/paste`, `/image`, `/statusbar`, `/busy`, `/indicator`, `/redraw`, `/clear`, `/history`, `/save`, `/copy`, `/handoff`, and `/quit` are **CLI-only** commands.
 - `/verbose` is **CLI-only by default**, but can be enabled for messaging platforms by setting `display.tool_progress_command: true` in `config.yaml`. When enabled, it cycles the `display.tool_progress` mode and saves to config.
 - `/sethome`, `/update`, `/restart`, `/approve`, `/deny`, `/topic`, and `/commands` are **messaging-only** commands.
+- `/plugins` is CLI-only unless `plugins.hot_reload` is on. The TUI only lists plugins for now.
 - `/status`, `/version`, `/background`, `/queue`, `/steer`, `/voice`, `/reload-mcp`, `/reload-skills`, `/rollback`, `/debug`, `/fast`, `/footer`, `/curator`, `/kanban`, `/sessions`, and `/yolo` work in **both** the CLI and the messaging gateway.
 - `/voice join`, `/voice channel`, and `/voice leave` are only meaningful on Discord.
 - In the TUI, `/sessions` shows live sessions in the current TUI process. Use `/resume [name]` or `janus --tui --resume <id-or-title>` for saved or closed transcripts.

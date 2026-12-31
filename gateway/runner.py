@@ -1,5 +1,6 @@
 from gateway.core import *
 from gateway.core import _janus_home
+import functools
 import logging
 from typing import Callable
 logger = logging.getLogger(__name__)
@@ -6348,6 +6349,9 @@ class GatewayRunner:
 
         if canonical == "reload-mcp":
             return await self._handle_reload_mcp_command(event)
+
+        if canonical == "plugins":
+            return await self._handle_plugins_command(event)
 
         if canonical == "reload-skills":
             return await self._handle_reload_skills_command(event)
@@ -13587,6 +13591,106 @@ class GatewayRunner:
             logger.warning("MCP reload failed: %s", e)
             return t("gateway.reload_mcp.failed", error=e)
 
+    async def _handle_plugins_command(self, event: MessageEvent) -> Optional[str]:
+        """Handle /plugins — list them, or change one while the gateway runs."""
+        from janus_cli import plugins_command as cmd
+        from janus_cli.plugins import format_plugin_list
+
+        loop = asyncio.get_running_loop()
+        if not await loop.run_in_executor(None, cmd.hot_reload_enabled):
+            return cmd.OFF
+        args = event.get_command_args().strip()
+        if not args:
+            return await loop.run_in_executor(None, format_plugin_list)
+        request = await loop.run_in_executor(None, cmd.prepare, args)
+        if request.error:
+            return request.error
+
+        confirm_tools = request.now and bool(
+            (self._read_user_config().get("approvals") or {}).get("mcp_reload_confirm", True)
+        )
+        if not request.guard and not confirm_tools:
+            return await self._execute_plugin_change(event, request)
+
+        async def _on_confirm(choice: str) -> str:
+            if choice == "cancel":
+                return f"🟡 Cancelled. Plugin `{request.name}` unchanged."
+            result = await self._execute_plugin_change(event, request)
+            if choice == "always":
+                result += "\n\nℹ️ Confirmed for this time only; /plugins asks again next time."
+            return result
+
+        return await self._request_slash_confirm(
+            event=event,
+            command="plugins",
+            title=f"/plugins {request.action}",
+            message=(
+                f"⚠️ **Confirm /plugins {request.action} {request.name}**\n\n{cmd.confirm_text(request)}\n\n"
+                "_Text fallback: reply `/approve` or `/cancel`._"
+            ),
+            handler=_on_confirm,
+        )
+
+    async def _execute_plugin_change(self, event: MessageEvent, request: Any) -> str:
+        """Apply a confirmed /plugins change, with ``--now`` to open conversations too."""
+        from janus_cli import plugins_command as cmd
+
+        loop = asyncio.get_running_loop()
+        outcome = await loop.run_in_executor(None, cmd.apply, request)
+        if not (outcome.ok and request.now):
+            return outcome.text
+        updated, failed = await loop.run_in_executor(None, self._refresh_cached_agent_tools)
+        if self._session_key_for_source(event.source) in updated:
+            try:
+                session = self.session_store.get_or_create_session(event.source)
+                self.session_store.append_to_transcript(session.session_id, cmd.history_note(request))
+            except Exception as exc:
+                logger.warning("Could not note the plugin change in the conversation: %s", exc)
+        lines = [outcome.text, f"Open conversations whose tools changed: {len(updated)}."]
+        if failed:
+            lines.append(f"⚠️ {failed} could not be updated and keep the tools they had.")
+        return "\n".join(lines)
+
+    def _refresh_cached_agent_tools(self) -> tuple[set, int]:
+        """Give every cached agent the current tools.
+
+        Returns the session keys whose tools changed, and how many failed.
+        """
+        from janus_cli.plugins_command import refresh_agent
+        from tools.registry import registry
+
+        with self._agent_cache_lock:
+            agents = {key: entry[0] for key, entry in self._agent_cache.items() if entry and entry[0] is not None}
+        updated, failed = set(), 0
+        for key, agent in agents.items():
+            try:
+                generation = registry.generation
+                if refresh_agent(agent):
+                    updated.add(key)
+                self._resign_cached_agent(key, agent, generation)
+            except Exception:
+                failed += 1
+                logger.warning("Could not update an open conversation's tools", exc_info=True)
+        return updated, failed
+
+    def _resign_cached_agent(self, session_key: str, agent: Any, generation: int) -> None:
+        """Record the toolsets a refreshed agent has now, as if built with them.
+
+        Otherwise a later config change to one of them would not be noticed.
+        """
+        sign = getattr(agent, "_sign_with", None)
+        if sign is None:
+            return
+        toolsets = agent.enabled_toolsets or []
+        with self._agent_cache_lock:
+            entry = self._agent_cache.get(session_key)
+            if not entry or entry[0] is not agent:
+                return
+            agent._built_with = (frozenset(toolsets), generation)
+            # After /model the entry holds a mark that the next turn replaces.
+            if not str(entry[1]).startswith(self._SWITCHED_CACHE_SIG_PREFIX):
+                self._agent_cache[session_key] = (agent, sign(enabled_toolsets=toolsets))
+
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:
         """Handle /reload-skills — rescan skills dir, queue a note for next turn.
 
@@ -15456,7 +15560,9 @@ class GatewayRunner:
         try:
             from tools.registry import registry
 
-            out["tools.registry_generation"] = getattr(registry, "_generation", None)
+            # Not the plugin changes of ``/plugins``: open conversations keep
+            # their tools through those.
+            out["tools.registry_generation"] = getattr(registry, "agent_generation", None)
         except Exception:
             out["tools.registry_generation"] = None
 
@@ -17748,6 +17854,27 @@ class GatewayRunner:
 
         return _notice_callback_sync
 
+    @staticmethod
+    def _toolsets_as_built(cached: tuple | None, enabled_toolsets: list) -> list:
+        """*enabled_toolsets*, without what ``/plugins`` changed since *cached* was built.
+
+        A plugin that comes or goes adds or takes its toolset for new
+        conversations; the open one keeps its agent, and so its prompt cache.
+        """
+        from tools.registry import registry
+
+        built = getattr(cached[0], "_built_with", None) if cached else None
+        if not isinstance(built, tuple):
+            return enabled_toolsets
+        toolsets, generation = built
+        held = registry.held_since(generation)
+        if not held:
+            return enabled_toolsets
+        # One that is there again but not enabled was turned off in config.
+        gone = held - set(registry.get_registered_toolset_names())
+        arrived = held - toolsets
+        return sorted((set(enabled_toolsets or []) - arrived) | (toolsets & gone))
+
     def _agent_for_turn(
         self, turn_route: dict, source: SessionSource, session_id: str, session_key: str,
         user_config: dict, platform_key: str, enabled_toolsets: list, disabled_toolsets: Any,
@@ -17759,11 +17886,11 @@ class GatewayRunner:
         # Check agent cache — reuse the AIAgent from the previous message
         # in this session to preserve the frozen system prompt and tool
         # schemas for prompt cache hits.
-        _sig = self._agent_config_signature(
+        _sign = functools.partial(
+            self._agent_config_signature,
             turn_route["model"],
             turn_route["runtime"],
-            enabled_toolsets,
-            combined_ephemeral,
+            ephemeral_prompt=combined_ephemeral,
             cache_keys=self._extract_cache_busting_config(user_config),
             user_id=getattr(source, "user_id", None),
             user_id_alt=getattr(source, "user_id_alt", None),
@@ -17774,6 +17901,7 @@ class GatewayRunner:
         if _cache_lock and _cache is not None:
             with _cache_lock:
                 cached = _cache.get(session_key)
+                _sig = _sign(enabled_toolsets=self._toolsets_as_built(cached, enabled_toolsets))
                 if cached and self._cached_agent_matches_turn(
                     cached,
                     _sig,
@@ -17781,6 +17909,7 @@ class GatewayRunner:
                     turn_route["runtime"].get("provider") or "",
                 ):
                     agent = cached[0]
+                    agent._sign_with = _sign
                     # Promote a post-/model switched: marker to the real
                     # config hash so later turns hit the normal path.
                     if cached[1] != _sig:
@@ -17797,6 +17926,8 @@ class GatewayRunner:
 
         if agent is None:
             # Config changed or first message — create fresh agent
+            from tools.registry import registry
+            _generation = registry.generation
             agent = AIAgent(
                 model=turn_route["model"],
                 **turn_route["runtime"],
@@ -17829,6 +17960,9 @@ class GatewayRunner:
                 session_db=self._session_db,
                 fallback_model=self._fallback_model,
             )
+            agent._built_with = (frozenset(enabled_toolsets or []), _generation)
+            agent._sign_with = _sign
+            _sig = _sign(enabled_toolsets=enabled_toolsets)
             if _cache_lock and _cache is not None:
                 with _cache_lock:
                     _cache[session_key] = (agent, _sig)

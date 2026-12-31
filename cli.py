@@ -6956,6 +6956,9 @@ class JanusCLI:
         self._resumed = False
         _sync_process_session_id(self.session_id)
 
+        if getattr(self, "_plugin_tools_wait", False):
+            self._take_current_plugin_tools()
+
         if self.agent:
             self.agent.session_id = self.session_id
             self.agent.session_start = self.session_start
@@ -9376,24 +9379,7 @@ class JanusCLI:
             self._handle_browser_command(cmd_original)
         elif canonical == "plugins":
             try:
-                from janus_cli.plugins import get_plugin_manager
-                mgr = get_plugin_manager()
-                plugins = mgr.list_plugins()
-                if not plugins:
-                    print("No plugins installed.")
-                    print(f"Drop plugin directories into {display_janus_home()}/plugins/ to get started.")
-                else:
-                    print(f"Plugins ({len(plugins)}):")
-                    for p in plugins:
-                        status = "✓" if p["enabled"] else "✗"
-                        version = f" v{p['version']}" if p["version"] else ""
-                        tools = f"{p['tools']} tools" if p["tools"] else ""
-                        hooks = f"{p['hooks']} hooks" if p["hooks"] else ""
-                        commands = f"{p['commands']} commands" if p.get("commands") else ""
-                        parts = [x for x in [tools, hooks, commands] if x]
-                        detail = f" ({', '.join(parts)})" if parts else ""
-                        error = f" — {p['error']}" if p["error"] else ""
-                        print(f"  {status} {p['name']}{version}{detail}{error}")
+                self._handle_plugins_command(cmd_original)
             except Exception as e:
                 print(f"Plugin system error: {e}")
         elif canonical == "rollback":
@@ -11215,6 +11201,64 @@ class JanusCLI:
                 print("⚠️  Couldn't persist opt-out — proceeding once.")
 
         return choice
+
+    def _handle_plugins_command(self, cmd_original: str) -> None:
+        """/plugins — list them, or change one while the CLI runs."""
+        from janus_cli import plugins_command as cmd
+        from janus_cli.plugins import format_plugin_list
+
+        args = cmd_original.partition(" ")[2].strip()
+        if not args:
+            print(format_plugin_list())
+            return
+        if not cmd.hot_reload_enabled():
+            print(cmd.OFF)
+            return
+        request = cmd.prepare(args)
+        if request.error:
+            print(request.error)
+            return
+        approvals = load_cli_config().get("approvals") or {}
+        if request.guard or (request.now and approvals.get("mcp_reload_confirm", True)):
+            choices = [("once", "Approve", f"{request.action} {request.name} now"), ("cancel", "Cancel", "change nothing")]
+            raw = self._prompt_text_input_modal(
+                title=f"⚠️  /plugins {request.action} {request.name}",
+                detail=cmd.confirm_text(request),
+                choices=choices,
+            )
+            if self._normalize_slash_confirm_choice(raw, choices) != "once":
+                print(f"🟡 Cancelled. Plugin {request.name} unchanged.")
+                return
+        with self._busy_command(self._slow_command_status(cmd_original)):
+            outcome = cmd.apply(request)
+        print(outcome.text)
+        if not outcome.ok:
+            return
+        if not self.conversation_history:
+            # No open conversation: the next message starts one.
+            self._take_current_plugin_tools()
+        elif self.agent is None:
+            # /reasoning and others drop the agent; the next one is built
+            # from the tools there are then, whatever is done here.
+            self._take_current_plugin_tools()
+            if outcome.tools:
+                print("This conversation gets the current tools with its next message: a setting changed before it.")
+        elif not request.now:
+            self._plugin_tools_wait = True
+        elif self._take_current_plugin_tools():
+            self.conversation_history.append(cmd.history_note(request))
+            print("This conversation's tool list was updated.")
+        else:
+            print("This conversation's tool list did not change; its toolsets may not include the plugin's.")
+
+    def _take_current_plugin_tools(self) -> bool:
+        """Follow the plugin changes made since the tool list was put together."""
+        from janus_cli import plugins_command as cmd
+
+        self._plugin_tools_wait = False
+        changed = self.agent is not None and cmd.refresh_agent(self.agent)
+        self.enabled_toolsets = cmd.current_toolsets(self.enabled_toolsets, "cli")
+        return changed
 
     def _confirm_and_reload_mcp(self, cmd_original: str = "") -> None:
         """Interactive /reload-mcp — confirm with the user, then reload.
