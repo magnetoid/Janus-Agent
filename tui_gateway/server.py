@@ -175,6 +175,7 @@ _LONG_HANDLERS = frozenset(
     {
         "browser.manage",
         "cli.exec",
+        "reload.mcp",
         "session.branch",
         "session.compress",
         "session.resume",
@@ -190,6 +191,9 @@ try:
     )
 except (ValueError, TypeError):
     _rpc_pool_workers = 4
+# Held while tools change under open conversations: by /plugins until every
+# agent knows what it keeps, and by reload.mcp, which rebuilds a tool list.
+_tools_change_lock = threading.Lock()
 _pool = concurrent.futures.ThreadPoolExecutor(
     max_workers=_rpc_pool_workers,
     thread_name_prefix="tui-rpc",
@@ -6404,35 +6408,37 @@ def _(rid, params: dict) -> dict:
 
         from tools.mcp_tool import shutdown_mcp_servers, discover_mcp_tools
 
-        shutdown_mcp_servers()
-        discover_mcp_tools()
-        if session:
-            agent = session["agent"]
-            # Rebuild the cached agent's tool snapshot so the current session
-            # picks up added/removed MCP tools without `/new` (which discards
-            # history).  The agent snapshots tools once at build and never
-            # re-reads the registry, so an explicit rebuild is required here.
-            # The user already consented to the prompt-cache invalidation via
-            # the confirm gate above.  Mirrors gateway/run.py::_execute_mcp_reload.
-            try:
-                from janus_cli.plugins_command import with_kept_tools
-                from model_tools import get_tool_definitions
+        with _tools_change_lock:
+            shutdown_mcp_servers()
+            discover_mcp_tools()
+            if session:
+                agent = session["agent"]
+                # Rebuild the cached agent's tool snapshot so the current session
+                # picks up added/removed MCP tools without `/new` (which discards
+                # history).  The agent snapshots tools once at build and never
+                # re-reads the registry, so an explicit rebuild is required here.
+                # The user already consented to the prompt-cache invalidation via
+                # the confirm gate above.  Mirrors gateway/run.py::_execute_mcp_reload.
+                try:
+                    from janus_cli.plugins_command import with_kept_tools
+                    from model_tools import get_tool_definitions
 
-                # The client also calls this on every change of config.yaml,
-                # which /plugins makes.
-                new_defs = with_kept_tools(agent, get_tool_definitions(
-                    enabled_toolsets=_load_enabled_toolsets(),
-                    quiet_mode=True,
-                ))
-                agent.tools = new_defs
-                agent.valid_tool_names = (
-                    {t["function"]["name"] for t in new_defs} if new_defs else set()
-                )
-            except Exception as _exc:
-                logger.warning(
-                    "Failed to refresh cached agent tools after /reload-mcp: %s",
-                    _exc,
-                )
+                    # The client also calls this on every change of config.yaml,
+                    # which /plugins makes.
+                    new_defs = with_kept_tools(agent, get_tool_definitions(
+                        enabled_toolsets=_load_enabled_toolsets(),
+                        quiet_mode=True,
+                    ))
+                    agent.tools = new_defs
+                    agent.valid_tool_names = (
+                        {t["function"]["name"] for t in new_defs} if new_defs else set()
+                    )
+                except Exception as _exc:
+                    logger.warning(
+                        "Failed to refresh cached agent tools after /reload-mcp: %s",
+                        _exc,
+                    )
+        if session:
             _emit(
                 "session.info",
                 params.get("session_id", ""),
@@ -7745,7 +7751,7 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
     return ""
 
 
-def _plugins_command(sid: str, session: dict, arg: str) -> str:
+def _plugins_command(session: dict, arg: str) -> str:
     """/plugins: list them, or change one while the TUI runs."""
     from janus_cli import plugins_command as cmd
     from janus_cli.plugins import format_plugin_list
@@ -7766,6 +7772,14 @@ def _plugins_command(sid: str, session: dict, arg: str) -> str:
     ask_now = request.now and (not isinstance(approvals, dict) or approvals.get("mcp_reload_confirm", True))
     if (request.guard or ask_now) and not confirmed:
         return f"⚠️  {cmd.confirm_text(request)}\n\nNothing was changed. Type `/plugins {text} confirm` to go ahead."
+
+    with _tools_change_lock:
+        return _change_plugin(request)
+
+
+def _change_plugin(request) -> str:
+    """Make the change, and give or keep back its tools in open conversations."""
+    from janus_cli import plugins_command as cmd
 
     outcome = cmd.apply(request)
     if not outcome.ok:
@@ -7838,7 +7852,7 @@ def _(rid, params: dict) -> dict:
         # Not in the worker: that is a process of its own, with its own
         # plugins, not the ones this conversation runs with.
         try:
-            return _ok(rid, {"output": _plugins_command(params.get("session_id", ""), session, _cmd_arg)})
+            return _ok(rid, {"output": _plugins_command(session, _cmd_arg)})
         except Exception as e:
             return _ok(rid, {"output": f"Plugin system error: {e}"})
 

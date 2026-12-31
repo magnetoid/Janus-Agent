@@ -2,6 +2,7 @@
 """``/plugins`` in the TUI: it changes this process, not the slash worker."""
 
 import threading
+import time
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -86,6 +87,31 @@ def test_an_open_conversation_keeps_its_tools(tui, mgr, monkeypatch):
     worker.close.assert_called_once()
     worker.run.assert_not_called()
     assert session["slash_worker"] is not worker
+
+
+def test_a_tool_reload_in_the_middle_of_a_change_keeps_them_too(tui, mgr, monkeypatch):
+    """The client asks for one as soon as it sees the new config.yaml."""
+    write("alpha", _tool() + "\ndef teardown(ctx):\n    import time\n    time.sleep(1)\n")
+    configure("alpha", **SMALL)
+    mgr.discover_and_load()
+    session = tui("one")
+    tools = list(session["agent"].tools)
+    monkeypatch.setattr("tools.mcp_tool.shutdown_mcp_servers", lambda: None)
+    monkeypatch.setattr("tools.mcp_tool.discover_mcp_tools", lambda: None)
+
+    change = threading.Thread(target=say, args=("/plugins disable alpha",))
+    change.start()
+    while registry.get_entry(TOOL) is not None and change.is_alive():
+        time.sleep(0.005)
+    assert change.is_alive()
+    server._methods["reload.mcp"](1, {"session_id": "one", "confirm": True})
+    change.join()
+    assert session["agent"].tools == tools
+
+
+def test_a_tool_reload_waits_off_the_thread_that_reads_requests():
+    """It waits for a plugin change; an interrupt must get through meanwhile."""
+    assert "reload.mcp" in server._LONG_HANDLERS
 
 
 def test_now_asks_and_then_updates_every_open_conversation(tui, mgr):
