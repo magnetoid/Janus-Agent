@@ -26,8 +26,15 @@ KEY = build_session_key(SOURCE)
 
 
 def configure(*enabled, hot=True, **more):
+    # One small built-in toolset. With all of them, checking the browser tools
+    # imports more tool modules in the middle of a test, on a machine that has
+    # a browser, and that counts as a change of the tools.
+    config = {
+        "plugins": {"enabled": list(enabled), "disabled": [], "hot_reload": hot},
+        "platform_toolsets": {"telegram": ["todo"]},
+    }
     (get_janus_home() / "config.yaml").write_text(
-        yaml.safe_dump({"plugins": {"enabled": list(enabled), "disabled": [], "hot_reload": hot}, **more}),
+        yaml.safe_dump({**config, **more}),
         encoding="utf-8",
     )
 
