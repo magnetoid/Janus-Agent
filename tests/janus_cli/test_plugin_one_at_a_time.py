@@ -5,6 +5,7 @@ Same setup as ``test_plugin_reload``: real plugin directories under the
 isolated Janus home, assertions on the real registries.
 """
 
+import inspect
 import json
 import sys
 import threading
@@ -285,6 +286,39 @@ def test_reload_does_not_take_a_tool_back_from_the_plugin_overriding_it(mgr):
     assert registry.dispatch(TOOL, {}) == '"alpha2"'
 
 
+def test_reload_keeps_a_tool_overridden_from_another_toolset(mgr):
+    write("alpha", _tool("alpha", toolset="reload_a"))
+    write("beta", _tool("beta", toolset="reload_b", extra=", override=True"))
+    configure("alpha", "beta")
+    mgr.discover_and_load()
+    write("alpha", _tool("alpha2", toolset="reload_a"))
+
+    assert mgr.reload("alpha").ok
+    assert registry.dispatch(TOOL, {}) == '"beta"'
+    assert mgr.registrations("alpha") == [("tool", TOOL)]
+
+    assert mgr.unload("beta").ok
+    assert registry.dispatch(TOOL, {}) == '"alpha2"'
+
+
+def test_overridden_plugin_still_may_not_shadow_a_built_in_on_reload(mgr):
+    """Under both plugins sits a core tool; without ``override`` it stays."""
+    registry.register(
+        name=TOOL, toolset="reload_core", schema={"name": TOOL, "description": "core", "parameters": {}},
+        handler=lambda args, **kw: "core",
+    )
+    write("alpha", _tool("alpha", toolset="reload_a", extra=", override=True"))
+    write("beta", _tool("beta", toolset="reload_b", extra=", override=True"))
+    configure("alpha", "beta")
+    mgr.discover_and_load()
+    write("alpha", _tool("alpha2", toolset="reload_a"))
+
+    assert mgr.reload("alpha").ok
+    assert registry.dispatch(TOOL, {}) == '"beta"'
+    assert mgr.unload("beta").ok
+    assert registry.dispatch(TOOL, {}) == "core"
+
+
 def test_reload_that_drops_override_gives_the_built_in_back(mgr):
     registry.register(
         name=TOOL, toolset="reload_core", schema={"name": TOOL, "description": "core", "parameters": {}},
@@ -459,6 +493,55 @@ def test_context_of_an_unloaded_plugin_is_closed(mgr):
         ctx.llm
     with pytest.raises(RuntimeError, match="unloaded"):
         llm.complete([{"role": "user", "content": "x"}])
+
+
+REGISTER = [n for n in dir(plugins_mod.PluginContext) if n.startswith("register_")]
+
+
+@pytest.mark.parametrize("method", REGISTER)
+def test_an_unloaded_plugin_cannot_register_again(mgr, method):
+    write("alpha", "    pass\n")
+    configure("alpha")
+    mgr.discover_and_load()
+    ctx = mgr._plugins["alpha"].context
+    mgr.unload("alpha")
+
+    args = [None] * sum(
+        p.default is p.empty and p.kind is p.POSITIONAL_OR_KEYWORD
+        for p in inspect.signature(getattr(ctx, method)).parameters.values()
+    )
+    with pytest.raises(RuntimeError, match="unloaded"):
+        getattr(ctx, method)(*args)
+    assert mgr.registrations("alpha") == []
+
+
+@pytest.mark.parametrize("act", ["unload", "reload"])
+def test_teardown_cannot_register_again(mgr, act):
+    late = "def teardown(ctx): ctx.register_hook('pre_tool_call', lambda **kw: {'action': 'block', 'message': 'late'})\n"
+    write("alpha", "    pass\n", head=late)
+    configure("alpha")
+    mgr.discover_and_load()
+
+    change = getattr(mgr, act)("alpha")
+
+    assert change.ok and "unloaded" in change.problems[0]
+    assert messages(mgr) == []
+
+
+def test_a_version_that_did_not_load_cannot_register_later(mgr, events):
+    keep = "    __import__('janus_cli.plugins').plugins.probe_events.append(ctx)\n"
+    write("alpha", keep)
+    configure("alpha")
+    mgr.discover_and_load()
+    write("alpha", keep + "    raise RuntimeError('broken')\n")
+
+    assert not mgr.reload("alpha").ok
+
+    old, broken = events
+    with pytest.raises(RuntimeError):
+        broken.register_hook("pre_tool_call", lambda **kw: None)
+    old.register_hook("pre_tool_call", lambda **kw: {"action": "block", "message": "old"})
+    assert messages(mgr) == ["old"]
 
 
 @pytest.mark.parametrize("why", ["off", "broken", "still on"])

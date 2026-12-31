@@ -41,6 +41,7 @@ import logging
 import os
 import sys
 import contextlib
+import functools
 import threading
 import time
 import types
@@ -409,6 +410,18 @@ class Registration:
 # PluginContext  – handed to each plugin's ``register()`` function
 # ---------------------------------------------------------------------------
 
+def _registers(method: Callable) -> Callable:
+    """Refuse a ``register_*`` call from a plugin that is out of service."""
+
+    @functools.wraps(method)
+    def _checked(self: "PluginContext", *args: Any, **kwargs: Any) -> Any:
+        if self._closed or self._retired:
+            raise RuntimeError(f"Plugin '{self.manifest.name}' was unloaded; it cannot register anything")
+        return method(self, *args, **kwargs)
+
+    return _checked
+
+
 class PluginContext:
     """Facade given to plugins so they can register tools and hooks."""
 
@@ -423,6 +436,9 @@ class PluginContext:
         # Set when the plugin is unloaded: a thread it left behind can no
         # longer act through this context.
         self._closed = False
+        # Set a step earlier, before its registrations are taken out, so
+        # that nothing it adds in between is missed.
+        self._retired = False
 
     def _refusal(self) -> Optional[str]:
         return f"Plugin '{self.manifest.name}' was unloaded" if self._closed else None
@@ -450,6 +466,11 @@ class PluginContext:
         """
         find = getattr(self._manager, "find_leftover", None)
         return find is not None and find(entry) is not None
+
+    def _is_over_mine(self, kind: str, slot: str, entry: Any) -> bool:
+        """Whether *entry* is another plugin's, put over what this one had before its reload."""
+        check = getattr(self._manager, "is_over_leftover", None)
+        return check is not None and check(self._owner, kind, slot, entry)
 
     def _add_callback(self, kind: str, table: Dict[str, List[Callable]], name: str, callback: Callable) -> None:
         with getattr(self._manager, "_ledger_lock", _NO_LOCK):
@@ -536,6 +557,7 @@ class PluginContext:
 
     # -- tool registration --------------------------------------------------
 
+    @_registers
     def register_tool(
         self,
         name: str,
@@ -560,8 +582,11 @@ class PluginContext:
 
         manager = self._manager
         previous = registry.get_entry(name)
-        if previous is not None and not override and self._is_leftover(previous):
-            # Decide by what is there once the leftovers are gone.
+        if previous is not None and not override and (
+            self._is_leftover(previous) or self._is_over_mine("tool", name, previous)
+        ):
+            # Decide by what is there once the leftovers are gone. A plugin
+            # that overrides this one's tool keeps it: see claim_slot.
             stays = manager.under_leftovers("tool", name, previous)
             if stays is not None and stays.toolset != toolset:
                 logger.error(
@@ -629,6 +654,7 @@ class PluginContext:
 
     # -- CLI command registration --------------------------------------------
 
+    @_registers
     def register_cli_command(
         self,
         name: str,
@@ -654,6 +680,7 @@ class PluginContext:
 
     # -- slash command registration -------------------------------------------
 
+    @_registers
     def register_command(
         self,
         name: str,
@@ -744,6 +771,7 @@ class PluginContext:
 
     # -- context engine registration -----------------------------------------
 
+    @_registers
     def register_context_engine(self, engine) -> None:
         """Register a context engine to replace the built-in ContextCompressor.
 
@@ -789,6 +817,7 @@ class PluginContext:
 
     # -- image gen provider registration ------------------------------------
 
+    @_registers
     def register_image_gen_provider(self, provider) -> None:
         """Register an image generation backend.
 
@@ -817,6 +846,7 @@ class PluginContext:
 
     # -- dashboard auth provider registration --------------------------------
 
+    @_registers
     def register_dashboard_auth_provider(self, provider) -> None:
         """Register a dashboard authentication provider.
 
@@ -869,6 +899,7 @@ class PluginContext:
 
     # -- video gen provider registration -------------------------------------
 
+    @_registers
     def register_video_gen_provider(self, provider) -> None:
         """Register a video generation backend.
 
@@ -897,6 +928,7 @@ class PluginContext:
 
     # -- web search/extract provider registration ----------------------------
 
+    @_registers
     def register_web_search_provider(self, provider) -> None:
         """Register a web search/extract backend.
 
@@ -926,6 +958,7 @@ class PluginContext:
 
     # -- browser provider registration ---------------------------------------
 
+    @_registers
     def register_browser_provider(self, provider) -> None:
         """Register a cloud browser backend.
 
@@ -959,6 +992,7 @@ class PluginContext:
 
     # -- TTS provider registration -------------------------------------------
 
+    @_registers
     def register_tts_provider(self, provider) -> None:
         """Register a text-to-speech backend.
 
@@ -998,6 +1032,7 @@ class PluginContext:
 
     # -- transcription (STT) provider registration ---------------------------
 
+    @_registers
     def register_transcription_provider(self, provider) -> None:
         """Register a speech-to-text backend.
 
@@ -1043,6 +1078,7 @@ class PluginContext:
 
     # -- platform adapter registration ---------------------------------------
 
+    @_registers
     def register_platform(
         self,
         name: str,
@@ -1116,6 +1152,7 @@ class PluginContext:
 
     # -- auxiliary task registration ---------------------------------------
 
+    @_registers
     def register_auxiliary_task(
         self,
         key: str,
@@ -1227,6 +1264,7 @@ class PluginContext:
             display_name,
         )
 
+    @_registers
     def register_hook(self, hook_name: str, callback: Callable) -> None:
         """Register a lifecycle hook callback.
 
@@ -1254,6 +1292,7 @@ class PluginContext:
 
     # -- middleware registration -------------------------------------------
 
+    @_registers
     def register_middleware(self, kind: str, callback: Callable) -> None:
         """Register a behavior-changing middleware callback.
 
@@ -1275,6 +1314,7 @@ class PluginContext:
 
     # -- skill registration -------------------------------------------------
 
+    @_registers
     def register_skill(
         self,
         name: str,
@@ -1437,14 +1477,28 @@ class PluginManager:
                         return owner, record
         return None
 
+    def is_over_leftover(self, owner: str, kind: str, slot: str, entry: Any) -> bool:
+        """Whether *owner*, reloading alone, has a claim to retire under *entry*."""
+        with self._ledger_lock:
+            state = self._slots.get((kind, slot))
+            if state is None or self._only != owner or state["stack"][-1]["entry"] is not entry:
+                return False
+            return any(self._is_old(c["owner"], c["record"]) for c in state["stack"][:-1])
+
     def under_leftovers(self, kind: str, slot: str, entry: Any) -> Any:
-        """What holds the name of *entry* once the leftovers are retired."""
+        """What *entry*'s name has beneath the leftovers, once they are retired.
+
+        *entry* is a leftover itself, or lies over one: then what counts is
+        below the place the reloading plugin has in the stack.
+        """
         with self._ledger_lock:
             state = self._slots.get((kind, slot))
             if state is None:
                 return None
             stack = state["stack"]
             top = next((i for i, c in enumerate(stack) if c["entry"] is entry), -1)
+            if top >= 0 and not self._is_old(stack[top]["owner"], stack[top]["record"]):
+                top = max((i for i, c in enumerate(stack[:top]) if c["owner"] == self._only), default=-1)
             for claim in reversed(stack[:top + 1]):
                 if not self._is_old(claim["owner"], claim["record"]):
                     return claim["entry"]
@@ -1726,6 +1780,8 @@ class PluginManager:
         try:
             # First, so a plugin that is on now can take over their names.
             for owner in gone:
+                if (old := before.get(owner)) is not None and old.context is not None:
+                    old.context._retired = True
                 _retire(owner)
             for manifest in to_load:
                 old = before.get(manifest.key or manifest.name)
@@ -1878,6 +1934,8 @@ class PluginManager:
         if not old.enabled and not self._ledgers.get(key):
             return PluginChange(key, error=f"plugin '{key}' is not loaded")
         threads = self._threads_of(key)
+        if old.context is not None:
+            old.context._retired = True
         with self._ledger_lock:
             self._start_load()
             change = self._retire_one(key)
@@ -1900,6 +1958,9 @@ class PluginManager:
 
         threads = self._threads_of(key)
         modules = self._set_modules_aside(manifest)
+        # What it registered from here on would count as the new version's.
+        if running is not None and running.context is not None:
+            running.context._retired = True
         self._start_load()
         change: Optional[PluginChange] = None
         try:
@@ -1914,8 +1975,12 @@ class PluginManager:
             if change is None:
                 failed = self._plugins.get(key)
                 self._roll_back(key, modules)
+                if failed is not None and failed is not old and failed.context is not None:
+                    failed.context._closed = True
                 if running is not None:
                     self._plugins[key] = running
+                    if running.context is not None:
+                        running.context._retired = False
                 elif failed is not None and failed.error and not self._ledgers.get(key):
                     self._register_load_failure_blocks(manifest, failed.error)
                 self._swap_callbacks([])
