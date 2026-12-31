@@ -7771,6 +7771,14 @@ def _(rid, params: dict) -> dict:
                 "snapshot restore mutates live config/state; use command.dispatch for /snapshot restore",
             )
 
+    if _cmd_base == "plugins" and _cmd_arg.strip():
+        # The worker is a process of its own: it would change its plugins, not
+        # the ones this conversation runs with, and report it as done.
+        return _ok(rid, {"output": (
+            "/plugins enable|disable|reload does not work in the TUI yet. "
+            "Use `janus plugins enable|disable <name>` in a terminal and restart Janus."
+        )})
+
     try:
         from agent.skill_commands import get_skill_commands
 

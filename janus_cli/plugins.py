@@ -50,7 +50,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple, Union
 
 from agent import isolation
-from janus_constants import get_janus_home
+from janus_constants import display_janus_home, get_janus_home
 from utils import env_var_enabled
 from janus_cli.config import cfg_get
 from janus_cli.middleware import OBSERVER_SCHEMA_VERSION, VALID_MIDDLEWARE
@@ -1907,6 +1907,31 @@ class PluginManager:
             # Scanned anew: the plugin may have been installed or edited since.
             return self._change_one(name, self._find_manifests(), lambda m: self._load_one(m, again=again))
 
+    @staticmethod
+    def _pick(name: str, manifests: Dict[str, PluginManifest]) -> Tuple[Optional[PluginManifest], Optional[str]]:
+        """The plugin with key or bare name *name*, or why there is none to change."""
+        keys = [name] if name in manifests else sorted(k for k, m in manifests.items() if m.name == name)
+        if len(keys) != 1:
+            return None, f"several plugins are called '{name}': {', '.join(keys)}" if keys else f"no plugin '{name}'"
+        manifest = manifests[keys[0]]
+        return (None, _OWN_LOADER) if manifest.kind in {"exclusive", "model-provider"} else (manifest, None)
+
+    def find(self, name: str) -> Tuple[Optional[PluginManifest], Optional[str]]:
+        """The plugin ``load``, ``unload`` or ``reload`` would act on, or why none."""
+        self.discover_and_load()
+        with self._load_lock:
+            return self._pick(name, {**{k: p.manifest for k, p in self._plugins.items()}, **self._find_manifests()})
+
+    def is_loaded(self, key: str) -> bool:
+        loaded = self._plugins.get(key)
+        return loaded is not None and loaded.enabled
+
+    def is_guard(self, key: str) -> bool:
+        """Whether plugin *key*, as loaded or as it is on disk, blocks when it fails."""
+        loaded, (found, _) = self._plugins.get(key), self.find(key)
+        manifests = [m for m in (loaded.manifest if loaded else None, found) if m is not None]
+        return any("block" in m.on_failure.values() for m in manifests)
+
     def _change_one(
         self, name: str, manifests: Dict[str, PluginManifest], change: Callable[[PluginManifest], PluginChange],
     ) -> PluginChange:
@@ -1915,14 +1940,10 @@ class PluginManager:
             return PluginChange(name, error="plugins are off in this run")
         if self._loading:
             return PluginChange(name, error="asked for by a plugin that is being loaded or unloaded")
-        keys = [name] if name in manifests else sorted(k for k, m in manifests.items() if m.name == name)
-        if len(keys) != 1:
-            error = f"several plugins are called '{name}': {', '.join(keys)}" if keys else f"no plugin '{name}'"
+        manifest, error = self._pick(name, manifests)
+        if manifest is None:
             return PluginChange(name, error=error)
-        manifest = manifests[keys[0]]
-        if manifest.kind in {"exclusive", "model-provider"}:
-            return PluginChange(keys[0], error=_OWN_LOADER)
-        self._loading, self._only = True, keys[0]
+        self._loading, self._only = True, manifest.key or manifest.name
         try:
             return change(manifest)
         finally:
@@ -2819,6 +2840,24 @@ def get_plugin_auxiliary_tasks() -> List[Dict[str, Any]]:
     """
     manager = _ensure_plugins_discovered()
     return [manager._aux_tasks[k] for k in sorted(manager._aux_tasks)]
+
+
+def format_plugin_list() -> str:
+    """The plugins and what each has registered, as ``/plugins`` shows them."""
+    plugins = _ensure_plugins_discovered().list_plugins()
+    if not plugins:
+        return (
+            "No plugins installed.\n"
+            f"Drop plugin directories into {display_janus_home()}/plugins/ to get started."
+        )
+    lines = [f"Plugins ({len(plugins)}):"]
+    for p in plugins:
+        version = f" v{p['version']}" if p["version"] else ""
+        parts = [f"{p[kind]} {kind}" for kind in ("tools", "hooks", "commands") if p.get(kind)]
+        detail = f" ({', '.join(parts)})" if parts else ""
+        error = f" — {p['error']}" if p["error"] else ""
+        lines.append(f"  {'✓' if p['enabled'] else '✗'} {p['name']}{version}{detail}{error}")
+    return "\n".join(lines)
 
 
 def get_plugin_toolsets() -> List[tuple]:

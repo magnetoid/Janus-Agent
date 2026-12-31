@@ -200,8 +200,10 @@ COMMAND_REGISTRY: list[CommandDef] = [
     CommandDef("browser", "Connect browser tools to your live Chromium-family browser via CDP", "Tools & Skills",
                cli_only=True, args_hint="[connect|disconnect|status]",
                subcommands=("connect", "disconnect", "status")),
-    CommandDef("plugins", "List installed plugins and their status",
-               "Tools & Skills", cli_only=True),
+    CommandDef("plugins", "List plugins, or turn one on, off or load it again while Janus runs",
+               "Tools & Skills", cli_only=True, gateway_config_gate="plugins.hot_reload",
+               args_hint="[enable|disable|reload <name> [--now]]",
+               subcommands=("enable", "disable", "reload")),
 
     # Info
     CommandDef("commands", "Browse all commands and skills (paginated)", "Info",

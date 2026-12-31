@@ -306,3 +306,14 @@ def test_new_session_with_duplicate_title_surfaces_error(capsys):
     captured = capsys.readouterr()
     assert "New session started: Dup" not in captured.out
     assert "New session started!" in captured.out
+
+
+@pytest.mark.parametrize("waiting", [True, False])
+def test_new_session_takes_plugin_tools_that_waited_for_it(tmp_path, waiting):
+    cli = _prepare_cli_with_active_session(tmp_path)
+    cli._plugin_tools_wait = waiting
+    cli._take_current_plugin_tools = MagicMock()
+
+    cli.process_command("/new")
+
+    assert cli._take_current_plugin_tools.called is waiting
