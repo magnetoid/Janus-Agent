@@ -913,6 +913,26 @@ class TestRunJobSessionPersistence:
         fake_db.close.assert_called_once()
         mock_agent.close.assert_called_once()
 
+    def test_a_run_meets_the_plugins_config_has_now(self, tmp_path):
+        """A job at night: no message came in after the plugin was turned on."""
+        order = []
+        with patch("cron.scheduler._janus_home", tmp_path), \
+             patch("cron.scheduler._resolve_origin", return_value=None), \
+             patch("dotenv.load_dotenv"), \
+             patch("janus_state.SessionDB", return_value=MagicMock()), \
+             patch("janus_cli.runtime_provider.resolve_runtime_provider", return_value={
+                 "api_key": "k", "base_url": "https://example.invalid/v1",
+                 "provider": "openrouter", "api_mode": "chat_completions",
+             }), \
+             patch("janus_cli.plugins_command.follow_config", side_effect=lambda: order.append("plugins")), \
+             patch("cron.scheduler._cron_toolsets", side_effect=lambda *_: order.append("toolsets") or (None, None)), \
+             patch("run_agent.AIAgent") as agent_cls:
+            agent_cls.return_value.run_conversation.return_value = {"final_response": "ok"}
+            success, *_ = run_job({"id": "test-job", "name": "test", "prompt": "hello"})
+
+        assert success is True
+        assert order == ["plugins", "toolsets"]
+
     def test_run_job_titles_cron_session_from_job_not_important_hint(self, tmp_path):
         # The cron session's first message is the injected "[IMPORTANT: …]"
         # hint, which used to surface as the sidebar/history row label. run_job

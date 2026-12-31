@@ -318,6 +318,45 @@ Plugins (1):
   ✓ calculator v1.0.0 (2 tools, 1 hooks)
 ```
 
+### Reloading while you work
+
+With `plugins.hot_reload: true` you do not have to restart Janus after an edit:
+
+```
+/plugins reload calculator
+```
+
+Your files are read again, submodules included, and the new `register(ctx)` runs. Everything the old version registered through `ctx` is removed after that, including tools you renamed or deleted. If the new version does not load, the old one keeps running and the answer says why. Tools change in new conversations (`/new`); add `--now` to update open ones. Plugins installed with pip need a restart.
+
+What you started yourself, Janus cannot take back. If your plugin starts a thread, opens a connection or changes something outside `ctx`, add an optional `teardown(ctx)` next to `register`:
+
+```python
+import threading
+
+_stop = threading.Event()
+_worker = None
+
+
+def _poll():
+    while not _stop.wait(30):
+        ...
+
+
+def register(ctx):
+    global _worker
+    _worker = threading.Thread(target=_poll, name="calculator-poll", daemon=True)
+    _worker.start()
+
+
+def teardown(ctx):
+    _stop.set()
+```
+
+- It runs when the plugin is unloaded, and for the old version when a new one is loaded. It does not run when Janus exits.
+- On a reload the new version's `register` runs before the old `teardown`, so both can be there for a moment. Each has its own module state.
+- Janus waits up to a second for your threads to end and names those that did not.
+- After `teardown`, `ctx.inject_message`, `ctx.dispatch_tool` and `ctx.llm` refuse to work.
+
 ### Debugging plugin discovery
 
 If your plugin doesn't show up — or shows up but isn't loading — set `JANUS_PLUGINS_DEBUG=1` to get verbose discovery logs on stderr:

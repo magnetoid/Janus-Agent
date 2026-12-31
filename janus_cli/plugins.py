@@ -1392,6 +1392,8 @@ class PluginManager:
         # entries stacked on it since, newest last.
         self._slots: Dict[Tuple[str, str], Dict[str, Any]] = {}
         # One discovery at a time; a reload may be asked for from any tool call.
+        # ``plugins.enabled`` and ``plugins.disabled`` as last acted on.
+        self.config_lists: Tuple[Optional[Set[str]], Set[str]] = (None, set())
         self._load_lock = threading.RLock()
         self._loading = False
         # The plugin being changed when it is only one; None: all of them.
@@ -1734,9 +1736,12 @@ class PluginManager:
         before = dict(self._plugins)
         disabled = _get_disabled_plugins()
         enabled = _get_enabled_plugins()  # None = opt-in default (nothing enabled)
+        self.config_lists = (enabled, disabled)
         to_load: List[PluginManifest] = []
         for lookup_key, manifest in winners.items():
             off = self._why_off(lookup_key, manifest, disabled, enabled)
+            if off is not None and again and self._waits_for_a_word(lookup_key):
+                off = None
             if off is not None:
                 self._plugins[lookup_key] = LoadedPlugin(manifest=manifest, enabled=False, error=off)
                 logger.debug("Skipping '%s' (%s)", lookup_key, off)
@@ -1813,6 +1818,21 @@ class PluginManager:
                 len(self._plugins),
                 sum(1 for p in self._plugins.values() if p.enabled),
             )
+
+    def _waits_for_a_word(self, key: str) -> bool:
+        """Whether *key* runs only because it is a guard nobody took out yet.
+
+        With ``plugins.hot_reload`` on, turning a guard off in config.yaml is
+        not enough: see ``plugins_command.follow_config``.
+        """
+        from janus_cli.plugins_command import hot_reload_enabled
+
+        loaded = self._plugins.get(key)
+        return (
+            loaded is not None and loaded.enabled
+            and "block" in loaded.manifest.on_failure.values()
+            and hot_reload_enabled()
+        )
 
     def _start_load(self) -> None:
         with self._ledger_lock:
@@ -1921,6 +1941,33 @@ class PluginManager:
         self.discover_and_load()
         with self._load_lock:
             return self._pick(name, {**{k: p.manifest for k, p in self._plugins.items()}, **self._find_manifests()})
+
+    def on_disk(self, name: str) -> List[PluginManifest]:
+        """The plugins with key or bare name *name*. Only reads manifests."""
+        manifests = self._find_manifests()
+        return [manifests[name]] if name in manifests else [m for m in manifests.values() if m.name == name]
+
+    def turned_in_config(self, enabled: Set[str], disabled: Set[str]) -> Tuple[List[str], List[str]]:
+        """Plugins these lists turn off, and on, compared with ``config_lists``.
+
+        Only what changed: one that is on but did not load is not tried again,
+        and one changed by ``load`` or ``unload`` is left as it is.
+        """
+        self.discover_and_load()
+        with self._load_lock:
+            enabled_before, disabled_before = self.config_lists
+            manifests = {**{k: p.manifest for k, p in self._plugins.items()}, **self._find_manifests()}
+            off, on = [], []
+            for key, manifest in manifests.items():
+                if manifest.kind in {"exclusive", "model-provider"}:
+                    continue
+                before = self._why_off(key, manifest, disabled_before, enabled_before) is None
+                now = self._why_off(key, manifest, disabled, enabled) is None
+                if now and not before and not self.is_loaded(key):
+                    on.append(key)
+                elif before and not now and self.is_loaded(key):
+                    off.append(key)
+            return off, on
 
     def is_loaded(self, key: str) -> bool:
         loaded = self._plugins.get(key)
@@ -2753,8 +2800,14 @@ def _ensure_plugins_discovered(force: bool = False) -> PluginManager:
 
     Pass ``force=True`` to rescan in the current process.
     """
+    from janus_cli.plugins_command import hot_reload_enabled
+    from tools.registry import registry
+
     manager = get_plugin_manager()
-    manager.discover_and_load(force=force)
+    # A tool asks for this in the middle of a turn. It may be the first to see
+    # a change in config.yaml, which open conversations do not follow.
+    with registry.holding() if force and hot_reload_enabled() else contextlib.nullcontext():
+        manager.discover_and_load(force=force)
     return manager
 
 

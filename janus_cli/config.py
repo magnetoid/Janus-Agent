@@ -916,7 +916,8 @@ DEFAULT_CONFIG = {
     # Plugin allow/deny lists ({enabled: [...], disabled: [...]}); `janus plugins`.
     # No `enabled` key = the legacy "everything not disabled" behaviour.
     # `hot_reload: true` (off by default) lets `/plugins enable|disable|reload
-    # <name>` change a plugin in the running CLI or gateway.
+    # <name>` change a plugin in the running CLI, TUI or gateway, and has the
+    # gateway follow changes to the two lists.
     "plugins": {},
     # Image/video generation provider + model ({provider, model, ...}); `janus tools`
     "image_gen": {},

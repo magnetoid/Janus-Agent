@@ -126,9 +126,9 @@ async def post_agent_plugin_install(request: web_server_mod.Request, body: web_s
 async def post_agent_plugin_enable(request: web_server_mod.Request, name: str):
     web_server_mod._require_token(request)
     name = web_server_mod._validate_plugin_name(name)
-    from janus_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
+    from janus_cli.plugins_cmd import set_plugin_enabled
 
-    result = dashboard_set_agent_plugin_enabled(name, enabled=True)
+    result = set_plugin_enabled(name, True)
     if not result.get("ok"):
         raise web_server_mod.HTTPException(status_code=400, detail=result.get("error") or "Enable failed.")
     return result
@@ -137,9 +137,9 @@ async def post_agent_plugin_enable(request: web_server_mod.Request, name: str):
 async def post_agent_plugin_disable(request: web_server_mod.Request, name: str):
     web_server_mod._require_token(request)
     name = web_server_mod._validate_plugin_name(name)
-    from janus_cli.plugins_cmd import dashboard_set_agent_plugin_enabled
+    from janus_cli.plugins_cmd import set_plugin_enabled
 
-    result = dashboard_set_agent_plugin_enabled(name, enabled=False)
+    result = set_plugin_enabled(name, False)
     if not result.get("ok"):
         raise web_server_mod.HTTPException(status_code=400, detail=result.get("error") or "Disable failed.")
     return result

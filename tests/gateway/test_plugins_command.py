@@ -1,8 +1,10 @@
 # ruff: noqa: F811 - `mgr` is a fixture imported from the reload tests
 """``/plugins`` in the gateway: who is asked, and what open conversations keep."""
 
+import asyncio
 import threading
 from collections import OrderedDict
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -52,6 +54,7 @@ def _clean():
 @pytest.fixture
 def runner():
     runner = object.__new__(GatewayRunner)
+    runner._running_agents = {}
     runner.config = GatewayConfig(platforms={Platform.TELEGRAM: PlatformConfig(enabled=True, token="***")})
     adapter = MagicMock()
     adapter.send_slash_confirm = AsyncMock(return_value=None)
@@ -294,3 +297,101 @@ async def test_now_leaves_the_mark_of_a_model_switch_alone(runner, mgr):
     await say(runner, "/plugins enable alpha --now")
 
     assert runner._agent_cache[KEY] == (opened, mark)
+
+
+# ── Changes made by another process ────────────────────────────────────────
+
+
+@pytest.mark.asyncio
+async def test_a_message_meets_the_plugins_config_has_now(runner, mgr):
+    write("alpha", _tool())
+    configure()
+    mgr.discover_and_load()
+    configure("alpha")
+
+    seen = []
+    runner._run_pre_dispatch_hooks = lambda *_: seen.append(registry.get_entry(TOOL))
+    await runner._handle_message(MessageEvent(text="hi", source=SOURCE, message_id="m1"))
+    assert seen and seen[0] is not None
+
+
+@pytest.mark.asyncio
+async def test_a_message_to_a_running_agent_does_not_wait_for_plugins(runner, mgr):
+    """/stop and /approve must get through; the running turn has its plugins."""
+    write("alpha", _tool())
+    configure()
+    mgr.discover_and_load()
+    configure("alpha")
+    runner._running_agents[runner._session_key_for_source(SOURCE)] = object()
+
+    seen = []
+    runner._run_pre_dispatch_hooks = lambda *_: seen.append(registry.get_entry(TOOL))
+    await runner._handle_message(MessageEvent(text="/stop", source=SOURCE, message_id="m1"))
+    assert seen == [None]
+
+
+@pytest.mark.asyncio
+async def test_following_config_does_not_queue_behind_running_turns(runner, mgr):
+    write("alpha", _tool())
+    configure()
+    mgr.discover_and_load()
+    configure("alpha")
+    loop, release = asyncio.get_running_loop(), threading.Event()
+    loop.set_default_executor(ThreadPoolExecutor(1))
+    turn_ = loop.run_in_executor(None, release.wait, 20)
+
+    seen = []
+    runner._run_pre_dispatch_hooks = lambda *_: seen.append(registry.get_entry(TOOL))
+    try:
+        await asyncio.wait_for(
+            runner._handle_message(MessageEvent(text="hi", source=SOURCE, message_id="m1")), 10)
+    finally:
+        release.set()
+        await turn_
+    assert seen and seen[0] is not None
+
+
+def test_following_config_leaves_open_conversations_alone(runner, mgr):
+    from janus_cli.plugins_command import follow_config
+
+    write("alpha", _tool())
+    configure()
+    mgr.discover_and_load()
+    agent = turn(runner)
+    tools = list(agent.tools)
+
+    configure("alpha")
+    follow_config()
+    assert turn(runner) is agent and agent.tools == tools
+    assert TOOL in turn(runner, "another").valid_tool_names
+
+    opened = turn(runner, "another")
+    configure()
+    follow_config()
+    assert turn(runner, "another") is opened
+    assert TOOL not in turn(runner, "third").valid_tool_names
+
+
+@pytest.mark.asyncio
+async def test_an_api_request_meets_the_plugins_config_has_now(mgr):
+    from gateway.platforms.api_server import APIServerAdapter
+
+    write("alpha", _tool())
+    configure()
+    mgr.discover_and_load()
+    configure("alpha")
+
+    class Stop(Exception):
+        pass
+
+    adapter = object.__new__(APIServerAdapter)
+    seen = []
+
+    def _create(**_):
+        seen.append(registry.get_entry(TOOL))
+        raise Stop
+
+    adapter._create_agent = _create
+    with pytest.raises(Stop):
+        await adapter._run_agent_inner("hi", [])
+    assert seen[0] is not None

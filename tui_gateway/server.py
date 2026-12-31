@@ -240,6 +240,10 @@ class _SlashWorker:
         threading.Thread(target=self._drain_stdout, daemon=True).start()
         threading.Thread(target=self._drain_stderr, daemon=True).start()
 
+    @property
+    def busy(self) -> bool:
+        return self._lock.locked()
+
     def _drain_stdout(self):
         for line in self.proc.stdout or []:
             try:
@@ -6411,12 +6415,15 @@ def _(rid, params: dict) -> dict:
             # The user already consented to the prompt-cache invalidation via
             # the confirm gate above.  Mirrors gateway/run.py::_execute_mcp_reload.
             try:
+                from janus_cli.plugins_command import with_kept_tools
                 from model_tools import get_tool_definitions
 
-                new_defs = get_tool_definitions(
+                # The client also calls this on every change of config.yaml,
+                # which /plugins makes.
+                new_defs = with_kept_tools(agent, get_tool_definitions(
                     enabled_toolsets=_load_enabled_toolsets(),
                     quiet_mode=True,
-                )
+                ))
                 agent.tools = new_defs
                 agent.valid_tool_names = (
                     {t["function"]["name"] for t in new_defs} if new_defs else set()
@@ -7738,6 +7745,62 @@ def _mirror_slash_side_effects(sid: str, session: dict, command: str) -> str:
     return ""
 
 
+def _plugins_command(sid: str, session: dict, arg: str) -> str:
+    """/plugins: list them, or change one while the TUI runs."""
+    from janus_cli import plugins_command as cmd
+    from janus_cli.plugins import format_plugin_list
+
+    if not arg.strip():
+        return format_plugin_list()
+    if not cmd.hot_reload_enabled():
+        return cmd.OFF
+    words = arg.split()
+    confirmed = len(words) > 1 and words[-1].lower() == "confirm"
+    text = " ".join(words[:-1] if confirmed else words)
+    request = cmd.prepare(text)
+    if request.error:
+        return request.error
+    if request.now and session.get("running"):
+        return "session busy — /interrupt the current turn before running /plugins --now"
+    approvals = _load_cfg().get("approvals")
+    ask_now = request.now and (not isinstance(approvals, dict) or approvals.get("mcp_reload_confirm", True))
+    if (request.guard or ask_now) and not confirmed:
+        return f"⚠️  {cmd.confirm_text(request)}\n\nNothing was changed. Type `/plugins {text} confirm` to go ahead."
+
+    outcome = cmd.apply(request)
+    if not outcome.ok:
+        return outcome.text
+    lines = [outcome.text]
+    with _sessions_lock:
+        open_sessions = list(_sessions.items())
+    updated = busy = 0
+    for other_sid, other in open_sessions:
+        # Their workers still have the plugins from before, and would run the
+        # slash command of one that is off now.
+        if other.get("slash_worker"):
+            other["slash_worker_outdated"] = True
+        agent = other.get("agent")
+        if agent is None:
+            continue
+        with other["history_lock"]:  # A turn starts under it.
+            running = bool(other.get("running"))
+            if running or not request.now:
+                cmd.keep_tools(agent, outcome.tools)
+                busy += running
+                continue
+            if not cmd.refresh_agent(agent, "cli"):
+                continue
+            other["history"].append(cmd.history_note(request))
+            other["history_version"] = int(other.get("history_version", 0)) + 1
+        updated += 1
+        _emit("session.info", other_sid, _session_info(agent, other))
+    if request.now:
+        lines.append(f"Open conversations whose tools changed: {updated}.")
+        if busy:
+            lines.append(f"{busy} in the middle of a turn: tools left as they were.")
+    return "\n".join(lines)
+
+
 @method("slash.exec")
 def _(rid, params: dict) -> dict:
     session, err = _sess(params, rid)
@@ -7771,13 +7834,13 @@ def _(rid, params: dict) -> dict:
                 "snapshot restore mutates live config/state; use command.dispatch for /snapshot restore",
             )
 
-    if _cmd_base == "plugins" and _cmd_arg.strip():
-        # The worker is a process of its own: it would change its plugins, not
-        # the ones this conversation runs with, and report it as done.
-        return _ok(rid, {"output": (
-            "/plugins enable|disable|reload does not work in the TUI yet. "
-            "Use `janus plugins enable|disable <name>` in a terminal and restart Janus."
-        )})
+    if _cmd_base == "plugins":
+        # Not in the worker: that is a process of its own, with its own
+        # plugins, not the ones this conversation runs with.
+        try:
+            return _ok(rid, {"output": _plugins_command(params.get("session_id", ""), session, _cmd_arg)})
+        except Exception as e:
+            return _ok(rid, {"output": f"Plugin system error: {e}"})
 
     try:
         from agent.skill_commands import get_skill_commands
@@ -7812,7 +7875,11 @@ def _(rid, params: dict) -> dict:
             return _ok(rid, {"output": f"Plugin command error: {e}"})
 
     worker = session.get("slash_worker")
+    if worker and session.get("slash_worker_outdated") and not worker.busy:
+        worker.close()
+        worker = None
     if not worker:
+        session["slash_worker_outdated"] = False
         try:
             worker = _SlashWorker(
                 session["session_key"],

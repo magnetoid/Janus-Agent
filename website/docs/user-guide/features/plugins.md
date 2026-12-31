@@ -163,6 +163,8 @@ janus plugins enable <name>      # add to allow-list
 janus plugins disable <name>     # remove from allow-list + add to disabled
 ```
 
+The dashboard's Plugins page writes the same two lists. A Janus that is already running takes the change up as described in [Changing plugins while Janus runs](#changing-plugins-while-janus-runs).
+
 After `janus plugins install owner/repo`, you're asked `Enable 'name' now? [y/N]` — defaults to no. Skip the prompt for scripted installs with `--enable` or `--no-enable`.
 
 ### What the allow-list does NOT gate
@@ -313,13 +315,43 @@ Plugins occupy one of three states:
 
 | State | Meaning | In `plugins.enabled`? | In `plugins.disabled`? |
 |---|---|---|---|
-| `enabled` | Loaded on next session | Yes | No |
+| `enabled` | Loaded when Janus starts, or [while it runs](#changing-plugins-while-janus-runs) | Yes | No |
 | `disabled` | Explicitly off — won't load even if also in `enabled` | (irrelevant) | Yes |
 | `not enabled` | Discovered but never opted in | No | No |
 
 The default for a newly-installed or bundled plugin is `not enabled`. `janus plugins list` shows all three distinct states so you can tell what's been explicitly turned off vs. what's just waiting to be enabled.
 
 In a running session, `/plugins` shows which plugins are currently loaded.
+
+### Changing plugins while Janus runs
+
+By default a running Janus keeps the plugins it started with, and a change needs a restart. Turn on `hot_reload` to change them without one:
+
+```bash
+janus config set plugins.hot_reload true
+```
+
+Then, in the CLI, the TUI or a chat:
+
+```
+/plugins enable my-plugin
+/plugins disable my-plugin
+/plugins reload my-plugin          # after you edited or updated its files
+```
+
+The gateway also follows `plugins.enabled` and `plugins.disabled` in `config.yaml`: a change made with `janus plugins enable` in a terminal, on the dashboard or in an editor is in force from its next message, API request or cron job. A CLI or TUI that is already open does not follow the file; use `/plugins` there.
+
+What changes when:
+
+- **At once, everywhere:** hooks, slash commands and providers. A tool of a plugin that is off can no longer be called.
+- **In new conversations (`/new`):** the list of tools. An open conversation keeps the list it has, because changing it costs the provider's prompt cache. A conversation through the API server gets the current list with its next request, because an agent is built for each. Add `--now` to update open conversations too; Janus asks first.
+- **After a restart:** chat platforms, `janus` subcommands and context engines that a plugin adds. The answer names them. Memory and model providers are not changed by `/plugins` at all.
+
+A plugin with `on_failure: block` is a guard. `/plugins disable` asks before it takes one out, and the gateway keeps a guard that was only turned off in `config.yaml` until you confirm with `/plugins disable <name>` in a chat or restart it.
+
+Turning a plugin on or off does not touch `platform_toolsets`. If you turned its toolset off for a platform in `janus tools`, it stays off there.
+
+Before you turn `hot_reload` on: whatever can write to `config.yaml` and to the plugins directory can then get code into the running gateway without a restart. The integrity check of plugin files applies to a reload as it does at startup.
 
 ## Injecting Messages
 

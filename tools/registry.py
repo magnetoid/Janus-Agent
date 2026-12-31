@@ -186,11 +186,12 @@ class ToolRegistry:
         ``agent_generation`` moved on is built anew, which costs the
         conversation its prompt cache.
         """
+        before = getattr(self._holding, "on", False)
         self._holding.on = True
         try:
             yield
         finally:
-            self._holding.on = False
+            self._holding.on = before
 
     @property
     def agent_generation(self) -> int:

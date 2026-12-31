@@ -692,13 +692,13 @@ export const api = {
     }),
 
   enableAgentPlugin: (name: string) =>
-    fetchJSON<{ ok: boolean; name: string; unchanged?: boolean }>(
+    fetchJSON<{ ok: boolean; name: string; unchanged?: boolean; message?: string }>(
       `/api/dashboard/agent-plugins/${pluginPath(name)}/enable`,
       { method: "POST" },
     ),
 
   disableAgentPlugin: (name: string) =>
-    fetchJSON<{ ok: boolean; name: string; unchanged?: boolean }>(
+    fetchJSON<{ ok: boolean; name: string; unchanged?: boolean; message?: string }>(
       `/api/dashboard/agent-plugins/${pluginPath(name)}/disable`,
       { method: "POST" },
     ),
@@ -1933,6 +1933,7 @@ export interface AgentPluginInstallResponse {
   missing_env?: string[];
   after_install_path?: string | null;
   enabled?: boolean;
+  message?: string;
   error?: string;
 }
 
@@ -1941,6 +1942,7 @@ export interface AgentPluginUpdateResponse {
   name?: string;
   output?: string;
   unchanged?: boolean;
+  message?: string;
   error?: string;
 }
 

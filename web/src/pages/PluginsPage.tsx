@@ -37,7 +37,7 @@ export default function PluginsPage() {
   const [providerBusy, setProviderBusy] = useState(false);
   const [rowBusy, setRowBusy] = useState<string | null>(null);
 
-  const { toast, showToast } = useToast();
+  const { toast, showToast } = useToast(8000);
   const { t } = useI18n();
   const { setAfterTitle } = usePageHeader();
 
@@ -87,7 +87,7 @@ export default function PluginsPage() {
         force: installForce,
         enable: installEnable,
       });
-      showToast(`${r.plugin_name ?? id} installed`, "success");
+      showToast([`${r.plugin_name ?? id} installed`, r.message].filter(Boolean).join(". "), "success");
       if ((r.warnings?.length ?? 0) > 0) showToast(r.warnings!.join(" "), "error");
       if ((r.missing_env?.length ?? 0) > 0)
         showToast(`${t.pluginsPage.missingEnvWarn} ${r.missing_env!.join(", ")}`, "error");
@@ -438,8 +438,8 @@ function PluginRowCard(props: PluginRowCardProps) {
                 size="sm"
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
-                    await api.disableAgentPlugin(row.name);
-                    showToast(t.pluginsPage.disableRuntime, "success");
+                    const r = await api.disableAgentPlugin(row.name);
+                    showToast([t.pluginsPage.disableRuntime, r.message].filter(Boolean).join(". "), "success");
                   });
                 }}
               >
@@ -452,8 +452,8 @@ function PluginRowCard(props: PluginRowCardProps) {
                 size="sm"
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
-                    await api.enableAgentPlugin(row.name);
-                    showToast(t.pluginsPage.enableRuntime, "success");
+                    const r = await api.enableAgentPlugin(row.name);
+                    showToast([t.pluginsPage.enableRuntime, r.message].filter(Boolean).join(". "), "success");
                   });
                 }}
               >
@@ -483,8 +483,8 @@ function PluginRowCard(props: PluginRowCardProps) {
                 size="sm"
                 onClick={() => {
                   void setRuntimeLoading(row.name, async () => {
-                    await api.updateAgentPlugin(row.name);
-                    showToast(t.pluginsPage.updateGit, "success");
+                    const r = await api.updateAgentPlugin(row.name);
+                    showToast(r.message ?? t.pluginsPage.updateGit, "success");
                   });
                 }}
               >
