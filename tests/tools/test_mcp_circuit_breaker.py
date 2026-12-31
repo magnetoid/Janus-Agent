@@ -250,3 +250,65 @@ def test_circuit_breaker_cleared_on_reconnect(monkeypatch, tmp_path):
         )
     finally:
         _cleanup(mcp_tool, "srv")
+
+
+def test_a_refusal_from_the_tool_is_not_an_outage(monkeypatch, tmp_path):
+    """A result with isError set is the server's own answer (a wrong argument,
+    say): the server is up. Counting it told the model that the server was
+    "unreachable" after three refusals, and blocked every other tool on it.
+    """
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+
+    from tools import mcp_tool
+    from tools.mcp_tool import _make_tool_handler
+
+    call_count = {"n": 0}
+
+    async def _call_tool_refuses(*a, **kw):
+        call_count["n"] += 1
+        result = MagicMock()
+        result.isError = True
+        block = MagicMock()
+        block.text = "activity_id is missing"
+        result.content = [block]
+        return result
+
+    _install_stub_server(mcp_tool, "srv", _call_tool_refuses)
+    mcp_tool._ensure_mcp_loop()
+
+    try:
+        handler = _make_tool_handler("srv", "tool1", 10.0)
+        # Two real failures before it: the answer shows the server is back.
+        mcp_tool._server_error_counts["srv"] = mcp_tool._CIRCUIT_BREAKER_THRESHOLD - 1
+        tries = mcp_tool._CIRCUIT_BREAKER_THRESHOLD + 2
+        for _ in range(tries):
+            assert json.loads(handler({})) == {"error": "activity_id is missing"}
+        assert call_count["n"] == tries, "every call must reach the server"
+        assert mcp_tool._server_error_counts.get("srv", 0) == 0
+    finally:
+        _cleanup(mcp_tool, "srv")
+
+
+def test_calls_that_never_reach_the_server_still_open_the_breaker(monkeypatch, tmp_path):
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path))
+
+    from tools import mcp_tool
+    from tools.mcp_tool import _make_tool_handler
+
+    call_count = {"n": 0}
+
+    async def _call_tool_fails(*a, **kw):
+        call_count["n"] += 1
+        raise RuntimeError("connection refused")
+
+    _install_stub_server(mcp_tool, "srv", _call_tool_fails)
+    mcp_tool._ensure_mcp_loop()
+
+    try:
+        handler = _make_tool_handler("srv", "tool1", 10.0)
+        for _ in range(mcp_tool._CIRCUIT_BREAKER_THRESHOLD):
+            assert "connection refused" in json.loads(handler({}))["error"]
+        assert "unreachable" in json.loads(handler({}))["error"]
+        assert call_count["n"] == mcp_tool._CIRCUIT_BREAKER_THRESHOLD
+    finally:
+        _cleanup(mcp_tool, "srv")

@@ -271,6 +271,35 @@ async def test_session_chat_stream_emits_lifecycle_events_and_keepalive_safe_sha
 
 
 @pytest.mark.asyncio
+async def test_session_chat_stream_says_when_a_tool_failed(adapter, session_db):
+    """The agent reports every ended tool as tool.completed, with is_error. A
+    client of the stream gets tool.failed for the ones that failed."""
+    session_id = session_db.create_session("tool-session", "api_server")
+
+    async def fake_run(**kwargs):
+        progress = kwargs["tool_progress_callback"]
+        for name, failed in (("save", True), ("look", False)):
+            progress("tool.started", name, "", {})
+            progress("tool.completed", name, None, None, duration=0.1, is_error=failed, result="inside")
+        return {"final_response": "Done", "session_id": session_id}, {}
+
+    app = _create_session_app(adapter)
+    with patch.object(adapter, "_run_agent", side_effect=fake_run):
+        async with TestClient(TestServer(app)) as cli:
+            resp = await cli.post(f"/api/sessions/{session_id}/chat/stream", json={"message": "save it"})
+            body = await resp.text()
+
+    import json as _json
+    events = []
+    for block in body.split("\n\n"):
+        lines = dict(line.split(": ", 1) for line in block.splitlines() if ": " in line)
+        if lines.get("event", "").startswith("tool."):
+            events.append((lines["event"], _json.loads(lines["data"])["tool_name"]))
+    assert events == [("tool.started", "save"), ("tool.failed", "save"), ("tool.started", "look"), ("tool.completed", "look")]
+    assert "inside" not in body  # what the tool answered stays out of the stream, as before
+
+
+@pytest.mark.asyncio
 async def test_session_chat_stream_run_completed_carries_turn_transcript(adapter, session_db):
     """run.completed must include the full interleaved turn transcript so a
     client that lost intermediate (pre-tool-call) assistant text from the live
