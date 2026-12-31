@@ -13657,18 +13657,39 @@ class GatewayRunner:
         Returns the session keys whose tools changed, and how many failed.
         """
         from janus_cli.plugins_command import refresh_agent
+        from tools.registry import registry
 
         with self._agent_cache_lock:
             agents = {key: entry[0] for key, entry in self._agent_cache.items() if entry and entry[0] is not None}
         updated, failed = set(), 0
         for key, agent in agents.items():
             try:
+                generation = registry.generation
                 if refresh_agent(agent):
                     updated.add(key)
+                self._resign_cached_agent(key, agent, generation)
             except Exception:
                 failed += 1
                 logger.warning("Could not update an open conversation's tools", exc_info=True)
         return updated, failed
+
+    def _resign_cached_agent(self, session_key: str, agent: Any, generation: int) -> None:
+        """Record the toolsets a refreshed agent has now, as if built with them.
+
+        Otherwise a later config change to one of them would not be noticed.
+        """
+        sign = getattr(agent, "_sign_with", None)
+        if sign is None:
+            return
+        toolsets = agent.enabled_toolsets or []
+        with self._agent_cache_lock:
+            entry = self._agent_cache.get(session_key)
+            if not entry or entry[0] is not agent:
+                return
+            agent._built_with = (frozenset(toolsets), generation)
+            # After /model the entry holds a mark that the next turn replaces.
+            if not str(entry[1]).startswith(self._SWITCHED_CACHE_SIG_PREFIX):
+                self._agent_cache[session_key] = (agent, sign(enabled_toolsets=toolsets))
 
     async def _handle_reload_skills_command(self, event: MessageEvent) -> str:
         """Handle /reload-skills — rescan skills dir, queue a note for next turn.
@@ -17888,6 +17909,7 @@ class GatewayRunner:
                     turn_route["runtime"].get("provider") or "",
                 ):
                     agent = cached[0]
+                    agent._sign_with = _sign
                     # Promote a post-/model switched: marker to the real
                     # config hash so later turns hit the normal path.
                     if cached[1] != _sig:
@@ -17939,6 +17961,7 @@ class GatewayRunner:
                 fallback_model=self._fallback_model,
             )
             agent._built_with = (frozenset(enabled_toolsets or []), _generation)
+            agent._sign_with = _sign
             _sig = _sign(enabled_toolsets=enabled_toolsets)
             if _cache_lock and _cache is not None:
                 with _cache_lock:

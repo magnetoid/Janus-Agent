@@ -260,3 +260,30 @@ def test_a_message_right_after_the_registry_changed_keeps_the_agent(runner, mgr,
     assert cmd.apply(cmd.prepare("disable alpha" if start_on else "enable alpha")).ok
 
     assert seen == [opened]
+
+
+@pytest.mark.asyncio
+async def test_config_still_reaches_a_conversation_updated_with_now(runner, mgr):
+    write("alpha", _tool())
+    configure(approvals={"mcp_reload_confirm": False})
+    opened = turn(runner)
+    await say(runner, "/plugins enable alpha --now")
+    assert turn(runner) is opened and TOOL in opened.valid_tool_names
+
+    configure("alpha", known_plugin_toolsets={"telegram": ["reload_probe"]})
+
+    rebuilt = turn(runner)
+    assert rebuilt is not opened and TOOL not in rebuilt.valid_tool_names
+
+
+@pytest.mark.asyncio
+async def test_now_leaves_the_mark_of_a_model_switch_alone(runner, mgr):
+    write("alpha", _tool())
+    configure(approvals={"mcp_reload_confirm": False})
+    opened = turn(runner)
+    mark = f"{runner._SWITCHED_CACHE_SIG_PREFIX}m"
+    runner._agent_cache[KEY] = (opened, mark)
+
+    await say(runner, "/plugins enable alpha --now")
+
+    assert runner._agent_cache[KEY] == (opened, mark)
