@@ -1,23 +1,19 @@
 <div align="center">
-<pre>
-     ██╗ █████╗ ███╗   ██╗██╗   ██╗███████╗
-     ██║██╔══██╗████╗  ██║██║   ██║██╔════╝
-     ██║███████║██╔██╗ ██║██║   ██║███████╗
-██   ██║██╔══██║██║╚██╗██║██║   ██║╚════██║
-╚█████╔╝██║  ██║██║ ╚████║╚██████╔╝███████║
- ╚════╝ ╚═╝  ╚═╝╚═╝  ╚═══╝ ╚═════╝ ╚══════╝
-</pre>
-<strong>越用越好的 AI 智能体 · 由 Cloud Industry 打造</strong>
-</div>
+
+<img src="apps/desktop/public/janus.png" alt="Janus 标志" width="150">
 
 # Janus Agent
 
-<p align="center">
-  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Docs-GitHub-FFD700?style=for-the-badge" alt="Documentation"></a>
-  <a href="https://github.com/magnetoid/Janus-Agent/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-green?style=for-the-badge" alt="License: MIT"></a>
-  <a href="https://github.com/magnetoid/Janus-Agent"><img src="https://img.shields.io/badge/Built%20by-Cloud%20Industry-blueviolet?style=for-the-badge" alt="Built by Cloud Industry"></a>
-  <a href="README.md"><img src="https://img.shields.io/badge/Lang-English-red?style=for-the-badge" alt="English"></a>
-</p>
+**会从自己的工作中学习的开源 AI 智能体。**<br>
+运行在你自己的机器上，可以从终端、浏览器或手机与它对话。
+
+[![Tests](https://github.com/magnetoid/Janus-Agent/actions/workflows/tests.yml/badge.svg?branch=main)](https://github.com/magnetoid/Janus-Agent/actions/workflows/tests.yml)
+[![Python 3.11–3.13](https://img.shields.io/badge/python-3.11%E2%80%933.13-3776AB)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-2ea44f)](LICENSE)
+
+[English](README.md) · **中文**
+
+</div>
 
 > ### 其他 AI 智能体都患有健忘症。
 > 会话一结束，它们就忘了你的项目，重复昨天的错误，用得再多也不会变聪明。
@@ -160,7 +156,7 @@ janus update          # 更新到最新版本
 
 完整命令列表请参阅 [CLI 参考](website/docs/reference/cli-commands.md) 和 [消息网关指南](website/docs/user-guide/messaging/index.md)。
 
-[Blob](https://github.com/magnetoid/blob) 团队聊天的接入方式见 [英文 README](README.md)。
+[Blob](https://github.com/magnetoid/blob) 团队聊天的接入方式见 [英文说明](docs/blob.md)。
 
 ---
 
