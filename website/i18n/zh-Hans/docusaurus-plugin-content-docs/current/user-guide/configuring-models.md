@@ -18,8 +18,6 @@ Janus 使用两类模型槽位：
 1. **Model Settings** — 顶部面板，用于为各槽位分配模型。
 2. **使用分析** — 按排名显示所选时间段内运行过会话的所有模型，包含 token 数量、费用和能力标签。
 
-![Models 页面概览](/img/docs/dashboard-models/overview.png)
-
 顶部卡片为 **Model Settings** 面板。主行始终显示 agent 将为新会话启动的模型。点击 **Change** 打开选择器。
 
 ## 设置主模型

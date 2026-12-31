@@ -63,10 +63,10 @@ def test_every_one_liner_targets_a_raw_install_script():
 
 def test_readme_leads_with_the_one_liners_not_source_install():
     text = (_REPO / "README.md").read_text(encoding="utf-8")
-    assert "will follow" not in text.split("## 🎬", 1)[0]
-    quick = text.split("## 🚀 Quick Install", 1)[1].split("## 🎬", 1)[0]
-    first_clone = quick.find("git clone")
-    first_curl = quick.find("curl -fsSL")
+    assert "will follow" not in text
+    # By position in the file, so that headings can be reworded.
+    first_clone = text.find("git clone")
+    first_curl = text.find("curl -fsSL")
     assert first_curl != -1 and (first_clone == -1 or first_curl < first_clone)
 
 
