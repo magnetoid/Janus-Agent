@@ -47,12 +47,13 @@ janus
 <details>
 <summary>Read the script first, or pin a version</summary>
 
+There are no numbered releases yet, so an exact commit is the way to install the same version again.
+
 ```bash
 curl -fsSLo install.sh https://raw.githubusercontent.com/magnetoid/Janus-Agent/main/scripts/install.sh
 less install.sh && bash install.sh
 
-# Pin a tag or an exact commit (commit wins over tag, tag over branch)
-bash install.sh --tag <release-tag>
+# Pin an exact commit
 bash install.sh --commit <sha>
 ```
 
@@ -216,7 +217,7 @@ An agent with a shell can do damage, so decide how much room it gets.
 
 - **Approval.** Commands that look dangerous wait for your yes.
 - **Isolation.** Run commands in Docker or another backend. On macOS, a [sandbox](website/docs/user-guide/security.md#terminal-sandbox) can fence unattended jobs. It is off by default.
-- **Spending caps.** There is no limit until you set one, for example `janus config set budget.daily_usd 5`. Once it is reached, no new scheduled or delegated work starts.
+- **Spending caps.** There is no limit until you set one, for example `janus config set budget.daily_usd 5`. Once it is reached, no new scheduled or delegated work starts. It counts money, so models covered by a subscription do not count towards it.
 - **Stop switch.** `janus autonomy freeze` stops unattended work.
 - **Who may talk to it.** People who message the bot must be paired or allowed first.
 
@@ -256,6 +257,12 @@ scripts/run_tests.sh
 
 Questions and ideas go to [Discussions](https://github.com/magnetoid/Janus-Agent/discussions), bugs to [Issues](https://github.com/magnetoid/Janus-Agent/issues). Shared skills live on the [Skills Hub](https://agentskills.io).
 
+## Origins
+
+Janus Agent began in June 2026 as a fork of [Hermes Agent](https://github.com/NousResearch/hermes-agent) 0.16 by Nous Research, under the MIT License. Cloud Industry develops it independently, with its own direction and roadmap.
+
+Thank you to Nous Research and the open-source contributors who built that foundation.
+
 ## License
 
-[MIT](LICENSE). Made by Cloud Industry.
+[MIT](LICENSE). Copyright Nous Research and Cloud Industry. Made by Cloud Industry.

@@ -2,7 +2,7 @@
   "name": "janus",
   "productName": "Janus",
   "private": true,
-  "version": "0.15.1",
+  "version": "0.18.0",
   "description": "Native desktop shell for Janus Agent.",
   "author": "Cloud Industry",
   "type": "module",

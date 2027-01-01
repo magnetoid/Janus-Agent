@@ -1548,8 +1548,10 @@ def bump_version(current: str, part: str) -> str:
     return f"{major}.{minor}.{patch}"
 
 
-def update_version_files(semver: str, calver_date: str):
-    """Update version strings in source files."""
+def update_version_files(semver: str, calver_date: str) -> list[Path]:
+    """Update the version in every file that carries it; return those files to commit."""
+    changed = [VERSION_FILE, PYPROJECT_FILE]
+
     # Update __init__.py
     content = VERSION_FILE.read_text()
     content = re.sub(
@@ -1578,20 +1580,31 @@ def update_version_files(semver: str, calver_date: str):
     # Python package version. The desktop About panel reads the live Janus
     # version at runtime, but app.getVersion()/packaging metadata still come
     # from this field, so it must track pyproject to avoid drift.
-    desktop_pkg = REPO_ROOT / "apps" / "desktop" / "package.json"
-    if desktop_pkg.exists():
-        pkg_text = desktop_pkg.read_text(encoding="utf-8")
-        pkg_text = re.sub(
-            r'("version"\s*:\s*)"[^"]+"',
-            rf'\g<1>"{semver}"',
-            pkg_text,
-            count=1,
-        )
-        desktop_pkg.write_text(pkg_text, encoding="utf-8")
+    #
+    # The lock files repeat our own version. A stale uv.lock makes
+    # `uv sync --locked` refuse, so it has to move in the same commit.
+    own_version = {
+        "apps/desktop/package.json": r'("version"\s*:\s*)"[^"]+"',
+        "blob-app.json": r'("version"\s*:\s*)"[^"]+"',
+        "package-lock.json": r'("apps/desktop": \{\s*"name": "[^"]+",\s*"version": )"[^"]+"',
+        "uv.lock": r'(\nname = "janus-agent"\nversion = )"[^"]+"',
+    }
+    for name, pattern in own_version.items():
+        path = REPO_ROOT / name
+        if not path.exists():
+            continue
+        text, count = re.subn(pattern, rf'\g<1>"{semver}"', path.read_text(encoding="utf-8"), count=1)
+        if not count:
+            raise RuntimeError(f"no Janus version found in {name}")
+        path.write_text(text, encoding="utf-8")
+        changed.append(path)
 
     # Update ACP Registry manifest + npm launcher (must stay version-locked
     # with pyproject — enforced by tests/acp/test_registry_manifest.py).
     _update_acp_registry_versions(semver)
+    if ACP_REGISTRY_MANIFEST.exists():
+        changed.append(ACP_REGISTRY_MANIFEST)
+    return changed
 
 
 def _update_acp_registry_versions(semver: str) -> None:
@@ -1987,14 +2000,11 @@ def main():
 
         # Update version files
         if args.bump:
-            update_version_files(new_version, calver_date)
+            changed = update_version_files(new_version, calver_date)
             print(f"  ✓ Updated version files to v{new_version} ({calver_date})")
 
             # Commit version bump
-            add_files = [str(VERSION_FILE), str(PYPROJECT_FILE)]
-            if ACP_REGISTRY_MANIFEST.exists():
-                add_files.append(str(ACP_REGISTRY_MANIFEST))
-            add_result = git_result("add", *add_files)
+            add_result = git_result("add", *map(str, changed))
             if add_result.returncode != 0:
                 print(f"  ✗ Failed to stage version files: {add_result.stderr.strip()}")
                 return
