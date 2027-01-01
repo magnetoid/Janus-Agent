@@ -1208,6 +1208,50 @@ class TestBuildAnthropicKwargs:
         assert _forbids_sampling_params("claude-opus-4-6") is False
         assert _forbids_sampling_params("claude-sonnet-4-5") is False
 
+    @pytest.mark.parametrize("model, version", [
+        ("claude-opus-5-6", (5, 6)),
+        ("claude-haiku-5-5", (5, 5)),
+        ("claude-sonnet-5", (5, 0)),
+        ("anthropic/claude-sonnet-5.6", (5, 6)),
+        ("claude-fable-5-2", (5, 2)),
+        ("claude-opus-4-8-fast", (4, 8)),
+        ("claude-sonnet-4-5-20250929", (4, 5)),
+        ("claude-opus-4-20250514", (4, 0)),
+        ("claude-3-7-sonnet-latest", (3, 7)),
+        ("minimax-m3", (0, 0)),
+        ("", (0, 0)),
+    ])
+    def test_claude_version(self, model, version):
+        from agent.anthropic_adapter import _claude_version
+        assert _claude_version(model) == version
+
+    @pytest.mark.parametrize("model", [
+        "claude-opus-5-6", "claude-sonnet-5-6", "claude-haiku-5-5", "claude-fable-5-2",
+    ])
+    def test_claude_5_gets_adaptive_thinking_and_no_sampling(self, model):
+        """A thinking budget or a temperature is a 400 on every Claude 5 model."""
+        kwargs = build_anthropic_kwargs(
+            model=model,
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "low"},
+        )
+        assert kwargs["thinking"] == {"type": "adaptive", "display": "summarized"}
+        assert kwargs["output_config"] == {"effort": "low"}
+        assert not {"temperature", "top_p", "top_k"} & set(kwargs)
+        assert kwargs["max_tokens"] == 4096
+
+    def test_haiku_4_5_still_gets_no_thinking(self):
+        kwargs = build_anthropic_kwargs(
+            model="claude-haiku-4-5",
+            messages=[{"role": "user", "content": "hi"}],
+            tools=None,
+            max_tokens=4096,
+            reasoning_config={"enabled": True, "effort": "low"},
+        )
+        assert "thinking" not in kwargs
+
     def test_supports_fast_mode_predicate(self):
         """Fast mode is Opus 4.6 only — Opus 4.7 and others must be excluded.
 
