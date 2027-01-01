@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import platform
+import re
 import secrets
 import stat
 import subprocess
@@ -73,20 +74,24 @@ ADAPTIVE_EFFORT_MAP = {
     "minimal": "low",
 }
 
-# Models that accept the "xhigh" output_config.effort level.  Opus 4.7 added
-# xhigh as a distinct level between high and max; older adaptive-thinking
-# models (4.6) reject it with a 400.  Keep this substring list in sync with
-# the Anthropic migration guide as new model families ship.
-_XHIGH_EFFORT_SUBSTRINGS = ("4-7", "4.7", "4-8", "4.8")
+# The Claude request shape follows the model's version, not a list of names: a
+# hand-kept list stopped at 4.8, so every Claude 5 model was sent a manual
+# thinking budget and a temperature, and answered 400.
+#   4.6+  adaptive thinking (a thinking budget is deprecated, then refused)
+#   4.7+  the "xhigh" effort level, and no temperature/top_p/top_k
+# The version comes before or after the family ("claude-opus-4-8",
+# "claude-3-7-sonnet"); a date stamp ("-20250929") is not a minor version.
+_CLAUDE_VERSION_RE = re.compile(
+    r"claude-(?:[a-z]+-)?(\d{1,2})(?:[-.](\d{1,2}))?(?!\d)"
+)
 
-# Models where extended thinking is deprecated/removed (4.6+ behavior: adaptive
-# is the only supported mode; 4.7 additionally forbids manual thinking entirely
-# and drops temperature/top_p/top_k).
-_ADAPTIVE_THINKING_SUBSTRINGS = ("4-6", "4.6", "4-7", "4.7", "4-8", "4.8")
 
-# Models where temperature/top_p/top_k return 400 if set to non-default values.
-# This is the Opus 4.7 contract; future 4.x+ models are expected to follow it.
-_NO_SAMPLING_PARAMS_SUBSTRINGS = ("4-7", "4.7", "4-8", "4.8")
+def _claude_version(model: str) -> tuple[int, int]:
+    """``(major, minor)`` of a Claude model id, ``(0, 0)`` for anything else."""
+    match = _CLAUDE_VERSION_RE.search((model or "").lower())
+    return (int(match[1]), int(match[2] or 0)) if match else (0, 0)
+
+
 _FAST_MODE_SUPPORTED_SUBSTRINGS = ("opus-4-6", "opus-4.6")
 
 # ── Max output token limits per Anthropic model ───────────────────────
@@ -209,7 +214,7 @@ def _resolve_anthropic_messages_max_tokens(
 
 def _supports_adaptive_thinking(model: str) -> bool:
     """Return True for Claude 4.6+ models that support adaptive thinking."""
-    return any(v in model for v in _ADAPTIVE_THINKING_SUBSTRINGS)
+    return _claude_version(model) >= (4, 6)
 
 
 def _supports_xhigh_effort(model: str) -> bool:
@@ -220,7 +225,7 @@ def _supports_xhigh_effort(model: str) -> bool:
     and reject xhigh with an HTTP 400. Callers should downgrade xhigh→max
     when this returns False.
     """
-    return any(v in model for v in _XHIGH_EFFORT_SUBSTRINGS)
+    return _claude_version(model) >= (4, 7)
 
 
 def _forbids_sampling_params(model: str) -> bool:
@@ -230,7 +235,7 @@ def _forbids_sampling_params(model: str) -> bool:
     expected to follow suit.  Callers should omit these fields entirely rather
     than passing zero/default values (the API rejects anything non-null).
     """
-    return any(v in model for v in _NO_SAMPLING_PARAMS_SUBSTRINGS)
+    return _claude_version(model) >= (4, 7)
 
 
 def _supports_fast_mode(model: str) -> bool:
@@ -2308,7 +2313,7 @@ def build_anthropic_kwargs(
     # Claude 4.6+ models use adaptive thinking + output_config.effort.
     # Older models use manual thinking with budget_tokens.
     # MiniMax Anthropic-compat endpoints support thinking (manual mode only,
-    # not adaptive).  Haiku does NOT support extended thinking — skip entirely.
+    # not adaptive).  Haiku before 5 does NOT support extended thinking — skip.
     #
     # Kimi's /coding endpoint speaks the Anthropic Messages protocol but has
     # its own thinking semantics: when ``thinking.enabled`` is sent, Kimi
@@ -2329,7 +2334,9 @@ def build_anthropic_kwargs(
     # 4.6 behavior and preserving the activity-feed UX during long tool runs.
     _is_kimi_coding = _is_kimi_family_endpoint(base_url, model)
     if reasoning_config and isinstance(reasoning_config, dict) and not _is_kimi_coding:
-        if reasoning_config.get("enabled") is not False and "haiku" not in model.lower():
+        # Haiku takes no thinking settings before 5; from 5 on it is adaptive.
+        _no_thinking = "haiku" in model.lower() and not _supports_adaptive_thinking(model)
+        if reasoning_config.get("enabled") is not False and not _no_thinking:
             effort = str(reasoning_config.get("effort", "medium")).lower()
             budget = THINKING_BUDGET.get(effort, 8000)
             if _supports_adaptive_thinking(model):
