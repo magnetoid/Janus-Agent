@@ -1206,6 +1206,15 @@ class TestOpenAIModelExecutionGuidance:
         assert "missing_context" in text or "missing context" in text
         assert "hallucinate" in text or "guess" in text
 
+    def test_guidance_asks_for_independent_lookups_in_one_response(self):
+        """Each response costs a round trip to the model."""
+        _, _, rest = OPENAI_MODEL_EXECUTION_GUIDANCE.partition("<batch_tool_calls>")
+        text, closed, _ = rest.partition("</batch_tool_calls>")
+        assert closed
+        assert "same response" in text and "independent" in text
+        # A batch runs to its end even when an earlier call in it fails.
+        assert "depends on" in text and "changes something" in text
+
     def test_guidance_uses_xml_tags(self):
         assert "<tool_persistence>" in OPENAI_MODEL_EXECUTION_GUIDANCE
         assert "</tool_persistence>" in OPENAI_MODEL_EXECUTION_GUIDANCE
