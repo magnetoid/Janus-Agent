@@ -308,6 +308,20 @@ class TestUnifiedCronjobTool:
         assert resumed["success"] is True
         assert resumed["job"]["state"] == "scheduled"
 
+    def test_one_shot_in_the_past_is_an_error(self):
+        past = "2020-02-03T14:00:00+00:00"
+        refused = json.loads(cronjob(action="create", prompt="Check", schedule=past))
+        assert refused["success"] is False
+        assert "past" in refused["error"]
+        assert json.loads(cronjob(action="list"))["count"] == 0
+
+        created = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
+        refused = json.loads(
+            cronjob(action="update", job_id=created["job_id"], schedule=past)
+        )
+        assert refused["success"] is False
+        assert "past" in refused["error"]
+
     def test_update_schedule_recomputes_display(self):
         created = json.loads(cronjob(action="create", prompt="Check", schedule="every 1h"))
         job_id = created["job_id"]

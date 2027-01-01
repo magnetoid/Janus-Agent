@@ -351,3 +351,33 @@ def test_cron_profile_validation_errors(isolated_profiles, client):
         client.get("/api/cron/jobs", params={"profile": "missing_profile"}).status_code
         == 404
     )
+
+
+def test_past_one_shot_is_a_readable_400(isolated_profiles, client):
+    """Create, edit and resume all say why a one-shot can no longer run."""
+    past = "2020-02-03T14:00:00+00:00"
+    params = {"profile": "worker_alpha"}
+
+    refused = client.post(
+        "/api/cron/jobs", params=params, json={"prompt": "x", "schedule": past, "name": "x"}
+    )
+    assert refused.status_code == 400
+    assert "past" in refused.json()["detail"]
+
+    job = _create_job(client, "worker_alpha", prompt="x", schedule="1h", name="x")
+    url = f"/api/cron/jobs/{job['id']}"
+    refused = client.put(url, params=params, json={"updates": {"schedule": past}})
+    assert refused.status_code == 400
+    assert "past" in refused.json()["detail"]
+
+    # Its time passes while it is paused.
+    assert client.post(f"{url}/pause", params=params).status_code == 200
+    jobs_file = isolated_profiles["worker_alpha"] / "cron" / "jobs.json"
+    stored = json.loads(jobs_file.read_text(encoding="utf-8"))
+    stored["jobs"][0]["schedule"]["run_at"] = past
+    jobs_file.write_text(json.dumps(stored), encoding="utf-8")
+
+    refused = client.post(f"{url}/resume", params=params)
+    assert refused.status_code == 400
+    assert "past" in refused.json()["detail"]
+    assert _list_jobs(client, "worker_alpha")[0]["state"] == "paused"

@@ -506,6 +506,8 @@ every 1d     → Every day
 2026-03-15T09:00:00    → One-time at March 15, 2026 9:00 AM
 ```
 
+The time must be in the future: a one-shot that is more than two minutes late is refused when you create or edit a job. If a one-shot's time passes while the job is paused, resuming it is refused too. Give it a new time, or run it now with `janus cron run <job_id>`.
+
 ## Repeat behavior
 
 | Schedule type | Default repeat | Behavior |

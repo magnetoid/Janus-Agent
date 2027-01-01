@@ -394,6 +394,99 @@ class TestPauseResumeJob:
         assert resumed["paused_reason"] is None
 
 
+class TestPastOneShot:
+    """A one-shot whose time has passed can never run, so it is refused
+    instead of being stored as "scheduled" with no next run."""
+
+    PAST = "2020-02-03T14:00:00+00:00"
+
+    @staticmethod
+    def _expired_paused_job():
+        """A one-shot that was paused, and whose time then passed."""
+        job = create_job(prompt="Once", schedule="1h")
+        pause_job(job["id"])
+        jobs = load_jobs()
+        jobs[0]["schedule"]["run_at"] = TestPastOneShot.PAST
+        save_jobs(jobs)
+        return job["id"]
+
+    def test_create_is_refused_and_stores_nothing(self, tmp_cron_dir):
+        with pytest.raises(ValueError, match="2020-02-03"):
+            create_job(prompt="Once", schedule=self.PAST)
+        assert load_jobs() == []
+
+    def test_create_refuses_a_naive_time_and_a_bare_date(self, tmp_cron_dir):
+        for schedule in ("2020-02-03T14:00", "2020-02-03"):
+            with pytest.raises(ValueError, match="past"):
+                create_job(prompt="Once", schedule=schedule)
+        assert load_jobs() == []
+
+    def test_create_within_the_grace_window_still_runs(self, tmp_cron_dir):
+        just_now = (datetime.now(timezone.utc) - timedelta(seconds=30)).isoformat()
+        job = create_job(prompt="Once", schedule=just_now)
+        assert [j["id"] for j in get_due_jobs()] == [job["id"]]
+
+    @pytest.mark.parametrize("parsed", [False, True])
+    def test_update_is_refused_and_keeps_the_job(self, tmp_cron_dir, parsed):
+        job = create_job(prompt="Often", schedule="every 1h")
+        schedule = parse_schedule(self.PAST) if parsed else self.PAST
+        with pytest.raises(ValueError, match="past"):
+            update_job(job["id"], {"schedule": schedule, "name": "renamed"})
+        assert get_job(job["id"]) == job
+
+    def test_update_of_a_paused_job_is_refused(self, tmp_cron_dir):
+        job = create_job(prompt="Often", schedule="every 1h")
+        paused = pause_job(job["id"])
+        with pytest.raises(ValueError, match="past"):
+            update_job(job["id"], {"schedule": self.PAST})
+        assert get_job(job["id"]) == paused
+
+    def test_other_fields_of_an_expired_job_can_still_change(self, tmp_cron_dir):
+        job_id = self._expired_paused_job()
+        assert update_job(job_id, {"name": "renamed"})["name"] == "renamed"
+
+    def test_resume_of_an_expired_job_is_refused_and_stays_paused(self, tmp_cron_dir):
+        job_id = self._expired_paused_job()
+        with pytest.raises(ValueError, match="past"):
+            resume_job(job_id)
+        job = get_job(job_id)
+        assert (job["state"], job["enabled"]) == ("paused", False)
+
+    @staticmethod
+    def _completed_job(run_at):
+        """A one-shot that ran and stayed in the list."""
+        job = create_job(prompt="Once", schedule="1h", repeat=3)
+        mark_job_run(job["id"], success=True)
+        jobs = load_jobs()
+        jobs[0]["schedule"]["run_at"] = run_at
+        save_jobs(jobs)
+        assert get_job(job["id"])["state"] == "completed"
+        return job["id"]
+
+    def test_enabling_an_expired_job_is_refused(self, tmp_cron_dir):
+        job_id = self._completed_job(self.PAST)
+        with pytest.raises(ValueError, match="past"):
+            update_job(job_id, {"enabled": True})
+        assert get_job(job_id)["enabled"] is False
+
+    def test_a_new_time_puts_a_completed_job_back_on_the_schedule(self, tmp_cron_dir):
+        job_id = self._completed_job(self.PAST)
+        updated = update_job(job_id, {"schedule": "0m"})
+        assert (updated["state"], updated["enabled"]) == ("scheduled", True)
+        assert [j["id"] for j in get_due_jobs()] == [job_id]
+
+    def test_a_new_time_does_not_undo_an_explicit_disable(self, tmp_cron_dir):
+        job_id = self._completed_job(self.PAST)
+        updated = update_job(job_id, {"schedule": "0m", "enabled": False})
+        assert updated["enabled"] is False
+        assert get_due_jobs() == []
+
+    def test_expired_job_can_still_be_run_now(self, tmp_cron_dir):
+        job_id = self._expired_paused_job()
+        trigger_job(job_id)
+        assert [j["id"] for j in get_due_jobs()] == [job_id]
+
+
 class TestResolveJobRef:
     """Name-based job lookup for CLI/tool callers (PR #2627, @buntingszn)."""
 
