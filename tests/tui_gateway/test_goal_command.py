@@ -200,11 +200,3 @@ def test_pending_input_commands_includes_goal(server):
     """Guard: _PENDING_INPUT_COMMANDS must list 'goal' — removing it would
     silently re-break the TUI."""
     assert "goal" in server._PENDING_INPUT_COMMANDS
-
-
-def test_changing_a_plugin_is_refused_before_it_reaches_the_worker(server, session):
-    """The slash worker would change its own plugins, not this conversation's."""
-    sid, _, _ = session
-    with patch.object(server, "_SlashWorker", side_effect=AssertionError("worker used")):
-        r = _call(server, "slash.exec", command="plugins disable x", session_id=sid)
-    assert "janus plugins" in r["result"]["output"]

@@ -2321,6 +2321,13 @@ def _run_job_body(job: dict) -> tuple[bool, str, str, Optional[str]]:
                 job_id, _mcp_exc,
             )
 
+        # A plugin turned on or off in config.yaml since the gateway last looked.
+        try:
+            from janus_cli.plugins_command import follow_config
+            follow_config()
+        except Exception:
+            logger.warning("Job '%s': could not follow the plugin changes in config.yaml", job_id, exc_info=True)
+
         _cron_enabled, _cron_disabled = _cron_toolsets(job, _cfg)
         agent = AIAgent(
             model=model,

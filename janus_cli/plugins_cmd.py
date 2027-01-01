@@ -70,6 +70,11 @@ class PluginOperationError(Exception):
 # future breaking changes to the manifest schema bump this.
 _SUPPORTED_MANIFEST_VERSION = 1
 
+_RELOAD_HINT = (
+    "A Janus that is running keeps the version it loaded until it restarts, "
+    "or until `/plugins reload {name}` there (needs `plugins.hot_reload: true`)."
+)
+
 
 def _plugins_dir() -> Path:
     """Return the user plugins directory, creating it if needed."""
@@ -519,23 +524,20 @@ def cmd_install(
             should_enable = False
 
     if should_enable:
-        enabled = _get_enabled_set()
-        disabled = _get_disabled_set()
-        enabled.add(installed_name)
-        disabled.discard(installed_name)
-        _save_enabled_set(enabled)
-        _save_disabled_set(disabled)
+        result = set_plugin_enabled(installed_name, True)
+        if not result["ok"]:
+            console.print(f"[red]Error:[/red] {result['error']}")
+            sys.exit(1)
         console.print(
             f"[green]✓[/green] Plugin [bold]{installed_name}[/bold] enabled.",
         )
+        console.print(result.get("message") or _RELOAD_HINT.format(name=installed_name), markup=False)
     else:
         console.print(
             f"[dim]Plugin installed but not enabled. "
             f"Run `janus plugins enable {installed_name}` to activate.[/dim]",
         )
 
-    console.print("[dim]Restart the gateway for the plugin to take effect:[/dim]")
-    console.print("[dim]  janus gateway restart[/dim]")
     console.print()
 
 
@@ -577,6 +579,7 @@ def cmd_update(name: str) -> None:
     else:
         console.print(f"[green]✓[/green] Plugin [bold]{name}[/bold] updated.")
         console.print(f"[dim]{out}[/dim]")
+        console.print(_RELOAD_HINT.format(name=name), markup=False)
 
 
 def cmd_remove(name: str) -> None:
@@ -639,16 +642,6 @@ def _get_disabled_set() -> set:
         return set()
 
 
-def _save_disabled_set(disabled: set) -> None:
-    """Write the disabled plugins list to config.yaml."""
-    from janus_cli.config import load_config, save_config
-    config = load_config()
-    if "plugins" not in config:
-        config["plugins"] = {}
-    config["plugins"]["disabled"] = sorted(disabled)
-    save_config(config)
-
-
 def _get_enabled_set() -> set:
     """Read the enabled plugins allow-list from config.yaml.
 
@@ -667,67 +660,155 @@ def _get_enabled_set() -> set:
         return set()
 
 
-def _save_enabled_set(enabled: set) -> None:
-    """Write the enabled plugins list to config.yaml."""
-    from janus_cli.config import load_config, save_config
-    config = load_config()
-    if "plugins" not in config:
+def _save_plugin_lists(enabled: set, disabled: set) -> bool:
+    """Write both plugin lists to config.yaml at once; False if that did not stick."""
+    from janus_cli.config import read_raw_config, save_config
+
+    # Not load_config(): that would write every default out, and a gateway
+    # takes the new keys for changed settings and rebuilds its agents.
+    config = read_raw_config()
+    if not isinstance(config.get("plugins"), dict):
         config["plugins"] = {}
-    config["plugins"]["enabled"] = sorted(enabled)
+    config["plugins"].update(enabled=sorted(enabled), disabled=sorted(disabled))
     save_config(config)
+    return _get_enabled_set() == enabled and _get_disabled_set() == disabled
+
+
+def _name_in_folder(folder: str) -> str:
+    """The name in the manifest of the plugin in *folder*."""
+    from janus_cli.plugins import get_bundled_plugins_dir
+
+    for base in (_plugins_dir(), get_bundled_plugins_dir()):
+        if (base / folder).is_dir():
+            return str(_read_manifest(base / folder).get("name") or folder)
+    return folder
+
+
+def _config_names(manifest: Any) -> list[str]:
+    """What config.yaml may call this plugin, the name to write first."""
+    return list(dict.fromkeys([manifest.key or manifest.name, manifest.name]))
+
+
+def _toolsets_left_out() -> str:
+    """Plugin toolsets some platform knows but does not list, so they stay off there.
+
+    Which plugin each belongs to is only known once it runs.
+    """
+    from janus_cli.config import load_config
+    from janus_cli.tools_config import _DEFAULT_OFF_TOOLSETS
+
+    config = load_config()
+    known, listed = config.get("known_plugin_toolsets"), config.get("platform_toolsets")
+    if not isinstance(known, dict) or not isinstance(listed, dict):
+        return ""
+    where: dict[str, list[str]] = {}
+    for platform, toolsets in known.items():
+        if isinstance(toolsets, list) and isinstance(listed.get(platform), list):
+            for toolset in set(map(str, toolsets)) - set(map(str, listed[platform])) - set(_DEFAULT_OFF_TOOLSETS):
+                where.setdefault(toolset, []).append(str(platform))
+    return ", ".join(f"{toolset} ({', '.join(sorted(where[toolset]))})" for toolset in sorted(where))
+
+
+def _switch_in_config(names: list[str], on: bool) -> bool:
+    """Turn the plugin called *names* on or off in config.yaml."""
+    enabled, disabled = _get_enabled_set() - set(names), _get_disabled_set() - set(names)
+    (enabled if on else disabled).add(names[0])
+    return _save_plugin_lists(enabled, disabled)
+
+
+def _when_it_applies(name: str, on: bool, manifest: Any = None) -> str:
+    """Where a change of the plugin lists is in force now, and where it is not."""
+    from janus_cli.plugins_command import hot_reload_enabled
+
+    lines = [f"New `janus` sessions start {'with' if on else 'without'} it."]
+    try:
+        from gateway.status import is_gateway_running
+
+        running = is_gateway_running(cleanup_stale=False)
+    except Exception:
+        running = False
+    if not running:
+        return lines[0]
+    if not hot_reload_enabled():
+        lines.append("The running gateway goes on as before until `janus gateway restart`.")
+    elif manifest is None or manifest.kind in {"platform", "exclusive", "model-provider"}:
+        lines.append("For a plugin of this kind the running gateway needs `janus gateway restart`.")
+    elif not on and "block" in manifest.on_failure.values():
+        lines.append(
+            "It is a guard (`on_failure: block`), so the running gateway keeps it until you confirm "
+            f"`/plugins disable {name}` in a chat, or restart the gateway."
+        )
+    else:
+        lines.append(
+            "The running gateway follows with its next message or job; "
+            "open conversations keep their tool list until /new (API clients get the current one with each request)."
+        )
+    return " ".join(lines)
+
+
+def set_plugin_enabled(name: str, on: bool) -> dict[str, Any]:
+    """Turn a plugin on or off in ``config.yaml``: the terminal and the dashboard.
+
+    ``platform_toolsets`` is left alone. A plugin's toolset is on wherever it
+    was not turned off in ``janus tools``, and that choice stays.
+    """
+    from janus_cli.plugins import get_plugin_manager
+
+    # Only reads the manifests; no plugin code runs.
+    on_disk = get_plugin_manager().on_disk
+    found = on_disk(name)
+    if not found:
+        if not _plugin_exists(name):
+            return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
+        # Its folder may be called something else than its manifest says,
+        # and only the name in the manifest means something in config.yaml.
+        found = on_disk(_name_in_folder(name))
+    if len(found) > 1:
+        keys = ", ".join(sorted(m.key or m.name for m in found))
+        return {"ok": False, "error": f"Several plugins are called '{name}': {keys}. Use one of these."}
+    manifest = found[0] if found else None
+    names = list(dict.fromkeys([*(_config_names(manifest) if manifest is not None else []), name]))
+    called = set(names)
+    is_on = bool(called & _get_enabled_set()) and not called & _get_disabled_set()
+    is_off = bool(called & _get_disabled_set()) and not called & _get_enabled_set()
+    if is_on if on else is_off:
+        return {"ok": True, "name": name, "unchanged": True}
+    if not _switch_in_config(names, on):
+        return {"ok": False, "error": "config.yaml could not be changed, so nothing was done."}
+    message = _when_it_applies(name, on, manifest)
+    if on and (left_out := _toolsets_left_out()):
+        message += (
+            f" Plugin toolsets that are off in `janus tools`: {left_out}. "
+            "If one of them is this plugin's, turn it on there."
+        )
+    return {"ok": True, "name": name, "unchanged": False, "message": message}
+
+
+def _cmd_switch(name: str, on: bool) -> None:
+    from rich.console import Console
+
+    console = Console()
+    result = set_plugin_enabled(name, on)
+    if not result["ok"]:
+        console.print(f"[red]{result['error']}[/red]")
+        sys.exit(1)
+    state = "enabled" if on else "disabled"
+    if result["unchanged"]:
+        console.print(f"[dim]Plugin '{name}' is already {state}.[/dim]")
+        return
+    mark = "[green]✓[/green]" if on else "[yellow]\u2298[/yellow]"
+    console.print(f"{mark} Plugin [bold]{name}[/bold] {state}.")
+    console.print(result["message"], markup=False)
 
 
 def cmd_enable(name: str) -> None:
     """Add a plugin to the enabled allow-list (and remove it from disabled)."""
-    from rich.console import Console
-
-    console = Console()
-    # Discover the plugin — check installed (user) AND bundled.
-    if not _plugin_exists(name):
-        console.print(f"[red]Plugin '{name}' is not installed or bundled.[/red]")
-        sys.exit(1)
-
-    enabled = _get_enabled_set()
-    disabled = _get_disabled_set()
-
-    if name in enabled and name not in disabled:
-        console.print(f"[dim]Plugin '{name}' is already enabled.[/dim]")
-        return
-
-    enabled.add(name)
-    disabled.discard(name)
-    _save_enabled_set(enabled)
-    _save_disabled_set(disabled)
-    console.print(
-        f"[green]✓[/green] Plugin [bold]{name}[/bold] enabled. "
-        "Takes effect on next session."
-    )
+    _cmd_switch(name, True)
 
 
 def cmd_disable(name: str) -> None:
     """Remove a plugin from the enabled allow-list (and add to disabled)."""
-    from rich.console import Console
-
-    console = Console()
-    if not _plugin_exists(name):
-        console.print(f"[red]Plugin '{name}' is not installed or bundled.[/red]")
-        sys.exit(1)
-
-    enabled = _get_enabled_set()
-    disabled = _get_disabled_set()
-
-    if name not in enabled and name in disabled:
-        console.print(f"[dim]Plugin '{name}' is already disabled.[/dim]")
-        return
-
-    enabled.discard(name)
-    disabled.add(name)
-    _save_enabled_set(enabled)
-    _save_disabled_set(disabled)
-    console.print(
-        f"[yellow]\u2298[/yellow] Plugin [bold]{name}[/bold] disabled. "
-        "Takes effect on next session."
-    )
+    _cmd_switch(name, False)
 
 
 def _plugin_exists(name: str) -> bool:
@@ -1120,6 +1201,34 @@ def cmd_toggle() -> None:
                                 disabled_set, categories, console)
 
 
+def _save_checked(plugin_names: list, chosen: set, disabled: set) -> bool:
+    """Write the plugins that are checked; False if that is what config has.
+
+    What is not checked is written as disabled, so it stays off. Plugins that
+    were not on the screen, such as those in a category, keep what they had.
+    """
+    checked = {name for i, name in enumerate(plugin_names) if i in chosen}
+    before = _get_enabled_set()
+    enabled = (before - set(plugin_names)) | checked
+    off = (set(disabled) | set(plugin_names)) - checked
+    if enabled == before and off == disabled:
+        return False
+    return _save_plugin_lists(enabled, off)
+
+
+def _when_lists_apply() -> str:
+    """``_when_it_applies`` for several plugins changed at once."""
+    from janus_cli.plugins_command import hot_reload_enabled
+
+    text = "New `janus` sessions use these settings."
+    if hot_reload_enabled():
+        return text + (
+            " A running gateway follows changes to general plugins with its next message or job, "
+            "except that a guard (`on_failure: block`) stays on; provider changes need `janus gateway restart`."
+        )
+    return text + " A running gateway needs `janus gateway restart`."
+
+
 def _run_composite_ui(curses, plugin_names, plugin_labels, plugin_selected,
                       disabled, categories, console):
     """Custom curses screen with checkboxes + category action rows."""
@@ -1345,25 +1454,10 @@ def _run_composite_ui(curses, plugin_names, plugin_labels, plugin_selected,
     # plugin names that were checked; anything not checked is explicitly
     # disabled (written to disabled-list) so it remains off even if the
     # plugin code does something clever like auto-enable in the future.
-    new_enabled: set = set()
-    new_disabled: set = set(disabled)  # preserve existing disabled state for unseen plugins
-    for i, name in enumerate(plugin_names):
-        if i in chosen:
-            new_enabled.add(name)
-            new_disabled.discard(name)
-        else:
-            new_disabled.add(name)
-
-    prev_enabled = _get_enabled_set()
-    enabled_changed = new_enabled != prev_enabled
-    disabled_changed = new_disabled != disabled
-
-    if enabled_changed or disabled_changed:
-        _save_enabled_set(new_enabled)
-        _save_disabled_set(new_disabled)
+    if _save_checked(plugin_names, chosen, disabled):
         console.print(
-            f"\n[green]\u2713[/green] General plugins: {len(new_enabled)} enabled, "
-            f"{len(plugin_names) - len(new_enabled)} disabled."
+            f"\n[green]\u2713[/green] General plugins: {len(chosen)} enabled, "
+            f"{len(plugin_names) - len(chosen)} disabled."
         )
     elif n_plugins > 0:
         console.print("\n[dim]General plugins unchanged.[/dim]")
@@ -1377,7 +1471,7 @@ def _run_composite_ui(curses, plugin_names, plugin_labels, plugin_selected,
         )
 
     if n_plugins > 0 or result_holder["providers_changed"]:
-        console.print("[dim]Changes take effect on next session.[/dim]")
+        console.print("[dim]" + _when_lists_apply() + "[/dim]")
     console.print()
 
 
@@ -1410,18 +1504,8 @@ def _run_composite_fallback(plugin_names, plugin_labels, plugin_selected,
                 return
             print()
 
-        new_enabled: set = set()
-        new_disabled: set = set(disabled)
-        for i, name in enumerate(plugin_names):
-            if i in chosen:
-                new_enabled.add(name)
-                new_disabled.discard(name)
-            else:
-                new_disabled.add(name)
-        prev_enabled = _get_enabled_set()
-        if new_enabled != prev_enabled or new_disabled != disabled:
-            _save_enabled_set(new_enabled)
-            _save_disabled_set(new_disabled)
+        if _save_checked(plugin_names, chosen, disabled):
+            print(color("  " + _when_lists_apply(), Colors.DIM))
 
     # Provider categories
     if categories:
@@ -1467,13 +1551,15 @@ def dashboard_install_plugin(
         return {"ok": False, "error": str(exc)}
 
     missing_env = _missing_requires_env_names(installed_manifest)
+    message = ""
     if enable:
-        en = _get_enabled_set()
-        dis = _get_disabled_set()
-        en.add(installed_name)
-        dis.discard(installed_name)
-        _save_enabled_set(en)
-        _save_disabled_set(dis)
+        switched = set_plugin_enabled(installed_name, True)
+        # Without one it was on already, with files that were replaced.
+        message = switched.get("message") or _RELOAD_HINT.format(name=installed_name)
+        if not switched["ok"]:
+            message = ""
+            warnings.append(switched["error"])
+            enable = False
 
     hint: str | None = None
     ap = target / "after-install.md"
@@ -1487,124 +1573,8 @@ def dashboard_install_plugin(
         "missing_env": missing_env,
         "after_install_path": hint,
         "enabled": enable,
+        "message": message,
     }
-
-
-def _get_plugin_toolset_key(name: str) -> Optional[str]:
-    """Return the toolset key a plugin registers its tools under, or None.
-
-    Queries the live tool registry — the plugin must already be loaded.
-    Falls back to reading ``provides_tools`` from plugin.yaml and looking
-    up the toolset from the registry for the first tool name found.
-    """
-    try:
-        from tools.registry import registry
-    except Exception:
-        return None
-
-    # Check the plugin manager for tools this plugin registered
-    try:
-        from janus_cli.plugins import discover_plugins, get_plugin_manager
-        discover_plugins()  # idempotent — ensures plugins are loaded
-        manager = get_plugin_manager()
-        for _key, loaded in manager._plugins.items():
-            if loaded.manifest.name == name or _key == name:
-                for tool_name in loaded.tools_registered:
-                    entry = registry.get_entry(tool_name)
-                    if entry and entry.toolset:
-                        return entry.toolset
-                break
-    except Exception:
-        pass
-
-    # Fallback: read provides_tools from manifest on disk and query registry
-    try:
-        from janus_cli.plugins import get_bundled_plugins_dir
-        for base in (get_bundled_plugins_dir(), _plugins_dir()):
-            if not base.is_dir():
-                continue
-            candidate = base / name
-            if candidate.is_dir():
-                manifest = _read_manifest(candidate)
-                for tool_name in manifest.get("provides_tools") or []:
-                    entry = registry.get_entry(tool_name)
-                    if entry and entry.toolset:
-                        return entry.toolset
-    except Exception:
-        pass
-
-    return None
-
-
-def _toggle_plugin_toolset(name: str, *, enable: bool) -> None:
-    """Add or remove a plugin's toolset from platform_toolsets for all platforms.
-
-    Only acts if the plugin actually provides tools (has a toolset key).
-    """
-    toolset_key = _get_plugin_toolset_key(name)
-    if not toolset_key:
-        return
-
-    from janus_cli.config import load_config, save_config
-
-    config = load_config()
-    platform_toolsets = config.get("platform_toolsets")
-    if not isinstance(platform_toolsets, dict):
-        platform_toolsets = {}
-        config["platform_toolsets"] = platform_toolsets
-
-    changed = False
-    for platform, ts_list in platform_toolsets.items():
-        if not isinstance(ts_list, list):
-            continue
-        if enable:
-            if toolset_key not in ts_list:
-                ts_list.append(toolset_key)
-                changed = True
-        elif toolset_key in ts_list:
-            ts_list.remove(toolset_key)
-            changed = True
-
-    # If enabling and no platforms have toolset lists yet, add to "cli" at minimum
-    if enable and not changed and not platform_toolsets:
-        platform_toolsets["cli"] = [toolset_key]
-        changed = True
-
-    if changed:
-        save_config(config)
-
-
-def dashboard_set_agent_plugin_enabled(name: str, *, enabled: bool) -> dict[str, Any]:
-    """Enable or disable a plugin in ``config.yaml`` (runtime allow/deny lists).
-
-    For plugins that provide tools (toolsets), also toggles the toolset in
-    ``platform_toolsets`` so the agent actually sees the tools in sessions.
-    """
-    if not _plugin_exists(name):
-        return {"ok": False, "error": f"Plugin '{name}' is not installed or bundled."}
-
-    en = _get_enabled_set()
-    dis = _get_disabled_set()
-
-    if enabled:
-        if name in en and name not in dis:
-            return {"ok": True, "name": name, "unchanged": True}
-        en.add(name)
-        dis.discard(name)
-        _save_enabled_set(en)
-        _save_disabled_set(dis)
-        _toggle_plugin_toolset(name, enable=True)
-        return {"ok": True, "name": name, "unchanged": False}
-
-    if name not in en and name in dis:
-        return {"ok": True, "name": name, "unchanged": True}
-
-    en.discard(name)
-    dis.add(name)
-    _save_enabled_set(en)
-    _save_disabled_set(dis)
-    _toggle_plugin_toolset(name, enable=False)
-    return {"ok": True, "name": name, "unchanged": False}
 
 
 def _user_installed_plugin_dir(name: str) -> Optional[Path]:
@@ -1640,7 +1610,10 @@ def dashboard_update_user_plugin(name: str) -> dict[str, Any]:
 
     _copy_example_files(target, Console())
     unchanged = "Already up to date" in msg
-    return {"ok": True, "name": name, "output": msg, "unchanged": unchanged}
+    return {
+        "ok": True, "name": name, "output": msg, "unchanged": unchanged,
+        "message": "Already up to date." if unchanged else _RELOAD_HINT.format(name=name),
+    }
 
 
 def _git_pull_plugin_dir(target: Path) -> tuple[bool, str]:

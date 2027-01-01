@@ -7065,6 +7065,16 @@ class GatewayRunner:
         """
         source = event.source
 
+        # First, so that this message meets the plugins config.yaml has now:
+        # their hooks, slash commands and, in a new conversation, tools.
+        # Not in the middle of a turn: /stop and /approve must get through.
+        from janus_cli.plugins_command import config_moved_on, follow_config, follower
+        if config_moved_on() and self._session_key_for_source(source) not in self._running_agents:
+            try:
+                await asyncio.get_running_loop().run_in_executor(follower, follow_config)
+            except Exception:
+                logger.warning("Could not follow the plugin changes in config.yaml", exc_info=True)
+
         # Internal events (e.g. background-process completion notifications)
         # are system-generated and must skip user authorization.
         is_internal = bool(getattr(event, "internal", False))

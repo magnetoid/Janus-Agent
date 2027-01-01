@@ -67,6 +67,16 @@ from gateway.platforms.base import (
 
 logger = logging.getLogger(__name__)
 
+
+def _follow_plugin_config() -> None:
+    """Take up plugins turned on or off in config.yaml. Not on the event loop."""
+    try:
+        from janus_cli.plugins_command import follow_config
+
+        follow_config()
+    except Exception:
+        logger.warning("Could not follow the plugin changes in config.yaml", exc_info=True)
+
 # Default settings
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8642
@@ -3757,6 +3767,7 @@ class APIServerAdapter(BasePlatformAdapter):
         loop = asyncio.get_running_loop()
 
         def _run():
+            _follow_plugin_config()
             agent = self._create_agent(
                 ephemeral_system_prompt=ephemeral_system_prompt,
                 session_id=session_id,
@@ -4127,8 +4138,11 @@ class APIServerAdapter(BasePlatformAdapter):
         )
 
         async def _run_and_close():
+            from janus_cli.plugins_command import follower
+
             try:
                 self._set_run_status(run_id, "running")
+                await asyncio.get_running_loop().run_in_executor(follower, _follow_plugin_config)
                 agent = self._create_agent(
                     ephemeral_system_prompt=ephemeral_system_prompt,
                     session_id=session_id,
