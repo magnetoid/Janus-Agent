@@ -21,6 +21,8 @@ from typing import Any, Dict, List
 import pytest
 import yaml
 
+pytestmark = pytest.mark.usefixtures("optional_sdks_mocked")
+
 
 @pytest.fixture(autouse=True)
 def _reset_registry():

@@ -6,6 +6,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("optional_sdks_mocked")
+
 
 # ---------------------------------------------------------------------------
 # Helpers to build mock Daytona SDK objects

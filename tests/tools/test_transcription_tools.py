@@ -960,6 +960,7 @@ def mock_mistral_module():
         yield mock_client
 
 
+@pytest.mark.usefixtures("optional_sdks_mocked")
 class TestTranscribeMistral:
     def test_no_key(self, monkeypatch):
         monkeypatch.delenv("MISTRAL_API_KEY", raising=False)

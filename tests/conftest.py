@@ -25,6 +25,7 @@ test runner at ``scripts/run_tests.sh``.
 import asyncio
 import atexit
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -352,6 +353,16 @@ _JANUS_BEHAVIORAL_VARS = frozenset({
 })
 
 
+@pytest.fixture
+def optional_sdks_mocked(monkeypatch):
+    """For tests that put a fake SDK in ``sys.modules``: the real one is not needed.
+
+    The code asks ``lazy_deps.ensure`` for the package before it imports it, and
+    that looks for an installed package, which a fake module is not.
+    """
+    monkeypatch.setattr("tools.lazy_deps.ensure", lambda feature, **kwargs: None)
+
+
 @pytest.fixture(autouse=True)
 def _hermetic_environment(tmp_path, monkeypatch):
     """Blank out all credential/behavioral env vars so local and CI match.
@@ -406,6 +417,10 @@ def _hermetic_environment(tmp_path, monkeypatch):
     # should never perform that implicit network/bootstrap path; Tirith-specific
     # tests opt back in by patching the security config directly.
     monkeypatch.setenv("TIRITH_ENABLED", "false")
+    # Optional packages install themselves on first use. In a test that would
+    # fetch from PyPI and change the venv for every test after it, so a missing
+    # package stays missing. _live_system_guard blocks the other install paths.
+    monkeypatch.setenv("JANUS_DISABLE_LAZY_INSTALLS", "1")
 
     # 5. Reset plugin singleton so tests don't leak plugins from
     #    ~/.janus/plugins/ (which, per step 3, is now empty — but the
@@ -603,7 +618,7 @@ def _live_system_guard(request, monkeypatch):
     tokens[0]), so ``bash -c "systemctl restart janus-gateway"``,
     ``sudo systemctl ...``, ``env systemctl ...``, ``setsid systemctl ...``
     are all caught. ``pkill``/``killall``/``taskkill`` invocations
-    targeting janus/python patterns are also blocked.
+    targeting janus/python patterns are also blocked, and so is ``pip install``.
     """
     if request.node.get_closest_marker(_LIVE_SYSTEM_GUARD_BYPASS_MARK):
         yield
@@ -762,7 +777,27 @@ def _live_system_guard(request, monkeypatch):
                     return True
         return False
 
+    def _is_package_install(cmd) -> bool:
+        if isinstance(cmd, (list, tuple)):
+            tokens = [str(t) for t in cmd]
+        else:
+            try:
+                tokens = _shlex.split(_cmd_to_string(cmd))
+            except ValueError:
+                tokens = _cmd_to_string(cmd).split()
+        return any(
+            re.fullmatch(r"pip[\d.]*(\.exe)?", re.split(r"[/\\]", tool)[-1]) and verb == "install"
+            for tool, verb in zip(tokens, tokens[1:])
+        )
+
     def _check_subprocess_cmd(name, cmd):
+        if _is_package_install(cmd):
+            raise RuntimeError(
+                f"tests/conftest.py live-system guard: blocked "
+                f"subprocess.{name}({cmd!r}) — would install packages "
+                "into the venv the tests run in. Mock the installer, or mark "
+                "with @pytest.mark.live_system_guard_bypass."
+            )
         if _is_blocked_systemctl(cmd):
             raise RuntimeError(
                 f"tests/conftest.py live-system guard: blocked "

@@ -6,6 +6,8 @@ import pytest
 
 from agent import video_gen_registry
 
+pytestmark = pytest.mark.usefixtures("optional_sdks_mocked")
+
 
 @pytest.fixture(autouse=True)
 def _reset_registry():
