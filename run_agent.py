@@ -492,14 +492,20 @@ class AIAgent:
         is important enough that a missing constructor argument should degrade by
         opening the default state DB instead of making the advertised
         ``session_search`` tool unusable.
+
+        It is kept apart from ``_session_db``, which makes the agent save its
+        messages. The background review has the session id of the conversation
+        it reviews, and would save a second copy of it there.
         """
         if self._session_db is not None:
             return self._session_db
+        if getattr(self, "_recall_db", None) is not None:
+            return self._recall_db
         try:
             from janus_state import SessionDB
 
-            self._session_db = SessionDB()
-            return self._session_db
+            self._recall_db = SessionDB()
+            return self._recall_db
         except Exception as exc:
             logger.debug("SessionDB unavailable for recall", exc_info=True)
             return None
@@ -3022,6 +3028,14 @@ class AIAgent:
             if client is not None:
                 self._close_openai_client(client, reason="agent_close", shared=True)
                 self.client = None
+        except Exception:
+            pass
+
+        # 6. Close the database this agent opened for itself, never a given one
+        try:
+            recall_db, self._recall_db = getattr(self, "_recall_db", None), None
+            if recall_db is not None:
+                recall_db.close()
         except Exception:
             pass
 
