@@ -79,3 +79,33 @@ class TestPlanModeDirective:
     ])
     def test_only_where_a_plan_can_be_approved(self, monkeypatch, platform, tools, wanted):
         assert ("propose_plan" in self._stable(monkeypatch, platform=platform, valid_tool_names=tools)) is wanted
+
+
+class TestEmbedded:
+    """agent.embedded: Janus answering inside another product."""
+
+    TOOLS = ["memory", "skill_manage", "skill_view", "tool_search"]
+    JANUS_ONLY = (
+        "Janus-Agent",
+        "Mid-turn user steering",
+        "User home directory",
+        "Active Janus profile",
+        "CLI AI Agent",
+        "commit SHAs",
+    )
+
+    def _stable(self, **overrides):
+        return build_system_prompt_parts(
+            _make_agent(valid_tool_names=self.TOOLS, platform="cli", **overrides)
+        )["stable"]
+
+    def test_what_only_a_janus_user_needs_is_left_out(self):
+        usual, embedded = self._stable(), self._stable(_embedded=True)
+        for text in self.JANUS_ONLY:
+            assert text in usual, text
+            assert text not in embedded, text
+        assert "persistent memory" in embedded
+
+    def test_what_the_host_says_about_its_environment_stays(self, monkeypatch):
+        monkeypatch.setenv("JANUS_ENVIRONMENT_HINT", "You answer inside a shop.")
+        assert "You answer inside a shop." in self._stable(_embedded=True)

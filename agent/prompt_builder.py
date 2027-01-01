@@ -163,6 +163,16 @@ MEMORY_GUIDANCE = (
     "workflows belong in skills, not memory."
 )
 
+# The same rules for an agent embedded in another product (agent.embedded), without
+# the software-project examples.
+MEMORY_GUIDANCE_EMBEDDED = (
+    "You have persistent memory across sessions, and it is read into every turn. Save a "
+    "short, lasting fact with the memory tool: a preference, a correction, a convention "
+    "that saves the user from repeating themselves. Write it as a fact ('User prefers "
+    "short answers'), not an order to yourself. Leave out progress, results and anything "
+    "that will be stale in a week."
+)
+
 SESSION_SEARCH_GUIDANCE = (
     "When the user references something from a past conversation or you suspect "
     "relevant cross-session context exists, use session_search to recall it before "
@@ -918,27 +928,34 @@ def build_environment_hints() -> str:
     except Exception as e:
         logger.debug("No saved scripts: %s", e)
 
-    # Embedder-supplied environment description. Lets a host that wraps Janus
-    # (e.g. a sandbox runner / managed platform) explain the environment the
-    # agent is running in — proxy, credential handling, mount layout — without
-    # forking the identity slot (SOUL.md). Read once at prompt-build time, so
-    # it's part of the stable, cache-safe system prompt. The env var is the
-    # build-time/embedder mechanism (set in a container ENV); config.yaml
-    # ``agent.environment_hint`` is the user-facing surface. Env var wins.
-    extra = (os.getenv("JANUS_ENVIRONMENT_HINT") or "").strip()
-    if not extra:
-        try:
-            from janus_cli.config import load_config
-
-            extra = str(
-                (load_config().get("agent", {}) or {}).get("environment_hint", "")
-            ).strip()
-        except Exception as e:
-            logger.debug("Could not read agent.environment_hint from config: %s", e)
+    extra = embedder_environment_hint()
     if extra:
         hints.append(extra)
 
     return "\n\n".join(hints)
+
+
+def embedder_environment_hint() -> str:
+    """The environment as the host around Janus describes it, or ''.
+
+    Lets a host that wraps Janus (e.g. a sandbox runner / managed platform)
+    explain the environment the agent is running in — proxy, credential
+    handling, mount layout — without forking the identity slot (SOUL.md). Read
+    once at prompt-build time, so it's part of the stable, cache-safe system
+    prompt. The JANUS_ENVIRONMENT_HINT env var is the build-time/embedder
+    mechanism (set in a container ENV); config.yaml ``agent.environment_hint``
+    is the user-facing surface. Env var wins.
+    """
+    extra = (os.getenv("JANUS_ENVIRONMENT_HINT") or "").strip()
+    if extra:
+        return extra
+    try:
+        from janus_cli.config import load_config
+
+        return str((load_config().get("agent", {}) or {}).get("environment_hint", "")).strip()
+    except Exception as e:
+        logger.debug("Could not read agent.environment_hint from config: %s", e)
+        return ""
 
 
 CONTEXT_FILE_MAX_CHARS = 20_000
@@ -1150,8 +1167,12 @@ def _draft_trial_entries(skills_dir) -> "list[tuple[str, str]]":
 def build_skills_system_prompt(
     available_tools: "set[str] | None" = None,
     available_toolsets: "set[str] | None" = None,
+    embedded: bool = False,
 ) -> str:
     """Build a compact skill index for the system prompt.
+
+    ``embedded`` (``agent.embedded``) keeps the index and the rule to load a
+    skill that fits, and leaves out the help with Janus itself.
 
     Two-layer cache:
       1. In-process LRU dict keyed by (skills_dir, tools, toolsets)
@@ -1198,6 +1219,7 @@ def build_skills_system_prompt(
         tuple(sorted(disabled)),
         trial_drafts,
         tuple(draft_entries),
+        embedded,
     )
     with _SKILLS_PROMPT_CACHE_LOCK:
         cached = _SKILLS_PROMPT_CACHE.get(cache_key)
@@ -1352,7 +1374,13 @@ def build_skills_system_prompt(
                 else:
                     index_lines.append(f"    - {name}")
 
-        result = (
+        intro = (
+            "## Skills\n"
+            "Before a job, look through the skills below. When one fits, load it with "
+            "skill_view(name) and follow it: it says how this is done here. When a long job "
+            "taught you a way of working you will need again, or a skill proved wrong, save "
+            "that with skill_manage.\n"
+        ) if embedded else (
             "## Skills (mandatory)\n"
             "Before replying, scan the skills below. If a skill matches or is even partially relevant "
             "to your task, you MUST load it with skill_view(name) and follow its instructions. "
@@ -1372,13 +1400,19 @@ def build_skills_system_prompt(
             "After difficult/iterative tasks, offer to save as a skill. "
             "If a skill you loaded was missing steps, had wrong commands, or needed "
             "pitfalls you discovered, update it before finishing.\n"
-            "\n"
+        )
+        result = (
+            intro
+            + "\n"
             "<available_skills>\n"
             + "\n".join(index_lines) + "\n"
-            "</available_skills>\n"
-            "\n"
-            "Only proceed without loading a skill if genuinely none are relevant to the task."
+            "</available_skills>"
         )
+        if not embedded:
+            result += (
+                "\n\n"
+                "Only proceed without loading a skill if genuinely none are relevant to the task."
+            )
 
     # ── Shadow-trial drafts block (flag-gated, separate from the index) ──
     if draft_entries:

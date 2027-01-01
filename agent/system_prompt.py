@@ -32,6 +32,7 @@ from agent.prompt_builder import (
     JANUS_AGENT_HELP_GUIDANCE,
     KANBAN_GUIDANCE,
     MEMORY_GUIDANCE,
+    MEMORY_GUIDANCE_EMBEDDED,
     OPENAI_MODEL_EXECUTION_GUIDANCE,
     PLATFORM_HINTS,
     SESSION_SEARCH_GUIDANCE,
@@ -40,6 +41,7 @@ from agent.prompt_builder import (
     TASK_COMPLETION_GUIDANCE,
     TOOL_USE_ENFORCEMENT_GUIDANCE,
     TOOL_USE_ENFORCEMENT_MODELS,
+    embedder_environment_hint,
 )
 from agent.runtime_cwd import resolve_context_cwd
 
@@ -99,8 +101,13 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         # Fallback to hardcoded identity
         stable_parts.append(DEFAULT_AGENT_IDENTITY)
 
+    # Janus inside another product (agent.embedded): what only matters to someone
+    # using Janus itself stays out of the prompt.
+    embedded = getattr(agent, "_embedded", False) is True
+
     # Pointer to the janus-agent skill + docs for user questions about Janus itself.
-    stable_parts.append(JANUS_AGENT_HELP_GUIDANCE)
+    if not embedded:
+        stable_parts.append(JANUS_AGENT_HELP_GUIDANCE)
 
     # Universal task-completion / no-fabrication guidance.  Applied to ALL
     # models regardless of tool_use_enforcement gating — the failure modes
@@ -138,10 +145,11 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Tool-aware behavioral guidance: only inject when the tools are loaded
     tool_guidance = []
     if "memory" in agent.valid_tool_names:
-        tool_guidance.append(MEMORY_GUIDANCE)
+        tool_guidance.append(MEMORY_GUIDANCE_EMBEDDED if embedded else MEMORY_GUIDANCE)
     if "session_search" in agent.valid_tool_names:
         tool_guidance.append(SESSION_SEARCH_GUIDANCE)
-    if "skill_manage" in agent.valid_tool_names:
+    # Embedded, the skills index says it in one line.
+    if "skill_manage" in agent.valid_tool_names and not embedded:
         tool_guidance.append(SKILLS_GUIDANCE)
     # Kanban worker/orchestrator lifecycle — only present when the
     # dispatcher spawned this process (kanban_show check_fn gates on
@@ -158,7 +166,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
 
     # Steering only lands inside tool results, so it's only reachable when the
     # agent has tools. Static text → byte-stable prompt (no cache hit).
-    if agent.valid_tool_names:
+    if agent.valid_tool_names and not embedded:
         stable_parts.append(STEER_CHANNEL_NOTE)
 
     # Computer-use (macOS) — goes in as its own block rather than being
@@ -215,6 +223,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
         skills_prompt = _r.build_skills_system_prompt(
             available_tools=agent.valid_tool_names,
             available_toolsets=avail_toolsets,
+            **({"embedded": True} if embedded else {}),
         )
     else:
         skills_prompt = ""
@@ -238,7 +247,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # Environment hints (WSL, Termux, etc.) — tell the agent about the
     # execution environment so it can translate paths and adapt behavior.
     # Stable for the lifetime of the process.
-    _env_hints = _r.build_environment_hints()
+    _env_hints = embedder_environment_hint() if embedded else _r.build_environment_hints()
     if _env_hints:
         stable_parts.append(_env_hints)
 
@@ -249,7 +258,7 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # entirely for remote terminal backends (the host's Python state is
     # irrelevant when tools run inside docker/modal/ssh).  Gated by
     # config.yaml ``agent.environment_probe`` (default True).
-    if getattr(agent, "_environment_probe", True):
+    if getattr(agent, "_environment_probe", True) and not embedded:
         try:
             from tools.env_probe import get_environment_probe_line
             _probe_line = get_environment_probe_line()
@@ -266,31 +275,32 @@ def build_system_prompt_parts(agent: Any, system_message: Optional[str] = None) 
     # mid-session, so this doesn't break the prompt cache.
     # See file_safety._resolve_active_profile_name + classify_cross_profile_target
     # for the matching tool-side guard.
-    try:
-        from agent.file_safety import _resolve_active_profile_name
-        active_profile = _resolve_active_profile_name()
-    except Exception:
-        active_profile = "default"
-    if active_profile == "default":
-        stable_parts.append(
-            "Active Janus profile: default. Other profiles live under "
-            "~/.janus/profiles/<name>/ with their own skills/plugins/cron/memories — "
-            "don't modify another profile's data unless the user explicitly directs you to."
-        )
-    else:
-        stable_parts.append(
-            f"Active Janus profile: {active_profile}. This session reads "
-            f"and writes ~/.janus/profiles/{active_profile}/. The default "
-            f"profile's data lives at ~/.janus/skills/, ~/.janus/plugins/, "
-            f"~/.janus/cron/, ~/.janus/memories/ — those belong to a "
-            f"different session run from a different shell. Do NOT modify "
-            f"another profile's skills/plugins/cron/memories unless the user "
-            f"explicitly directs you to. The cross-profile write guard will "
-            f"refuse such writes by default; pass cross_profile=True only "
-            f"after explicit direction."
-        )
+    if not embedded:
+        try:
+            from agent.file_safety import _resolve_active_profile_name
+            active_profile = _resolve_active_profile_name()
+        except Exception:
+            active_profile = "default"
+        if active_profile == "default":
+            stable_parts.append(
+                "Active Janus profile: default. Other profiles live under "
+                "~/.janus/profiles/<name>/ with their own skills/plugins/cron/memories — "
+                "don't modify another profile's data unless the user explicitly directs you to."
+            )
+        else:
+            stable_parts.append(
+                f"Active Janus profile: {active_profile}. This session reads "
+                f"and writes ~/.janus/profiles/{active_profile}/. The default "
+                f"profile's data lives at ~/.janus/skills/, ~/.janus/plugins/, "
+                f"~/.janus/cron/, ~/.janus/memories/ — those belong to a "
+                f"different session run from a different shell. Do NOT modify "
+                f"another profile's skills/plugins/cron/memories unless the user "
+                f"explicitly directs you to. The cross-profile write guard will "
+                f"refuse such writes by default; pass cross_profile=True only "
+                f"after explicit direction."
+            )
 
-    platform_key = (agent.platform or "").lower().strip()
+    platform_key = "" if embedded else (agent.platform or "").lower().strip()
     if platform_key in PLATFORM_HINTS:
         stable_parts.append(PLATFORM_HINTS[platform_key])
     elif platform_key:

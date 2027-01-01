@@ -1042,6 +1042,13 @@ DEFAULT_CONFIG = {
         # only controls how inbound user images are presented.
         "image_input_mode": "auto",
         "disabled_toolsets": [],
+        # Janus answers inside another product (a store, a help desk), not in
+        # its own CLI or chat. The system prompt then leaves out what only
+        # matters to a Janus user: the pointer to Janus's docs, mid-turn
+        # steering, the host's OS and folders, the Janus profile, the platform's
+        # formatting hint, and the coding half of the skills and memory notes.
+        # SOUL.md, the tools and every safety check stay as they are.
+        "embedded": False,
     },
     
     "terminal": {
@@ -2948,6 +2955,11 @@ DEFAULT_CONFIG = {
             "search_default_limit": 5,
             # Hard upper bound the model can request via ``limit``. Range 1..50.
             "max_search_limit": 20,
+            # Built-in tools to load on request as well, by name (for example
+            # skill_manage). They stay callable; only their schemas leave the
+            # calls that do not need them. Tools the agent loop runs itself
+            # (todo, memory, session_search, delegate_task) stay loaded.
+            "defer": [],
         },
     },
 

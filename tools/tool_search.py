@@ -2,13 +2,15 @@
 
 When enabled, MCP and non-core plugin tools are replaced in the model-visible
 tools array by three bridge tools — ``tool_search``, ``tool_describe``,
-``tool_call`` — and surfaced on demand. Core Janus tools never defer.
+``tool_call`` — and surfaced on demand. Core Janus tools defer only when the
+config names them.
 
 Design constraints this module is built around (see ``openclaw-tool-search-report``
 for the full rationale):
 
-* Core tools defined in ``toolsets._JANUS_CORE_TOOLS`` are *never* deferred.
-  Always-load means always-load. No exceptions.
+* Core tools defined in ``toolsets._JANUS_CORE_TOOLS`` are never deferred on
+  Janus's own account. ``tools.tool_search.defer`` lists the ones a user wants
+  found on request; the tools the agent loop runs itself stay loaded even then.
 * The threshold gate runs every assembly: when deferrable tools would consume
   less than ``threshold_pct`` of the model's context window (default 10%),
   tool search is a no-op and the tools array passes through unchanged.
@@ -68,6 +70,7 @@ class ToolSearchConfig:
     threshold_pct: float  # 0..100 — only used when enabled == "auto"
     search_default_limit: int
     max_search_limit: int
+    defer: frozenset[str] = frozenset()  # core tools to load on request too
 
     @classmethod
     def from_raw(cls, raw: Any) -> "ToolSearchConfig":
@@ -111,7 +114,15 @@ class ToolSearchConfig:
             threshold_pct=threshold_pct,
             search_default_limit=search_default_limit,
             max_search_limit=max_search_limit,
+            defer=_names(raw.get("defer")),
         )
+
+
+def _names(value: Any) -> frozenset[str]:
+    """A config list of tool names; anything else is no names."""
+    if not isinstance(value, (list, tuple)):
+        return frozenset()
+    return frozenset(str(name).strip() for name in value if str(name).strip())
 
 
 def _safe_int(value: Any, fallback: int) -> int:
@@ -160,17 +171,36 @@ def _core_tool_names() -> frozenset[str]:
         return frozenset()
 
 
-def is_deferrable_tool_name(name: str) -> bool:
+def _requested_core_names(config: Optional[ToolSearchConfig] = None) -> frozenset[str]:
+    """Core tools the config asks to defer, less those the agent loop runs itself.
+
+    ``todo``, ``memory`` and the like never reach the registry dispatch that
+    ``tool_call`` unwraps into, and with tool search off nothing is deferred.
+    """
+    config = config or load_config()
+    if not config.defer or config.enabled == "off":
+        return frozenset()
+    try:
+        from model_tools import _AGENT_LOOP_TOOLS
+    except Exception:
+        return frozenset()
+    return config.defer - frozenset(_AGENT_LOOP_TOOLS)
+
+
+def is_deferrable_tool_name(name: str, requested: Optional[frozenset[str]] = None) -> bool:
     """Return True if a tool with this name is *eligible* for deferral.
 
     A tool is deferrable iff it is registered with an MCP toolset prefix
-    OR it is not in ``_JANUS_CORE_TOOLS``. Core tools are never deferred
+    OR it is not in ``_JANUS_CORE_TOOLS``. Core tools are not deferred
     even when their toolset is technically plugin-provided (this protects
-    against accidental shadowing).
+    against accidental shadowing), unless the config names them
+    (``requested``; read from the config when not given).
     """
     if name in BRIDGE_TOOL_NAMES:
         return False
-    if name in _core_tool_names():
+    if name in _core_tool_names() and name not in (
+        _requested_core_names() if requested is None else requested
+    ):
         return False
     # Check registry toolset for MCP prefix.
     try:
@@ -186,13 +216,16 @@ def is_deferrable_tool_name(name: str) -> bool:
         return False
 
 
-def classify_tools(tool_defs: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+def classify_tools(
+    tool_defs: List[Dict[str, Any]], config: Optional[ToolSearchConfig] = None
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """Split a tool-defs list into (visible, deferrable).
 
     ``visible`` retains every tool that must stay in the model-facing array:
-    every core tool, plus any tool we can't classify. ``deferrable`` is the
-    candidate set for catalog entry.
+    every core tool the config does not defer, plus any tool we can't classify.
+    ``deferrable`` is the candidate set for catalog entry.
     """
+    requested = _requested_core_names(config)
     visible: List[Dict[str, Any]] = []
     deferrable: List[Dict[str, Any]] = []
     for td in tool_defs:
@@ -202,7 +235,7 @@ def classify_tools(tool_defs: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]
             # Should never happen — bridge tools are added after classification —
             # but be defensive.
             continue
-        if is_deferrable_tool_name(name):
+        if is_deferrable_tool_name(name, requested):
             deferrable.append(td)
         else:
             visible.append(td)
@@ -432,14 +465,14 @@ def bridge_tool_schemas(deferred_count: int) -> List[Dict[str, Any]]:
     """
     desc_search = (
         f"Search {deferred_count} additional tools that are loaded on demand. "
-        "Returns up to ``limit`` matches with name and description. Follow "
-        f"with `{TOOL_DESCRIBE_NAME}` to load a tool's full parameter schema, "
-        f"then `{TOOL_CALL_NAME}` to invoke it. Tools listed at the top of this "
+        "Returns up to ``limit`` matches with name, description and arguments "
+        f"(* = required). When those say enough, go straight to `{TOOL_CALL_NAME}`; "
+        f"`{TOOL_DESCRIBE_NAME}` loads one tool's full schema. Tools listed at the top of this "
         "system prompt are already available and do not need to be searched."
     )
     desc_describe = (
         f"Load the full JSON schema for one tool returned by `{TOOL_SEARCH_NAME}`. "
-        f"Required before `{TOOL_CALL_NAME}` if the tool's parameters are unknown."
+        "Only needed when the arguments in the match do not say enough."
     )
     desc_call = (
         "Invoke a deferred tool by name with the given arguments. Argument shape "
@@ -551,7 +584,7 @@ def assemble_tool_defs(
     incoming = [td for td in tool_defs
                 if (td.get("function") or {}).get("name") not in BRIDGE_TOOL_NAMES]
 
-    visible, deferrable = classify_tools(incoming)
+    visible, deferrable = classify_tools(incoming, config)
     if not deferrable:
         return AssemblyResult(tool_defs=incoming, activated=False)
 
@@ -592,6 +625,40 @@ def is_bridge_tool(name: str) -> bool:
     return name in BRIDGE_TOOL_NAMES
 
 
+#: Characters of a match's argument list.
+_ARGUMENTS_MAX = 400
+
+
+def _argument_summary(schema: Dict[str, Any]) -> str:
+    """A tool's arguments in one line: ``query*, status: open|closed, limit: integer``.
+
+    A describe call costs a whole model round trip, and most tools take a few
+    plain values that this is enough to fill in.
+    """
+    params = ((schema.get("function") or {}).get("parameters")) or {}
+    properties = params.get("properties") if isinstance(params, dict) else None
+    if not isinstance(properties, dict):
+        return ""
+    required = params.get("required")
+    required = set(required) if isinstance(required, (list, tuple)) else set()
+    parts: List[str] = []
+    # Required ones first, so a cut never hides them.
+    for name in sorted(properties, key=lambda n: n not in required):
+        spec = properties[name] if isinstance(properties[name], dict) else {}
+        text = f"{name}*" if name in required else str(name)
+        choices = spec.get("enum")
+        kind = spec.get("type")
+        if isinstance(choices, list) and 0 < len(choices) <= 8:
+            text += ": " + "|".join(str(c) for c in choices)
+        elif isinstance(kind, str) and kind != "string":
+            text += f": {kind}"
+        parts.append(text)
+    line = ", ".join(parts)
+    if len(line) <= _ARGUMENTS_MAX:
+        return line
+    return line[:_ARGUMENTS_MAX].rsplit(", ", 1)[0] + ", …"
+
+
 def _format_search_hit(entry: CatalogEntry) -> Dict[str, Any]:
     return {
         "name": entry.name,
@@ -599,6 +666,7 @@ def _format_search_hit(entry: CatalogEntry) -> Dict[str, Any]:
         "source_name": entry.source_name,
         # Cap description so a chatty MCP server doesn't blow up the result.
         "description": (entry.description or "")[:400],
+        "arguments": _argument_summary(entry.schema),
     }
 
 
@@ -619,7 +687,7 @@ def dispatch_tool_search(args: Dict[str, Any],
     else:
         limit = max(1, min(config.max_search_limit, _safe_int(raw_limit, config.search_default_limit)))
 
-    _, deferrable = classify_tools(current_tool_defs)
+    _, deferrable = classify_tools(current_tool_defs, config)
     catalog = build_catalog(deferrable)
     hits = search_catalog(catalog, query, limit=limit)
     return json.dumps({
@@ -669,10 +737,11 @@ def scoped_deferrable_names(tool_defs: List[Dict[str, Any]]) -> frozenset[str]:
     ``tool_executor`` unwrap so a restricted-toolset session can never invoke
     an out-of-scope tool via the bridge.
     """
+    requested = _requested_core_names()
     names: set[str] = set()
     for td in tool_defs:
         name = (td.get("function") or {}).get("name", "")
-        if name and is_deferrable_tool_name(name):
+        if name and is_deferrable_tool_name(name, requested):
             names.add(name)
     return frozenset(names)
 

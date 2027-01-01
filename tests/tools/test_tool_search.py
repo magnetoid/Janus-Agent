@@ -666,3 +666,97 @@ class TestActiveContextLength:
         sent = {t["function"]["name"] for t in model_tools.get_tool_definitions(
             enabled_toolsets=["mcp-ctxgate"], quiet_mode=True)}
         assert sent == {"tool_search", "tool_describe", "tool_call"}
+
+
+# ---------------------------------------------------------------------------
+# Built-in tools the config defers, and arguments in the matches
+# ---------------------------------------------------------------------------
+
+
+class TestDeferredCoreTools:
+    def _config(self, **extra):
+        from tools.tool_search import ToolSearchConfig
+        return ToolSearchConfig.from_raw({"enabled": "on", **extra})
+
+    def _defs(self, *names):
+        from tools.registry import discover_builtin_tools, registry
+        discover_builtin_tools()
+        return [
+            {"type": "function", "function": registry.get_entry(n).schema} for n in names
+        ]
+
+    def test_nothing_is_deferred_by_default(self):
+        assert self._config().defer == frozenset()
+
+    def test_anything_but_a_list_names_nothing(self):
+        for raw in ("skill_manage", {"skill_manage": True}, 3, None):
+            assert self._config(defer=raw).defer == frozenset()
+
+    def test_a_named_core_tool_moves_behind_the_search(self):
+        from tools.tool_search import assemble_tool_defs
+        result = assemble_tool_defs(
+            self._defs("skill_manage", "skill_view"),
+            config=self._config(defer=["skill_manage"]),
+        )
+        names = {t["function"]["name"] for t in result.tool_defs}
+        assert "skill_view" in names and "skill_manage" not in names
+        assert "tool_search" in names
+
+    def test_a_tool_the_agent_loop_runs_itself_stays_loaded(self):
+        from tools.tool_search import assemble_tool_defs
+        result = assemble_tool_defs(
+            self._defs("todo", "memory", "skill_manage"),
+            config=self._config(defer=["todo", "memory", "skill_manage"]),
+        )
+        names = {t["function"]["name"] for t in result.tool_defs}
+        assert {"todo", "memory"} <= names and "skill_manage" not in names
+
+    def test_with_tool_search_off_every_tool_is_loaded(self):
+        from tools.tool_search import ToolSearchConfig, assemble_tool_defs
+        defs = self._defs("skill_manage")
+        config = ToolSearchConfig.from_raw({"enabled": "off", "defer": ["skill_manage"]})
+        assert assemble_tool_defs(defs, config=config).tool_defs == defs
+
+    def test_a_deferred_core_tool_can_be_called_through_the_bridge(self, monkeypatch):
+        from tools import tool_search
+        config = self._config(defer=["skill_manage"])
+        monkeypatch.setattr(tool_search, "load_config", lambda: config)
+        name, args, err = tool_search.resolve_underlying_call(
+            {"name": "skill_manage", "arguments": {"action": "list"}}
+        )
+        assert (name, args, err) == ("skill_manage", {"action": "list"}, None)
+        assert "skill_manage" in tool_search.scoped_deferrable_names(self._defs("skill_manage"))
+
+
+class TestArgumentSummary:
+    def _line(self, properties, required=()):
+        from tools.tool_search import _argument_summary
+        return _argument_summary({"function": {"parameters": {
+            "type": "object", "properties": properties, "required": list(required)}}})
+
+    def test_required_first_with_choices_and_types(self):
+        assert self._line(
+            {
+                "limit": {"type": "integer"},
+                "status": {"type": "string", "enum": ["open", "closed"]},
+                "query": {"type": "string"},
+            },
+            ["query"],
+        ) == "query*, limit: integer, status: open|closed"
+
+    def test_a_long_list_is_cut_at_a_whole_argument(self):
+        line = self._line({f"argument_{i}": {"type": "string"} for i in range(80)})
+        assert len(line) <= 410 and line.endswith(", …")
+
+    def test_odd_schemas_say_nothing(self):
+        from tools.tool_search import _argument_summary
+        for schema in ({}, {"function": None}, {"function": {"parameters": {"properties": []}}}):
+            assert _argument_summary(schema) == ""
+
+    def test_a_match_carries_its_arguments(self):
+        from tools.tool_search import CatalogEntry, _format_search_hit
+        hit = _format_search_hit(CatalogEntry(
+            name="x", description="d", source="mcp", source_name="s",
+            schema={"function": {"parameters": {"properties": {"id": {}}, "required": ["id"]}}},
+        ))
+        assert hit["arguments"] == "id*"

@@ -19,6 +19,7 @@ janus config set display.resume_exchanges 20
 | Setting | Default | What it does |
 |---|---|---|
 | `agent.task_completion_guidance` | `true` | Tells the model to finish the job and not to invent output when it is stuck. Costs about 80 tokens. |
+| `agent.embedded` | `false` | For a product that runs Janus inside itself. Leaves out of the prompt what only a Janus user needs: the pointer to these docs, mid-turn steering, the host and its folders, the profile, and the platform's formatting hint. |
 | `agent.environment_probe` | `true` | Tells the model about unusual Python setups on this machine, such as a missing `pip`. Costs nothing when all is normal. |
 | `agent.environment_hint` | empty | Your own description of the environment, added to the system prompt. `JANUS_ENVIRONMENT_HINT` overrides it. |
 | `agent.environment_card` | `false` | Remembers, per folder, the test and build commands that worked, and tells the next session there. Local terminal only. |

@@ -1170,6 +1170,10 @@ def _init_agent_settings(agent, cfg: dict) -> None:
     # are noisy.
     agent._environment_probe = bool(_agent_section.get("environment_probe", True))
 
+    # Janus runs inside another product: the system prompt leaves out what is
+    # only for someone using Janus itself (agent/system_prompt.py).
+    agent._embedded = _is_true(_agent_section.get("embedded"))
+
     # App-level API retry count (wraps each model API call).  Default 3,
     # overridable via agent.api_max_retries in config.yaml.  See #11616.
     try:
