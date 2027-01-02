@@ -30,13 +30,35 @@ from __future__ import annotations
 
 import abc
 import base64
+import contextlib
+import contextvars
 import datetime
 import logging
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Container, Dict, Iterator, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
+
+
+# The model the agent asked for in this call; "" means the configured one.
+_requested_model: contextvars.ContextVar[str] = contextvars.ContextVar("image_model", default="")
+
+
+@contextlib.contextmanager
+def image_model(model: str) -> Iterator[None]:
+    """Use *model* for the images made inside."""
+    token = _requested_model.set(model)
+    try:
+        yield
+    finally:
+        _requested_model.reset(token)
+
+
+def requested_image_model(catalog: Optional[Container[str]] = None) -> str:
+    """The model asked for in this call, if *catalog* has it; else ""."""
+    model = _requested_model.get()
+    return model if model and (catalog is None or model in catalog) else ""
 
 
 VALID_ASPECT_RATIOS: Tuple[str, ...] = ("landscape", "square", "portrait")

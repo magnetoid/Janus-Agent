@@ -698,6 +698,7 @@ const sidebars: SidebarsConfig = {
         'user-guide/features/mcp',
         'user-guide/features/acp',
         'user-guide/features/provider-routing',
+        'user-guide/features/other-models',
         'user-guide/features/consensus',
         'user-guide/features/fallback-providers',
         'user-guide/features/credential-pools',

@@ -1,0 +1,7 @@
+name: openrouter
+version: 1.0.0
+description: "OpenRouter image generation backend (Gemini, FLUX, Seedream and others with one key)."
+author: Janus
+kind: backend
+requires_env:
+  - OPENROUTER_API_KEY

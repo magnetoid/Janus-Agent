@@ -1697,6 +1697,8 @@ Routes each task to the right-cost model: a cheap model for simple work, a stron
 
 `rank <category>` shows ranked models for a task category, `research <task>` web-researches the best models for a task, and `tasks` lists the categories that have rankings.
 
+`list` shows the AI models you have set up and which providers are switched off. `check` asks each provider whether its key or login still works; `--all` asks every model. See [Ask other models](../user-guide/features/other-models.md).
+
 ### `janus persona`
 
 `list` shows configured personas, `stats` their per-persona success rates, and `recommend` the best-performing one.

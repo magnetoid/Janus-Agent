@@ -192,6 +192,9 @@ See [Curiosity mode](../user-guide/features/curiosity-mode). Switch it per conve
 | `delegation.inherit_mcp_toolsets` | `true` | Subagents keep your MCP servers even when their tools are narrowed. |
 | `delegation.subagent_auto_approve` | `false` | Approves risky commands of subagents by itself. Off = they are refused. |
 | `delegation.worktree.max_attempts` | `1` | Lets one task be tried up to 3 times at once, each in its own worktree. Costs that many times more. |
+| `model_calls.enabled` | `false` | The model in use may ask your other models and pick the image model. See [Ask other models](../user-guide/features/other-models.md). |
+| `model_calls.max_per_hour` | `30` | Most calls to other models per hour in one Janus process. `0` means no limit. |
+| `model_calls.check_hours` | `24` | How often the gateway checks which providers answer. One that refuses is switched off for these calls until it answers again. `0` = never. |
 | `consensus.cost_weight` | `0.0` | Higher values prefer cheaper models of similar skill. |
 
 ## Browser page memory

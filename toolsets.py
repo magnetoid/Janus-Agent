@@ -62,6 +62,8 @@ _JANUS_CORE_TOOLS = [
     "search_corpus",
     # Consensus model routing (gated on consensus.enabled via check_fn)
     "consensus",
+    # Asking the user's other models (gated on model_calls.enabled via check_fn)
+    "list_models", "ask_model",
     # Clarifying questions
     "clarify",
     # Code execution + delegation
@@ -238,6 +240,12 @@ TOOLSETS = {
     "rag": {
         "description": "Agentic retrieval over a registered corpus (code repo, docs, knowledge base)",
         "tools": ["search_corpus"],
+        "includes": []
+    },
+
+    "model_calls": {
+        "description": "Ask any other AI model the user has set up",
+        "tools": ["list_models", "ask_model"],
         "includes": []
     },
 

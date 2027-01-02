@@ -15921,11 +15921,24 @@ def _register_models_command(subparsers):
     _m_research = models_sub.add_parser("research", help="Web-research the best models for a task")
     _m_research.add_argument("task")
     models_sub.add_parser("tasks", help="List task categories with recorded rankings")
+    models_sub.add_parser("list", help="Show the AI models you have set up and which providers are switched off")
+    _m_check = models_sub.add_parser("check", help="Ask each provider whether its key or login still works")
+    _m_check.add_argument("--all", action="store_true", help="Ask every model, not one per provider")
 
     def cmd_models(args):
         from agent import model_strengths as ms
 
         sub = getattr(args, "models_command", None)
+        if sub in ("list", "check"):
+            from agent import model_calls, model_health
+
+            if sub == "check":
+                print("  Asking each model…" if args.all else "  Asking each provider…")
+                model_health.check(every_model=args.all)
+            else:
+                model_calls.available()
+            print(model_health.report())
+            return
         if sub == "rank":
             ranked = ms.best_models_for(args.task, n=10)
             if not ranked:
