@@ -185,6 +185,18 @@ def _tool_search_scoped_names(agent) -> frozenset:
     return names
 
 
+def session_tool_names(agent) -> Optional[list[str]]:
+    """Every tool the session may run, also the ones the tool search keeps back.
+
+    ``valid_tool_names`` is what the model sees. ``execute_code`` builds its sandbox
+    from this list, and a tool left out of the schemas is still the session's to use.
+    """
+    names = set(agent.valid_tool_names or ())
+    if "tool_call" in names:
+        names |= _tool_search_scoped_names(agent)
+    return list(names) or None
+
+
 def _apply_tool_request_middleware_for_agent(
     agent,
     *,
@@ -1055,7 +1067,7 @@ def _run_registry_tool(agent, call: _Call, effective_task_id: str, start: float)
             session_id=agent.session_id or "",
             turn_id=getattr(agent, "_current_turn_id", "") or "",
             api_request_id=getattr(agent, "_current_api_request_id", "") or "",
-            enabled_tools=list(agent.valid_tool_names) if agent.valid_tool_names else None,
+            enabled_tools=session_tool_names(agent),
             skip_pre_tool_call_hook=True,
             skip_tool_request_middleware=True,
             enabled_toolsets=getattr(agent, "enabled_toolsets", None),

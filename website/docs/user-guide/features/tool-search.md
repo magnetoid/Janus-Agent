@@ -39,12 +39,14 @@ A typical interaction looks like:
 
 ```
 Model: tool_search("create a github issue")
-  → { matches: [{ name: "mcp_github_create_issue", ... }, ...] }
-Model: tool_describe("mcp_github_create_issue")
-  → { parameters: { type: "object", properties: { ... } } }
+  → { matches: [{ name: "mcp_github_create_issue", arguments: "title*, body", ... }, ...] }
 Model: tool_call("mcp_github_create_issue", { title: "...", body: "..." })
   → { ok: true, issue_number: 42 }
 ```
+
+Each match lists the tool's arguments (`*` marks a required one), so the model can
+usually call it at once. `tool_describe` is there for a tool whose arguments need
+more than their names, such as a nested object.
 
 When the model invokes `tool_call`, Janus **unwraps the bridge** and
 dispatches the underlying tool exactly as if the model had called it
@@ -85,6 +87,7 @@ tools:
     threshold_pct: 10   # percentage of context — only used in auto mode
     search_default_limit: 5
     max_search_limit: 20
+    defer: []           # built-in tools to load on request as well
 ```
 
 | Key | Default | Meaning |
@@ -93,6 +96,7 @@ tools:
 | `threshold_pct` | `10` | Percentage of context length at which `auto` mode kicks in. Range 0–100. |
 | `search_default_limit` | `5` | Hits returned when the model calls `tool_search` without a `limit`. |
 | `max_search_limit` | `20` | Hard upper bound the model can request via `limit`. Range 1–50. |
+| `defer` | `[]` | Built-in tools to put behind the search too, by name, for example `skill_manage`. `todo`, `memory`, `session_search` and `delegate_task` always stay loaded, because the agent loop runs them itself. |
 
 You can also flip the legacy boolean shape:
 
