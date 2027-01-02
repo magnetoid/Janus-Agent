@@ -57,7 +57,7 @@ def _unpriced_rate(config: Optional[Dict[str, Any]] = None) -> float:
 def record_turn(
     session_id: str, model: str, *,
     input_tokens: int = 0, output_tokens: int = 0, cache_read_tokens: int = 0,
-    cost_usd: float = 0.0, status: str = "", ts: str = "",
+    cache_write_tokens: int = 0, cost_usd: float = 0.0, status: str = "", ts: str = "",
     config: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """Append one turn's usage + cost to the ledger. Best-effort; returns True
@@ -89,6 +89,7 @@ def record_turn(
             "input_tokens": in_tok,
             "output_tokens": out_tok,
             "cache_read_tokens": int(cache_read_tokens or 0),
+            "cache_write_tokens": int(cache_write_tokens or 0),
             "cost_usd": cost,
             "estimated": estimated,
             "status": status or "",
@@ -134,7 +135,8 @@ def record_auxiliary_call(
         known = float(priced.amount_usd) if priced.amount_usd is not None else 0.0
         record_turn(
             session_id, model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_tokens, cost_usd=known, status=priced.status,
+            cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
+            cost_usd=known, status=priced.status,
         )
         if known or priced.status in ("actual", "included", "estimated"):
             return known
@@ -249,6 +251,65 @@ def rolling_spend(period: str, *, now_ts: Optional[float] = None) -> float:
     return spend_since(now_ts - window)
 
 
+def _rows_since(cutoff_epoch: float) -> List[Dict[str, Any]]:
+    """Ledger rows at/after ``cutoff_epoch``. Best-effort → [].
+
+    Every cron tick asks, and the ledger keeps every model call ever made, so
+    rows of earlier days are skipped by their date, before they are parsed.
+    """
+    from datetime import datetime, timedelta, timezone
+
+    try:
+        # Two days of slack: a row's date is in its own time zone.
+        first_day = (datetime.fromtimestamp(cutoff_epoch, tz=timezone.utc) - timedelta(days=2)).date().isoformat()
+        rows = []
+        with ledger_path().open(encoding="utf-8") as ledger:
+            for line in ledger:
+                if line.startswith('{"ts": "') and line[8:18] < first_day:
+                    continue
+                try:
+                    row = json.loads(line)
+                    when = _parse_ts(row.get("ts"))
+                except (ValueError, AttributeError):
+                    continue
+                if when is not None and when >= cutoff_epoch:
+                    rows.append(row)
+        return rows
+    except FileNotFoundError:
+        return []
+    except Exception as exc:
+        logger.warning("The cost ledger could not be read, so no spend cap applies: %s", exc)
+        return []
+
+
+def rolling_tokens(*, now_ts: Optional[float] = None) -> int:
+    """Tokens used in the last 24h: output plus input that did not come from the cache.
+
+    Input written to the cache was processed anew, so it counts; some providers report it apart.
+    """
+    import time
+
+    cutoff = (time.time() if now_ts is None else now_ts) - _PERIOD_SECONDS["day"]
+    counted = ("input_tokens", "cache_write_tokens", "output_tokens")
+    return sum(int(row.get(key) or 0) for row in _rows_since(cutoff) for key in counted)
+
+
+def token_cap(config: Optional[Dict[str, Any]] = None) -> int:
+    """``budget.daily_tokens`` (0 = unlimited). Counts what a subscription bills at $0."""
+    try:
+        if config is None:
+            from janus_cli.config import load_config
+            config = load_config()
+        value = ((config or {}).get("budget") or {}).get("daily_tokens") or 0
+    except Exception:
+        return 0
+    try:
+        return max(0, int(float(value)))
+    except (TypeError, ValueError, OverflowError):
+        logger.warning("budget.daily_tokens is not a number (%r), so there is no token cap", value)
+        return 0
+
+
 def rolling_caps(config: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
     """Configured rolling USD caps ``{"day": x, "month": y}`` (0 = unlimited)."""
     try:
@@ -271,16 +332,19 @@ def rolling_caps(config: Optional[Dict[str, Any]] = None) -> Dict[str, float]:
 
 def spend_cap_exceeded(config: Optional[Dict[str, Any]] = None, *,
                        now_ts: Optional[float] = None) -> Optional[str]:
-    """Reason string if any rolling cap is met/exceeded, else None. Best-effort.
+    """Reason string if a rolling dollar or token cap is met/exceeded, else None. Best-effort.
 
     This spans ALL sessions (unlike the per-session ceiling), so it is the cap
     that bounds unattended fan-out — many cheap cron/kanban/delegate sessions
     that individually stay under the per-session ceiling but together run away.
     """
     try:
+        most = token_cap(config)
+        if most:
+            used = rolling_tokens(now_ts=now_ts)
+            if used >= most:
+                return f"{used:,} tokens in the last 24h have reached the {most:,} cap (budget.daily_tokens)"
         caps = rolling_caps(config)
-        if not caps:
-            return None
         for period, cap in caps.items():
             spent = rolling_spend(period, now_ts=now_ts)
             if spent >= cap:

@@ -21,6 +21,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import uuid
 
 # fcntl is Unix-only; on Windows use msvcrt for file locking
@@ -352,6 +353,47 @@ def _tell_if_sandbox_lapsed(job: dict, adapters, loop) -> None:
 
     tell_if_lapsed(
         job, lambda: _job_profile_home(job["id"], job.get("profile")) or _get_janus_home(), deliver)
+
+
+def _cap_notice_path() -> Path:
+    return _get_janus_home() / "cron" / "spend_cap_notice"
+
+
+def _tell_if_spend_cap(adapters, loop) -> None:
+    """Tell the owner, once a day, that a cap stopped their scheduled jobs. Never raises.
+
+    Without it every job would just stop, which looks like a broken Janus. A
+    freeze needs no message: the owner did that.
+    """
+    from agent.autonomy_guard import frozen
+    from agent.cost_ledger import spend_cap_exceeded
+    from agent.store_lock import locked_store
+
+    try:
+        reason = None if frozen() else spend_cap_exceeded()
+        if not reason:
+            return
+        notice = _cap_notice_path()
+        notice.parent.mkdir(parents=True, exist_ok=True)
+        with locked_store(notice):  # the gateway and the dashboard can both tick
+            if notice.exists() and time.time() - notice.stat().st_mtime < 86400:
+                return
+            notice.write_text(reason, encoding="utf-8")
+            os.utime(notice)
+        text = (f"⚠️ Janus has paused its unattended work: {reason}. Scheduled jobs, board tasks and "
+                "subagents start again by themselves as the use of the last 24 hours drops. "
+                "Chat still works.")
+        logger.warning("%s", text)
+        homes = _expand_routing_tokens("all")
+        for home in homes:  # the first one that works; a home can be set for a platform that is off
+            if not _deliver_result(
+                    {"id": "spend-cap", "name": "spend cap", "deliver": home, "wrap_response": False},
+                    text, adapters=adapters, loop=loop):
+                return
+        if homes:
+            notice.unlink(missing_ok=True)  # it did not arrive: try again on the next tick
+    except Exception as exc:
+        logger.warning("Could not tell about the spend cap: %s", exc)
 
 
 def _child_env(env: dict):
@@ -1033,7 +1075,7 @@ def _deliver_result(job: dict, content: str, adapters=None, loop=None) -> Option
     wrap_response = True
     try:
         user_cfg = load_config()
-        wrap_response = user_cfg.get("cron", {}).get("wrap_response", True)
+        wrap_response = job.get("wrap_response", user_cfg.get("cron", {}).get("wrap_response", True))
     except Exception:
         pass
 
@@ -2589,7 +2631,7 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
     Returns:
         Number of jobs executed (0 if another tick is already running)
     """
-    # Safety floor (move 3): if autonomy is frozen or a rolling USD spend cap is
+    # Safety floor (move 3): if autonomy is frozen or a rolling spend cap is
     # hit, skip the ENTIRE tick cleanly — before advancing next_run_at, running
     # any job, or marking anything. This is checked at the PROCESS (ambient) home
     # so a single `janus autonomy freeze` is a global kill switch that stops all
@@ -2607,6 +2649,7 @@ def tick(verbose: bool = True, adapters=None, loop=None, sync: bool = True) -> i
     if _blocked:
         if verbose:
             logger.warning("Cron tick skipped — %s (autonomy safety floor).", _blocked)
+        _tell_if_spend_cap(adapters, loop)
         return 0
 
     lock_dir, lock_file = _get_lock_paths()

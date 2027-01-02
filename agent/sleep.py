@@ -485,6 +485,7 @@ class _SleepModel:
             cost = 0.0 if status == "included" else sum(tokens) / 1000.0 * _unpriced_rate()
         if not in_ledger:
             record_turn(self._cycle, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
+                        cache_write_tokens=_run_count(run, "cache_write_tokens") or 0,
                         cost_usd=cost, status=status)
         self.cost_usd += cost
 

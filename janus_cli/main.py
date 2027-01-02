@@ -16458,8 +16458,12 @@ def _register_autonomy_command(subparsers):
                 label = "24h " if period == "day" else "30d "
                 bar = "OVER" if spent >= cap else "ok"
                 print(f"    {label}spend: ${spent:.2f} / ${cap:.2f} cap  [{bar}]")
-        else:
-            print("    rolling spend caps: unset (budget.daily_usd / budget.monthly_usd = 0)")
+        most = cl.token_cap()
+        if most:
+            used = cl.rolling_tokens()
+            print(f"    24h tokens: {used:,} / {most:,} cap  [{'OVER' if used >= most else 'ok'}]")
+        if not caps and not most:
+            print("    rolling spend caps: unset (budget.daily_usd / monthly_usd / daily_tokens = 0)")
         blocked = ag.blocked_reason()
         print(f"\n  New autonomous work: {'BLOCKED — ' + blocked if blocked else 'allowed'}\n")
         return 0

@@ -2033,6 +2033,10 @@ DEFAULT_CONFIG = {
         # kanban/delegate spawn; in-flight work still completes. 0 = unlimited.
         "daily_usd": 0,      # trailing 24h
         "monthly_usd": 0,    # trailing 30d
+        # The same gate in tokens, for models a subscription covers: those cost
+        # $0, so no dollar cap ever stops them. Trailing 24h, output plus input
+        # that did not come from the cache. 0 = unlimited.
+        "daily_tokens": 0,
         # Conservative fallback price (USD per 1k tokens) for a turn on a model
         # the pricing layer can't price — otherwise it logs $0 and escapes the
         # caps above (gap G9). Errs toward over-counting, the safe direction for

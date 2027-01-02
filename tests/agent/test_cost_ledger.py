@@ -158,3 +158,40 @@ def test_cache_efficiency_empty_ledger_is_none():
     ce = cl.cache_efficiency()
     assert ce["hit_rate"] is None
     assert ce["turns"] == 0
+
+
+# --- the daily token cap: a subscription turn costs $0, so dollars never stop it ---
+
+def _tokens_today(**usage):
+    cl.record_turn("s", "m", status="included", **usage)
+
+
+def test_token_cap_stops_a_subscription_that_no_dollar_cap_can():
+    _tokens_today(input_tokens=900, output_tokens=200)
+    assert cl.spend_cap_exceeded({"budget": {"daily_usd": 0.01}}) is None
+    reason = cl.spend_cap_exceeded({"budget": {"daily_tokens": 1000}})
+    assert reason and "budget.daily_tokens" in reason and "1,100" in reason
+    assert cl.spend_cap_exceeded({"budget": {"daily_tokens": 5000}}) is None
+
+
+def test_token_cap_leaves_out_cached_input_and_yesterday():
+    from datetime import datetime, timedelta, timezone
+    _tokens_today(input_tokens=100, cache_read_tokens=1_000_000)
+    old = (datetime.now(timezone.utc) - timedelta(hours=25)).isoformat()
+    _tokens_today(input_tokens=1_000_000, ts=old)
+    assert cl.rolling_tokens() == 100
+
+
+def test_window_counts_rows_whatever_their_order_and_time_zone():
+    from datetime import datetime, timedelta, timezone
+    now = datetime.now(timezone.utc)
+    for hours, zone in [(23, 14), (30, 0), (1, -12), (40, 14), (2, 0)]:
+        when = (now - timedelta(hours=hours)).astimezone(timezone(timedelta(hours=zone)))
+        _tokens_today(input_tokens=1, ts=when.isoformat())
+    assert cl.rolling_tokens() == 3
+
+
+def test_an_unreadable_cap_is_reported(caplog):
+    _tokens_today(input_tokens=100)
+    assert cl.spend_cap_exceeded({"budget": {"daily_tokens": "ten"}}) is None
+    assert "budget.daily_tokens" in caplog.text

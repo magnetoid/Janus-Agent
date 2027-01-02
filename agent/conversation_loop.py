@@ -797,6 +797,7 @@ def _record_usage(agent, response, api_duration) -> None:
             input_tokens=canonical_usage.input_tokens,
             output_tokens=canonical_usage.output_tokens,
             cache_read_tokens=canonical_usage.cache_read_tokens,
+            cache_write_tokens=canonical_usage.cache_write_tokens,
             cost_usd=float(cost_result.amount_usd) if cost_result.amount_usd is not None else 0.0,
             status=cost_result.status,
         )
