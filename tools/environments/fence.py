@@ -547,9 +547,21 @@ def _tell_report(value: str, tell: Callable[[str], None]) -> None:
             logger.warning("terminal.sandbox: this run is not recorded: %s", exc)
 
 
-def name_run(value: str, label: str) -> None:
-    """Say whose run this is, for ``janus sandbox report``."""
-    _tell_report(value, lambda tag: fence_report.begin(tag, label))
+def name_run(value: str, label: str, home: Optional[str] = None) -> None:
+    """Say whose run this is, for ``janus sandbox report`` in the profile at *home* (this one)."""
+    _tell_report(value, lambda tag: fence_report.begin(tag, label, home))
+
+
+def hold_run(value: str) -> Callable[[], None]:
+    """For background work: ``end_run`` counts only after the returned function is called."""
+    releases: list[Callable[[], None]] = []
+    _tell_report(value, lambda tag: releases.append(fence_report.hold(tag)))
+
+    def release() -> None:
+        for done in releases:
+            _tell_report(value, lambda _tag: done())
+
+    return release
 
 
 def end_run(value: str) -> None:

@@ -87,6 +87,21 @@ def test_report_names_the_folder_and_the_command(recorded, capsys, tmp_path):
     assert f"- {shop}" in kanban and "sandbox allow" not in kanban
 
 
+def test_report_shows_a_closed_folder_inside_an_open_one(recorded, config_file, capsys, tmp_path):
+    import yaml
+
+    work = tmp_path / "work"
+    (work / "private").mkdir(parents=True)
+    config = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+    section = config.setdefault("terminal", {}).setdefault("sandbox", {})
+    section.update(mode="report", write_roots=[str(work)], read_deny=[str(work / "private")])
+    config_file.write_text(yaml.safe_dump(config), encoding="utf-8")
+    recorded(1, "kanban:t1", write={f"{work}/private/data": 2, f"{work}/open": 1})
+    assert cli("report") == 0
+    out = capsys.readouterr().out
+    assert f"{work}/private/data  (2)" in out.split("no setting opens")[1] and f"{work}/open" not in out
+
+
 def test_report_command_keeps_what_the_job_has(recorded, answer, capsys, tmp_path):
     assert cli("allow", "abc123", "--write-root", "/w/kept") == 0
     (tmp_path / "shop/.git").mkdir(parents=True)

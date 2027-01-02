@@ -6,7 +6,8 @@ first command of a run starts a follower: a small process of its own that reads
 those lines as they come. Reading the log afterwards is no option: an hour of it
 can take longer than a minute.
 
-Files in ``<janus root>/cron/sandbox_report``, all named after the tag: ``.json``
+Files in ``<janus root>/cron/sandbox_report``, all named after the tag, since a
+run's commands can run under another profile than the one it belongs to: ``.json``
 the run and its findings, ``.gap`` why they may be incomplete, and while a
 follower works ``.lock``, ``.ready`` and ``.end``.
 
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Callable, Optional
 
 TAG = re.compile(r"janus-run-[0-9a-f]{16}")
 NO_RUN = f"janus-run-{0:016x}"
@@ -39,6 +40,9 @@ _KINDS = (("file-write", "write"), ("file-read", "read"), ("appleevent-send", "a
 
 _followers: dict[str, subprocess.Popen] = {}
 _finished: set[str] = set()
+# Background work that outlives its run: how much there is, and the runs that wait for it.
+_held: dict[str, int] = {}
+_ending: set[str] = set()
 _lock = threading.Lock()
 
 
@@ -74,8 +78,14 @@ def _read(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def begin(tag: str, label: str) -> None:
-    """Say whose run *tag* is. The first caller decides."""
+def _home(path: Any = None) -> str:
+    from janus_constants import get_janus_home
+
+    return os.path.realpath(path or get_janus_home())
+
+
+def begin(tag: str, label: str, home: Optional[str] = None) -> None:
+    """Say whose run *tag* is, and of which profile (this one). The first caller decides."""
     place = folder()
     place.mkdir(parents=True, exist_ok=True)
     path = place / f"{tag}.json"
@@ -88,7 +98,7 @@ def begin(tag: str, label: str) -> None:
                 old.unlink()
         except OSError:
             pass
-    _write(path, {"tag": tag, "label": label, "started": int(time.time()), "state": "idle", "findings": {}})
+    _write(path, {"tag": tag, "label": label, "home": _home(home), "started": int(time.time()), "state": "idle", "findings": {}})
 
 
 def _add_gap(place: Path, tag: str, reason: str) -> None:
@@ -109,7 +119,7 @@ def _alive(pid: Any) -> bool:
     if not isinstance(pid, int) or pid <= 0:
         return False
     try:
-        os.kill(pid, 0)
+        os.kill(pid, 0)  # windows-footgun: ok — runs are recorded only on macOS
     except ProcessLookupError:
         return False
     except OSError:
@@ -131,6 +141,7 @@ def _take_lock(path: Path) -> bool:
                 continue  # just removed
             if fresh or _alive(pid):
                 return False
+            _add_gap(path.parent, path.stem, "the recording stopped for a while during the run")
             for left in (path, path.with_suffix(".ready"), path.with_suffix(".end")):
                 left.unlink(missing_ok=True)
     return False
@@ -164,9 +175,34 @@ def follow(tag: str) -> None:
         time.sleep(0.05)
 
 
+def hold(tag: str) -> Callable[[], None]:
+    """Keep recording after ``finish`` until the returned function is called."""
+    with _lock:
+        _held[tag] = _held.get(tag, 0) + 1
+    held = [tag]
+
+    def release() -> None:
+        with _lock:
+            if not held:
+                return
+            held.clear()
+            _held[tag] -= 1
+            over = _held[tag] == 0 and tag in _ending
+            if not _held[tag]:
+                del _held[tag]
+        if over:
+            finish(tag)
+
+    return release
+
+
 def finish(tag: str) -> None:
     """The run is over. The follower reads what is left and stops; nobody waits for it."""
     with _lock:
+        if tag in _held:
+            _ending.add(tag)
+            return
+        _ending.discard(tag)
         _finished.add(tag)
         _followers.pop(tag, None)
     place = folder()
@@ -175,8 +211,9 @@ def finish(tag: str) -> None:
 
 
 def runs() -> list[dict]:
-    """All runs that ran commands, oldest first, each with its ``gaps``."""
+    """The runs of this profile that ran commands, oldest first, each with its ``gaps``."""
     found = []
+    home = _home()
     place = folder()
     for path in place.glob("janus-run-*.json") if place.is_dir() else ():
         run = _read(path)
@@ -184,7 +221,7 @@ def runs() -> list[dict]:
             gaps = path.with_suffix(".gap").read_text(encoding="utf-8").splitlines()
         except OSError:
             gaps = []
-        if not run or (run.get("state") == "idle" and not gaps):
+        if run.get("home") != home or (run.get("state") == "idle" and not gaps):
             continue
         if run.get("state") == "open" and not _alive(run.get("follower")):
             gaps.append("the recording stopped before the run ended")

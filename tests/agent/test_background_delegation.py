@@ -67,6 +67,18 @@ def _wait(pred, timeout=5.0):
     return False
 
 
+def test_a_sandbox_run_is_held_until_the_child_is_done(db, monkeypatch):
+    held, go = [], threading.Event()
+    monkeypatch.setattr("tools.environments.fence.hold_run",
+                        lambda value: held.append(value) or (lambda: held.append("released")))
+    monkeypatch.setenv("JANUS_TERMINAL_SANDBOX", "policy")
+    _manager(db).start(child=FakeChild(), goal="g", parent_agent=_parent(),
+                       run_child=lambda: go.wait(5) and _entry())
+    assert held == ["policy"]
+    go.set()
+    assert _wait(lambda: held == ["policy", "released"])
+
+
 def test_start_returns_a_handle_before_the_child_finishes(db):
     release = threading.Event()
     mgr = _manager(db)

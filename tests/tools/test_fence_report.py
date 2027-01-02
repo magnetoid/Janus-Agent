@@ -30,6 +30,7 @@ def clean(monkeypatch):
     monkeypatch.setattr(fence, "_started", set())
     monkeypatch.setattr(fence_report, "_finished", set())
     monkeypatch.setattr(fence_report, "_followers", {})
+    monkeypatch.setattr(fence_report, "_held", {})
 
 
 @pytest.fixture
@@ -186,14 +187,56 @@ def test_a_follower_that_died_leaves_a_gap():
     assert run["gaps"]
 
 
+def test_a_replaced_follower_leaves_a_gap(monkeypatch):
+    """What happened between the two was not read, also when the second one ends well."""
+    fence_report.begin(TAG, "job")
+    path = fence_report.folder() / f"{TAG}.json"
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")),
+                                "state": "open", "follower": 2 ** 22 + 1}), encoding="utf-8")
+    lock = path.with_suffix(".lock")
+    lock.touch()
+    os.utime(lock, (1, 1))
+    monkeypatch.setattr(fence_report.subprocess, "Popen",
+                        lambda *_a, **_k: path.with_suffix(".ready").touch())
+    fence_report.follow(TAG)
+    path.write_text(json.dumps({**json.loads(path.read_text(encoding="utf-8")), "state": "done"}), encoding="utf-8")
+    (run,) = fence_report.runs()
+    assert run["gaps"]
+
+
+def test_a_profile_sees_only_its_own_runs(monkeypatch, tmp_path):
+    fence_report.begin(TAG, "chat")
+    fence_report.gap(TAG, "x")
+    assert len(fence_report.runs()) == 1
+    place = fence_report.folder()
+    monkeypatch.setattr(fence_report, "folder", lambda: place)
+    monkeypatch.setenv("JANUS_HOME", str(tmp_path / "other"))
+    assert fence_report.runs() == []
+
+
+def test_recording_goes_on_until_the_background_work_is_done():
+    value = REPORT.to_json()
+    fence.name_run(value, "job")
+    lock = fence_report.folder() / f"{TAG}.lock"
+    lock.touch()
+    first, second = fence.hold_run(value), fence.hold_run(value)
+    fence.end_run(value)
+    first()
+    first()
+    assert not lock.with_suffix(".end").exists()
+    second()
+    assert lock.with_suffix(".end").exists()
+
+
 @pytest.mark.parametrize("mode, calls", [("report", ["begin", "body", "finish"]), ("enforce", ["body"])])
 def test_a_cron_job_is_recorded_under_its_id(monkeypatch, mode, calls):
     from cron import scheduler
+    from cron.jobs import cron_storage_home
 
     seen, tags = [], set()
 
-    def begin(tag, label):
-        assert label == "j1"
+    def begin(tag, label, home):
+        assert label == "j1" and home == str(cron_storage_home())
         seen.append("begin")
         tags.add(tag)
 

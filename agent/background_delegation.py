@@ -193,6 +193,9 @@ class BackgroundDelegationManager:
 
         ``resume_id`` reuses that lost delegation's row instead of a new one.
         """
+        from gateway.session_context import get_session_env
+        from tools.environments.fence import hold_run
+
         with self._lock:
             if len(self._running) >= self._max_running:
                 raise BackgroundLimitError(
@@ -221,6 +224,8 @@ class BackgroundDelegationManager:
                 "route": dict(route or {}), "child_session_id": child_session_id,
                 "stop_sent": False,
             }
+            # The sandbox records a run; this child may go on after that run ends.
+            record["release_run"] = hold_run(get_session_env("JANUS_TERMINAL_SANDBOX", ""))
             self._running[did] = record
             ctx = contextvars.copy_context()
             thread = threading.Thread(
@@ -332,8 +337,11 @@ class BackgroundDelegationManager:
         try:
             self._finish(record, entry)
         finally:
-            with self._lock:
-                self._running.pop(did, None)
+            try:
+                record["release_run"]()
+            finally:
+                with self._lock:
+                    self._running.pop(did, None)
 
     def _finish(self, record: Dict[str, Any], entry: Dict[str, Any]) -> None:
         did = record["id"]

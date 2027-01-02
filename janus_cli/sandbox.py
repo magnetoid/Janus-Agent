@@ -223,6 +223,12 @@ def _folder_of(path: str) -> str:
     return os.path.normpath(os.path.join(base, *parts[:depth]))
 
 
+def _stays_closed(path: str, policy: FencePolicy) -> bool:
+    """Whether *path* is closed also inside an open folder."""
+    return fence_report.is_janus_temp(path) or any(
+        is_inside(path, place) for place in (*policy.read_deny, *policy.janus_homes))
+
+
 def _can_open(path: str, folder: str, policy: Optional[FencePolicy]) -> bool:
     """Whether adding *folder* to ``write_roots`` would allow writing *path*."""
     homes = fence.janus_homes()
@@ -278,7 +284,8 @@ def _show_findings(label: str, runs: list[dict], config: dict) -> None:
     can_open, closed = Counter(), Counter()
     for path, count in found.pop("write", Counter()).items():
         folder = _folder_of(path) if path.startswith("/") else path
-        if policy and any(path != root and is_inside(path, root) for root in policy.write_roots):
+        if policy and not _stays_closed(path, policy) and any(
+                path != root and is_inside(path, root) for root in policy.write_roots):
             continue  # opened since then
         if path.startswith("/") and _can_open(path, folder, policy):
             can_open[folder] += count
