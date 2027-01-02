@@ -760,3 +760,31 @@ class TestArgumentSummary:
             schema={"function": {"parameters": {"properties": {"id": {}}, "required": ["id"]}}},
         ))
         assert hit["arguments"] == "id*"
+
+
+class TestDeferredToolsInTheSandbox:
+    """execute_code offers a script the session's tools, not only the visible ones."""
+
+    def _names(self, monkeypatch, valid):
+        from types import SimpleNamespace
+
+        from tools import tool_search
+        from agent.tool_executor import session_tool_names
+        from tools.tool_search import ToolSearchConfig
+
+        config = ToolSearchConfig.from_raw({"enabled": "on", "defer": ["write_file"]})
+        monkeypatch.setattr(tool_search, "load_config", lambda: config)
+        agent = SimpleNamespace(
+            valid_tool_names=valid, enabled_toolsets=["file"], disabled_toolsets=None)
+        return session_tool_names(agent)
+
+    def test_a_deferred_tool_is_still_there(self, monkeypatch):
+        names = self._names(monkeypatch, {"read_file", "tool_call"})
+        assert {"read_file", "write_file"} <= set(names)
+
+    def test_a_tool_outside_the_session_is_not(self, monkeypatch):
+        assert "terminal" not in self._names(monkeypatch, {"read_file", "tool_call"})
+
+    def test_without_the_bridge_nothing_is_added(self, monkeypatch):
+        assert self._names(monkeypatch, {"read_file"}) == ["read_file"]
+        assert self._names(monkeypatch, set()) is None
