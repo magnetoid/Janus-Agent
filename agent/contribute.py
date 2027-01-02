@@ -290,6 +290,7 @@ def _charge(contribution: str, run: Dict[str, Any]) -> float:
     if cost is None:
         cost = 0.0 if status == "included" else sum(tokens) / 1000.0 * _unpriced_rate()
     record_turn(contribution, str(run.get("model") or ""), input_tokens=tokens[0], output_tokens=tokens[1],
+                cache_write_tokens=_run_count(run, "cache_write_tokens") or 0,
                 cost_usd=cost, status=status)
     return cost
 

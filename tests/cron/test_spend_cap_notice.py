@@ -52,6 +52,20 @@ def test_a_message_that_did_not_arrive_is_sent_again(capped, sent, monkeypatch):
     assert not scheduler._cap_notice_path().exists()
 
 
+def test_a_home_channel_that_does_not_work_is_passed_over(capped, monkeypatch):
+    tried = []
+
+    def deliver(job, text, adapters=None, loop=None):
+        tried.append(job["deliver"])
+        return "platform 'matrix' is not enabled" if job["deliver"] == "matrix" else None
+
+    monkeypatch.setattr(scheduler, "_expand_routing_tokens", lambda part: ["matrix", "telegram", "slack"])
+    monkeypatch.setattr(scheduler, "_deliver_result", deliver)
+    _tick()
+    _tick()
+    assert tried == ["matrix", "telegram"]
+
+
 def test_the_log_says_so_without_a_home_channel(capped, monkeypatch, caplog):
     monkeypatch.setattr(scheduler, "_expand_routing_tokens", lambda part: [])
     _tick()

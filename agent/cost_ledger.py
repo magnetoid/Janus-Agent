@@ -57,7 +57,7 @@ def _unpriced_rate(config: Optional[Dict[str, Any]] = None) -> float:
 def record_turn(
     session_id: str, model: str, *,
     input_tokens: int = 0, output_tokens: int = 0, cache_read_tokens: int = 0,
-    cost_usd: float = 0.0, status: str = "", ts: str = "",
+    cache_write_tokens: int = 0, cost_usd: float = 0.0, status: str = "", ts: str = "",
     config: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """Append one turn's usage + cost to the ledger. Best-effort; returns True
@@ -89,6 +89,7 @@ def record_turn(
             "input_tokens": in_tok,
             "output_tokens": out_tok,
             "cache_read_tokens": int(cache_read_tokens or 0),
+            "cache_write_tokens": int(cache_write_tokens or 0),
             "cost_usd": cost,
             "estimated": estimated,
             "status": status or "",
@@ -134,7 +135,8 @@ def record_auxiliary_call(
         known = float(priced.amount_usd) if priced.amount_usd is not None else 0.0
         record_turn(
             session_id, model, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens,
-            cache_read_tokens=usage.cache_read_tokens, cost_usd=known, status=priced.status,
+            cache_read_tokens=usage.cache_read_tokens, cache_write_tokens=usage.cache_write_tokens,
+            cost_usd=known, status=priced.status,
         )
         if known or priced.status in ("actual", "included", "estimated"):
             return known
@@ -281,11 +283,15 @@ def _rows_since(cutoff_epoch: float) -> List[Dict[str, Any]]:
 
 
 def rolling_tokens(*, now_ts: Optional[float] = None) -> int:
-    """Tokens used in the last 24h: output plus input that did not come from the cache."""
+    """Tokens used in the last 24h: output plus input that did not come from the cache.
+
+    Input written to the cache was processed anew, so it counts; some providers report it apart.
+    """
     import time
 
     cutoff = (time.time() if now_ts is None else now_ts) - _PERIOD_SECONDS["day"]
-    return sum(int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0) for r in _rows_since(cutoff))
+    counted = ("input_tokens", "cache_write_tokens", "output_tokens")
+    return sum(int(row.get(key) or 0) for row in _rows_since(cutoff) for key in counted)
 
 
 def token_cap(config: Optional[Dict[str, Any]] = None) -> int:

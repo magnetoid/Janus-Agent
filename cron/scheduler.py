@@ -385,9 +385,12 @@ def _tell_if_spend_cap(adapters, loop) -> None:
                 "Chat still works.")
         logger.warning("%s", text)
         homes = _expand_routing_tokens("all")
-        if homes and _deliver_result(
-                {"id": "spend-cap", "name": "spend cap", "deliver": homes[0], "wrap_response": False},
-                text, adapters=adapters, loop=loop):
+        for home in homes:  # the first one that works; a home can be set for a platform that is off
+            if not _deliver_result(
+                    {"id": "spend-cap", "name": "spend cap", "deliver": home, "wrap_response": False},
+                    text, adapters=adapters, loop=loop):
+                return
+        if homes:
             notice.unlink(missing_ok=True)  # it did not arrive: try again on the next tick
     except Exception as exc:
         logger.warning("Could not tell about the spend cap: %s", exc)
