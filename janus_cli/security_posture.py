@@ -320,16 +320,16 @@ def collect(
         if not surfaces:
             return None
         caps = [float(_get(config, "budget", k, default=0) or 0)
-                for k in ("session_cost_usd", "daily_usd", "monthly_usd")]
+                for k in ("session_cost_usd", "daily_usd", "monthly_usd", "daily_tokens")]
         if any(c > 0 for c in caps):
             return None
         return PostureFinding(
             "budget.no_caps_unattended", "MEDIUM", "No spend caps for unattended runs",
             f"{', '.join(surfaces)} can spend without limit — budget.session_cost_usd, "
-            "daily_usd and monthly_usd are all 0 (runaway-loop cost stories start here).",
+            "daily_usd, monthly_usd and daily_tokens are all 0 (runaway-loop cost stories start here).",
             key="budget", current=0, safe_value=dict(_BUDGET_DEFAULTS), fixable=False,
             fix_note="re-run with --fix --set-budget-caps to write daily_usd: 25, monthly_usd: 200, "
-                     "or set budget.* yourself")
+                     "or set budget.* yourself (with a subscription login only daily_tokens counts)")
 
     def c_frozen():
         from agent.autonomy_guard import freeze_reason_text, frozen

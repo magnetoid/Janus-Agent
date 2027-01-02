@@ -2421,9 +2421,9 @@ def delegate_task(
         _blocked = None
     if _blocked:
         return tool_error(
-            f"Delegation refused — {_blocked}. Raise the cap in config "
-            f"(budget.daily_usd / budget.monthly_usd) or clear the freeze "
-            f"(`janus autonomy unfreeze`) before retrying."
+            f"Delegation refused — {_blocked}. Only the owner decides about that: "
+            f"do not change the cap or the freeze yourself. Continue without "
+            f"subagents, or tell the owner what is left."
         )
 
     # Depth limit — configurable via delegation.max_spawn_depth,

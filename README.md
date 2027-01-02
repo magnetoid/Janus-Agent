@@ -217,7 +217,7 @@ An agent with a shell can do damage, so decide how much room it gets.
 
 - **Approval.** Commands that look dangerous wait for your yes.
 - **Isolation.** Run commands in Docker or another backend. On macOS, a [sandbox](website/docs/user-guide/security.md#terminal-sandbox) can fence unattended jobs. It is off by default.
-- **Spending caps.** There is no limit until you set one, for example `janus config set budget.daily_usd 5`. Once it is reached, no new scheduled or delegated work starts. It counts money, so models covered by a subscription do not count towards it.
+- **Spending caps.** There is no limit until you set one, for example `janus config set budget.daily_usd 5`. Once it is reached, no new scheduled or delegated work starts. With a subscription every call costs $0, so there use `budget.daily_tokens` instead.
 - **Stop switch.** `janus autonomy freeze` stops unattended work.
 - **Who may talk to it.** People who message the bot must be paired or allowed first.
 

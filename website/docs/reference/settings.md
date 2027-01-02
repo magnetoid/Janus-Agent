@@ -218,6 +218,17 @@ See [Curiosity mode](../user-guide/features/curiosity-mode). Switch it per conve
 | `stt.elevenlabs.tag_audio_events` | `false` | Marks sounds such as laughter. |
 | `stt.elevenlabs.diarize` | `false` | Marks who is speaking. |
 
+## Spending limits
+
+At a limit, no new scheduled jobs, board tasks or subagents start until the use of the period drops below it. Running work finishes, and chat goes on. Janus tells you in your home channel, at most once a day. `janus autonomy status` shows where you stand.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `budget.daily_usd` | `0` | Most dollars in the last 24 hours. `0` = no limit. |
+| `budget.monthly_usd` | `0` | Most dollars in the last 30 days. `0` = no limit. |
+| `budget.daily_tokens` | `0` | Most tokens in the last 24 hours: output, plus input that did not come from the cache. Use this with a subscription such as ChatGPT, where every call costs $0. `0` = no limit. |
+| `budget.session_cost_usd` | `0` | Most dollars for one session, which then stops. `0` = no limit. |
+
 ## Cron, kanban, sessions and logs
 
 | Setting | Default | What it does |
