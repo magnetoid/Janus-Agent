@@ -388,7 +388,7 @@ def test_modal_setup_persists_direct_mode(tmp_path, monkeypatch):
     monkeypatch.setattr("janus_cli.setup.prompt_choice", fake_prompt_choice)
     monkeypatch.setattr("janus_cli.setup.prompt", lambda *args, **kwargs: next(prompt_values))
     monkeypatch.setattr("janus_cli.setup._prompt_container_resources", lambda config: None)
-    monkeypatch.setitem(sys.modules, "swe_rex", object())
+    monkeypatch.setitem(sys.modules, "modal", object())
 
     from janus_cli.setup import setup_terminal_backend
 
