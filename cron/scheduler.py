@@ -1406,7 +1406,7 @@ def _run_script_file(path: Path, cwd: Optional[str] = None) -> tuple[bool, str]:
             if stdout:
                 parts.append(f"stdout:\n{stdout}")
             policy = host_policy()
-            if policy is not None:
+            if policy is not None and not policy.report:
                 parts.append(owner_hint(policy))
             return False, "\n".join(parts)
 
@@ -1845,7 +1845,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     the prompt is still being built, long before the agent starts.
     """
     from gateway.session_context import _VAR_MAP
-    from tools.environments.fence import FenceError
+    from tools.environments.fence import FenceError, end_run, name_run
 
     try:
         ref = _job_ref(job, _get_janus_home())  # before the policy is made from it
@@ -1855,6 +1855,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
     if not sandbox:
         return _run_job_body(job)
 
+    name_run(sandbox, job["id"])
     token = _VAR_MAP["JANUS_TERMINAL_SANDBOX"].set(sandbox)
     ref_token = _job_at_start.set(ref)
     if ref is not None:
@@ -1869,6 +1870,7 @@ def _run_job_impl(job: dict) -> tuple[bool, str, str, Optional[str]]:
         _VAR_MAP["PYTHONPYCACHEPREFIX"].set("")
         _VAR_MAP["JANUS_TERMINAL_BACKEND"].set("")
         _VAR_MAP["JANUS_TERMINAL_SANDBOX"].reset(token)
+        end_run(sandbox)
 
 
 def _changed_since_start(job: dict) -> Optional[str]:

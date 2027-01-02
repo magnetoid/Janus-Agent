@@ -6834,6 +6834,9 @@ def _default_spawn(
         pass
     sandbox = _worker_sandbox_value(task, workspace, env.get("JANUS_HOME"))
     if sandbox:
+        from tools.environments.fence import name_run
+
+        name_run(sandbox, f"kanban:{task.id}")
         env["JANUS_TERMINAL_SANDBOX"] = sandbox
     env["JANUS_KANBAN_WORKSPACE"] = workspace
     if task.branch_name:

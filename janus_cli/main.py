@@ -13191,7 +13191,7 @@ def _apply_headless_terminal_backend(args) -> None:
     except Exception:
         pass
 
-    from tools.environments.fence import FenceError, value_for_run
+    from tools.environments.fence import FenceError, name_run, value_for_run
     try:
         value = value_for_run()
     except FenceError as exc:
@@ -13200,6 +13200,7 @@ def _apply_headless_terminal_backend(args) -> None:
         raise SystemExit(2) from exc
     # A cron job gets its own value, which the settings for that job may change.
     if value and not is_cron:
+        name_run(value, "one-shot")
         os.environ["JANUS_TERMINAL_SANDBOX"] = value
 
 

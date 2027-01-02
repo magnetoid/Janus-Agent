@@ -3,6 +3,8 @@
 The last matching rule wins, so the order below matters. Paths are passed as
 parameters and never pasted into the text. Closing rules have tests that fail
 without them, in tests/tools/test_fence_macos.py and test_fence_escapes.py.
+``mode: report`` uses the same rules, except that a closed action is recorded and
+allowed, so it reports exactly what ``enforce`` blocks.
 """
 from __future__ import annotations
 
@@ -22,6 +24,11 @@ _JANUS_TEMP_FILES = r"/(janus-snap-|janus-cwd-|janus-fence-|janus_sandbox_|janus
 # macOS opens "Hooks" for "hooks".
 _GIT_NAMES = (r"/([hH][oO][oO][kK][sS](/|$)|[cC][oO][nN][fF][iI][gG](\.[wW][oO][rR][kK][tT][rR][eE][eE])?$"
               r"|[cC][oO][mM][mM][oO][nN][dD][iI][rR]$)")
+# Programs macOS stops inside any profile, even one that allows everything:
+# those with elevated rights, app control, launchd, and a second sandbox (Codex).
+# A policy that only reports starts them outside; what they do is not recorded.
+_OUTSIDE = ('(deny process-exec* (file-mode #o4000) (literal "/usr/bin/osascript") '
+            f'(literal "/bin/launchctl") (literal "{SANDBOX_EXEC}") (with no-sandbox))')
 _SECRET_NAMES = r"/(\.env[^/]*|bws_cache\.json)$"
 
 
@@ -145,9 +152,20 @@ def build(policy: FencePolicy, private_dir: str) -> tuple[str, dict[str, str]]:
         ' (remote unix-socket (path-regex #"^/private/tmp/com\\.apple\\.launchd\\.[^/]+/Listeners$"))'
         f' (remote unix-socket {tree("PRIVATE")}))',
         # Set-uid programs cannot start in any profile. These two only read.
+        # Keep this line last: a policy that reports puts another one before it.
         '(allow process-exec* (literal "/bin/ps") (literal "/usr/bin/top") (with no-sandbox))',
     ]
+    if policy.report:
+        out = [_recorded(rule, policy.report) for rule in out]
+        out.insert(-1, _recorded(_OUTSIDE, policy.report))
     return "\n".join(out) + "\n", params
+
+
+def _recorded(rule: str, tag: str) -> str:
+    """A closing rule turned into one that allows and records; others stay."""
+    if not rule.startswith("(deny "):
+        return rule
+    return f'(allow (with report) (with message "{tag}") ' + rule.removeprefix("(deny ")
 
 
 def argv(command: list[str], policy: FencePolicy, private_dir: str) -> list[str]:

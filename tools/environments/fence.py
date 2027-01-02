@@ -3,6 +3,8 @@
 Turns the settings into an immutable policy. Off by default. Once the setting is
 anything but off, every doubt raises ``FenceError`` and the caller must refuse to
 run the command: a command never runs bare because the fence could not start.
+``mode: report`` is the exception. It blocks nothing and records what ``enforce``
+would block (``fence_report.py``), so there the command runs anyway.
 
 Design: docs/superpowers/specs/2026-12-25-terminal-sandbox-design.md
 Import-light like ``headless.py``: callers pass the loaded config.
@@ -12,6 +14,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import logging
 import os
 import re
 import shutil
@@ -21,7 +24,11 @@ import tempfile
 import threading
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
-from typing import Any, Iterable, Iterator, Mapping, Optional
+from typing import Any, Callable, Iterable, Iterator, Mapping, Optional
+
+from tools.environments import fence_report
+
+logger = logging.getLogger(__name__)
 
 # Inside a Janus home everything is closed except these. Closing by default is
 # deliberate: old copies of .env and config.yaml lie there under any name.
@@ -56,7 +63,8 @@ class FencePolicy:
     """What a fenced command may do. All paths are absolute and resolved.
 
     ``own_folders`` were made by Janus for this run and may lie inside the Janus
-    home; ``write_roots`` come from the settings and never do.
+    home; ``write_roots`` come from the settings and never do. With ``report``, the
+    run's tag, nothing is blocked, only recorded.
     """
 
     write_roots: tuple[str, ...] = ()
@@ -65,21 +73,28 @@ class FencePolicy:
     read_deny: tuple[str, ...] = ()
     apple_events: tuple[str, ...] = ()
     janus_homes: tuple[str, ...] = ()
+    report: str = ""
 
     def to_json(self) -> str:
-        return json.dumps(asdict(self), sort_keys=True)
+        data = asdict(self)
+        if not self.report:
+            del data["report"]
+        return json.dumps(data, sort_keys=True)
 
     @classmethod
     def from_json(cls, raw: str) -> "FencePolicy":
         try:
             data = json.loads(raw)
-            if set(data) != {f.name for f in fields(cls)}:
+            report = data.pop("report", "")
+            if report and not fence_report.TAG.fullmatch(report):
+                raise ValueError("report is not a tag")
+            if set(data) != {f.name for f in fields(cls)} - {"report"}:
                 raise ValueError("unexpected fields")
             for name, value in data.items():
                 if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
                     raise ValueError(f"{name} is not a list of texts")
-            return cls(**{name: tuple(value) for name, value in data.items()})
-        except (ValueError, TypeError) as exc:
+            return cls(**{name: tuple(value) for name, value in data.items()}, report=report)
+        except (ValueError, TypeError, AttributeError) as exc:
             raise FenceError(f"the sandbox policy of this run is unreadable ({exc})") from exc
 
     @property
@@ -103,7 +118,13 @@ class FencePolicy:
         )
 
     def stricter(self, other: "FencePolicy") -> "FencePolicy":
-        """What both allow. Folders Janus made for the run stay open."""
+        """What both allow. Folders Janus made for the run stay open.
+
+        One that only reports blocks nothing, so it does not narrow one that does.
+        """
+        if bool(self.report) != bool(other.report):
+            blocking, reporting = (other, self) if self.report else (self, other)
+            return blocking.with_folders(reporting.own_folders, reporting.git_dirs)
         return FencePolicy(
             write_roots=_unique(
                 [a for a in self.write_roots if any(is_inside(a, b) for b in other.write_roots)]
@@ -113,6 +134,7 @@ class FencePolicy:
             read_deny=_unique([*self.read_deny, *other.read_deny]),
             apple_events=tuple(a for a in self.apple_events if a in other.apple_events),
             janus_homes=_unique([*self.janus_homes, *other.janus_homes]),
+            report=self.report,
         )
 
 
@@ -124,13 +146,13 @@ def is_inside(path: str, folder: str) -> bool:
     return path == folder or path.startswith(folder.rstrip("/") + "/")
 
 
-def _janus_homes() -> tuple[str, ...]:
+def janus_homes() -> tuple[str, ...]:
     from janus_constants import get_default_janus_root, get_janus_home
 
     return _unique(os.path.realpath(p) for p in (get_janus_home(), get_default_janus_root()))
 
 
-def _too_wide(path: str, janus_homes: Iterable[str]) -> bool:
+def too_wide(path: str, janus_homes: Iterable[str]) -> bool:
     """True for ``/``, the user's home or above it, and anything around or in a Janus home."""
     user_home = os.path.realpath(os.path.expanduser("~"))
     return is_inside(user_home, path) or any(
@@ -164,7 +186,7 @@ def _paths(section: Mapping[str, Any], name: str, where: str = _WHERE) -> list[s
 def _roots(section: Mapping[str, Any], homes: Iterable[str], where: str = _WHERE) -> list[str]:
     roots = _paths(section, "write_roots", where)
     for root in roots:
-        if _too_wide(root, homes):
+        if too_wide(root, homes):
             raise FenceError(f"{where}.write_roots: {root!r} is too wide or inside the Janus home")
     return roots
 
@@ -177,23 +199,21 @@ def _apps(section: Mapping[str, Any], where: str = _WHERE) -> list[str]:
     return apps
 
 
-def _enforced(section: Mapping[str, Any], where: str = _WHERE) -> Optional[bool]:
-    """Whether ``mode`` asks for the fence; ``None`` when it is not set."""
+def _mode(section: Mapping[str, Any], where: str = _WHERE) -> Optional[str]:
+    """"off", "report" or "enforce"; ``None`` when it is not set."""
     mode = section.get("mode")
     if mode is None:
         return None
-    if mode is False or mode == "off":  # YAML reads a bare ``off`` as False
-        return False
-    if mode == "report":
-        raise FenceError(f"{where}.mode: report is not available in this version")
-    if mode != "enforce":
-        raise FenceError(f"{where}.mode: {mode!r} is unknown (off or enforce)")
-    return True
+    if mode is False:  # YAML reads a bare ``off`` as False
+        return "off"
+    if mode not in ("off", "report", "enforce"):
+        raise FenceError(f"{where}.mode: {mode!r} is unknown (off, report or enforce)")
+    return mode
 
 
 @dataclass(frozen=True)
 class _JobEntry:
-    enforced: Optional[bool]
+    mode: Optional[str]
     write_roots: list[str]
     apple_events: list[str]
     approved: Optional[str]
@@ -218,7 +238,7 @@ def _job_entries(section: Mapping[str, Any], homes: Iterable[str]) -> dict[str, 
         if approved is not None and not isinstance(approved, str):
             raise FenceError(f"{where}.approved must be a text")
         entries[str(job_id)] = _JobEntry(
-            _enforced(entry, where), _roots(entry, homes, where), _apps(entry, where), approved)
+            _mode(entry, where), _roots(entry, homes, where), _apps(entry, where), approved)
     return entries
 
 
@@ -239,7 +259,7 @@ def entry_state(config: Optional[Mapping[str, Any]], job: JobRef) -> Optional[st
     """"approved", "lapsed", or ``None`` when the job has no entry."""
     terminal = (config or {}).get("terminal")
     section = terminal.get("sandbox") if isinstance(terminal, Mapping) else None
-    entry = _job_entries(section, _janus_homes()).get(job.id) if isinstance(section, Mapping) else None
+    entry = _job_entries(section, janus_homes()).get(job.id) if isinstance(section, Mapping) else None
     if entry is None:
         return None
     return "approved" if _counts(entry, job) else "lapsed"
@@ -258,7 +278,7 @@ def policy_from_config(
     be changed by the agent, so it must lie inside ``write_roots``.
 
     An entry for *job* counts as a whole only while the job is what the owner
-    approved. After a change it opens nothing, but its ``mode: enforce`` stays:
+    approved. After a change it opens nothing, but a stricter ``mode`` stays:
     otherwise an agent could leave the fence by changing its own job.
     """
     terminal = (config or {}).get("terminal")
@@ -275,14 +295,16 @@ def policy_from_config(
     unknown = sorted(set(map(str, section)) - _SETTINGS)
     if unknown:
         raise FenceError(f"terminal.sandbox: unknown setting {', '.join(unknown)}")
-    homes = _janus_homes()
-    enforced = _enforced(section)
+    homes = janus_homes()
+    mode = _mode(section) or "off"
     entries = _job_entries(section, homes)
     entry = entries.get(job.id) if job else None
     approved = entry is not None and job is not None and _counts(entry, job)
-    if entry is not None and (approved or entry.enforced) and entry.enforced is not None:
-        enforced = entry.enforced
-    if not enforced:
+    if entry is not None and entry.mode is not None:
+        strictness = ("off", "report", "enforce").index
+        if approved or strictness(entry.mode) > strictness(mode):
+            mode = entry.mode
+    if mode == "off":
         return None
     scope = section.get("scope") or "unattended"
     if scope not in ("unattended", "all"):
@@ -300,14 +322,20 @@ def policy_from_config(
             return None
         if start_dir:
             start = os.path.realpath(start_dir)
-            if not _too_wide(start, homes):
+            if not too_wide(start, homes):
                 roots.append(start)
     return FencePolicy(
         write_roots=_unique(roots),
         read_deny=_unique(read_deny),
         apple_events=_unique(apps),
         janus_homes=homes,
+        report=_process_tag if mode == "report" else "",
     )
+
+
+# For runs without a tag of their own: one tag, or every command of a chat would
+# get a shell of its own.
+_process_tag = fence_report.new_tag()
 
 
 def unattended_value(
@@ -319,17 +347,23 @@ def unattended_value(
     """``JANUS_TERMINAL_SANDBOX`` for an unattended run: a policy's JSON, "" or ``EXEMPT``.
 
     With several configurations, or a policy this process inherited, the run gets
-    only what all of them that ask for a fence allow. Raises ``FenceError``.
+    only what all of them that ask for a fence allow. A run that only reports gets
+    a tag of its own, or keeps the inherited one. Raises ``FenceError``.
     """
+    tag = fence_report.new_tag()
     policies = [policy_from_config(config, unattended=True, job=job) for config in configs]
     inherited = os.environ.get("JANUS_TERMINAL_SANDBOX", "")
     if inherited not in ("", EXEMPT):
-        policies.append(FencePolicy.from_json(inherited))
+        carried = FencePolicy.from_json(inherited)
+        policies.append(carried)
+        tag = carried.report or tag
     result: Optional[FencePolicy] = None
     for policy in policies:
         if policy is not None:
             result = policy if result is None else result.stricter(policy)
     if result is not None:
+        if result.report:
+            result = replace(result, report=tag)
         return result.with_folders(own_folders, git_dirs).to_json()
     taken_out = job is not None and any(
         policy_from_config(config, unattended=True) is not None for config in configs)
@@ -491,7 +525,7 @@ def make_private_dir() -> str:
 
 def blocked_hint(policy: Optional[FencePolicy], output: str, returncode: int) -> Optional[str]:
     """What to tell the agent when the fence probably stopped its command."""
-    if policy is None or returncode == 0 or "Operation not permitted" not in output:
+    if policy is None or policy.report or returncode == 0 or "Operation not permitted" not in output:
         return None
     return owner_hint(policy)
 
@@ -503,8 +537,39 @@ def owner_hint(policy: FencePolicy) -> str:
             "(terminal.sandbox in config.yaml).")
 
 
+def _tell_report(value: str, tell: Callable[[str], None]) -> None:
+    """Pass on the tag in a ``JANUS_TERMINAL_SANDBOX`` value, if it has one."""
+    tag = "" if value in ("", EXEMPT) else FencePolicy.from_json(value).report
+    if tag:
+        try:
+            tell(tag)
+        except OSError as exc:  # a lost record must not stop the run
+            logger.warning("terminal.sandbox: this run is not recorded: %s", exc)
+
+
+def name_run(value: str, label: str) -> None:
+    """Say whose run this is, for ``janus sandbox report``."""
+    _tell_report(value, lambda tag: fence_report.begin(tag, label))
+
+
+def end_run(value: str) -> None:
+    """The run is over, although this process goes on."""
+    _tell_report(value, fence_report.finish)
+
+
 _started: set[str] = set()
 _started_lock = threading.Lock()
+
+
+def check_starts(policy: FencePolicy) -> None:
+    """Raise ``FenceError`` with the reason when the fence does not start here."""
+    private = make_private_dir()
+    try:
+        if sys.platform != "darwin":
+            raise FenceError("terminal.sandbox works only on macOS in this version")
+        _started_argv([], policy, private)
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
 
 
 def fenced_argv(argv: list[str], policy: FencePolicy, private_dir: str) -> list[str]:
@@ -512,16 +577,34 @@ def fenced_argv(argv: list[str], policy: FencePolicy, private_dir: str) -> list[
 
     Raises ``FenceError`` when the fence cannot start here. The first use of a
     policy tries it on ``/usr/bin/true``, so the reason reaches the caller
-    instead of looking like the command's own failure.
+    instead of looking like the command's own failure. A policy that only reports
+    gives back the plain ``argv`` then, and the run is marked as incomplete.
     """
     if sys.platform != "darwin":
         raise FenceError("terminal.sandbox works only on macOS in this version")
+    if not policy.report:
+        return _started_argv(argv, policy, private_dir)
+    try:
+        try:
+            fenced = _started_argv(argv, policy, private_dir)
+        except FenceError as exc:
+            fence_report.gap(policy.report, str(exc))
+            return argv
+        fence_report.follow(policy.report)
+    except OSError as exc:  # no space, no process: the record is lost, not the command
+        logger.warning("terminal.sandbox: nothing is recorded for this command: %s", exc)
+        return argv
+    return fenced
+
+
+def _started_argv(argv: list[str], policy: FencePolicy, private_dir: str) -> list[str]:
     from tools.environments import fence_macos
 
     if not os.access(fence_macos.SANDBOX_EXEC, os.X_OK):
         raise FenceError(f"{fence_macos.SANDBOX_EXEC} is missing")
+    key = replace(policy, report=fence_report.NO_RUN).key if policy.report else policy.key
     with _started_lock:
-        if policy.key not in _started:
+        if key not in _started:
             try:
                 trial = subprocess.run(
                     fence_macos.argv(["/usr/bin/true"], policy, private_dir),
@@ -532,5 +615,5 @@ def fenced_argv(argv: list[str], policy: FencePolicy, private_dir: str) -> list[
             if trial.returncode != 0:
                 reason = " ".join(trial.stderr.split())[:300] or f"exit code {trial.returncode}"
                 raise FenceError(f"the sandbox did not start ({reason})")
-            _started.add(policy.key)
+            _started.add(key)
     return fence_macos.argv(argv, policy, private_dir)

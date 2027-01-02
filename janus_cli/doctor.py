@@ -1323,6 +1323,17 @@ def run_doctor(args):
     except Exception:
         pass
     try:
+        from janus_cli.sandbox import health as _sandbox_health
+        _mode, _problem = _sandbox_health(_load_cfg_for_headless())
+        if _problem:
+            check_warn(f"Terminal sandbox: mode {_mode}, but it does not work here", f"({_problem})")
+        elif _mode == "report":
+            check_info("Terminal sandbox: mode report. It blocks nothing; see: janus sandbox report")
+        else:
+            check_info(f"Terminal sandbox: mode {_mode}")
+    except Exception:
+        pass
+    try:
         from janus_constants import is_container as _is_container
         running_in_container = _is_container()
     except Exception:

@@ -1063,7 +1063,8 @@ DEFAULT_CONFIG = {
         # (tests/tools/test_headless_backend.py pins the parity).
         "headless_backend": "auto",
         # OS sandbox around commands of the LOCAL backend (macOS only so far).
-        # mode: "off" or "enforce"; scope: "unattended" (cron, kanban, TTY-less
+        # mode: "off", "report" (only records, see `janus sandbox report`) or
+        # "enforce"; scope: "unattended" (cron, kanban, TTY-less
         # one-shots) or "all". Commands may write only to write_roots, temp
         # folders and a few Janus work folders. Also declared in cli.py's
         # load_cli_config defaults (tests/tools/test_fence_policy.py pins it).

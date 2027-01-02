@@ -332,7 +332,7 @@ Cron jobs and kanban workers run commands when nobody is watching. With the term
 ```yaml
 terminal:
   sandbox:
-    mode: enforce            # off | enforce
+    mode: enforce            # off | report | enforce
     scope: unattended        # or: all, to cover chats too
     write_roots:             # folders where commands may change files
       - ~/Projects/shop
@@ -352,7 +352,7 @@ If the sandbox cannot start, or a setting has a mistake in it, the command is re
 
 **What it cannot do**
 
-- Open apps, control apps that are not in `apple_events`, change app preferences, or start background jobs of the system.
+- Open apps, control apps (see below), change app preferences, or start background jobs of the system.
 - Use `sudo` or `crontab`, or start programs that need a sandbox of their own, such as Chromium and Codex.
 - Change `.git/hooks` or `.git/config` of a repository whose worktree Janus made.
 - Delete, rename or replace the open folders themselves. Only what is inside them can change.
@@ -365,11 +365,35 @@ With `scope: all`, the folder a chat was started in is writable as well, unless 
 
 While a run is sandboxed, Janus does not start language servers for its files, and runs its own `git` commands for subagent worktrees inside the same sandbox.
 
+**Controlling apps.** A command can control only the apps in `apple_events`. macOS can still refuse it: Finder and System Events refused every sandboxed command when this was tested, although they were allowed. Try such a job once before you rely on it. If it fails, give that job `--mode off`.
+
 **Keys in other programs.** macOS lets any program of yours read the environment that another one was started with, also from inside the sandbox. Janus hides the keys of the processes it starts for cron jobs and kanban tasks. It cannot do that for keys you `export` in a shell, or for MCP servers that get a key in `env`.
 
 **Not covered:** the network, stopping other programs of yours, computers reached over `ssh`, your SSH keys and Keychain, MCP servers, plugins, hooks, the browser tool, and the Codex and Copilot runtimes. Commands still go through the [approval checks](#dangerous-command-approval), exactly as without the sandbox.
 
 When a command fails with `Operation not permitted`, the agent is told that the sandbox may be the cause and which folders are open. Only you can change the setting: a sandboxed command cannot write to `config.yaml`.
+
+### Try it first: mode report {#terminal-sandbox-report}
+
+With `mode: report`, nothing is blocked. macOS records what `enforce` would have blocked, and Janus keeps it per cron job. Let it run until every job has run at least once, for example for a week. Then look:
+
+```bash
+janus sandbox report
+janus sandbox report --job "Weekly report" --days 7
+```
+
+You see the folders each job changed files in, closed files it read, apps and programs it used, and the command or setting that would open those folders. Where nothing can be opened, such as the Janus home, it says so.
+
+- It keeps paths, app names and counts for 30 days in `~/.janus/cron/sandbox_report`. It keeps no file contents and no commands.
+- It protects nothing. A command runs even when the sandbox cannot start.
+- "Not fully recorded" means that something may be missing. Do not read it as "nothing would be blocked". Reading the system log needs an administrator account.
+- Counts can be a little low when a command changes hundreds of files at once.
+- AppleScript, `sudo`, `crontab`, `launchctl` and programs that use the macOS sandbox tool, such as Codex, are recorded and then run outside the sandbox, because macOS would stop them. What they do there is not recorded.
+- Chromium still fails, as with `enforce`. Give a job that needs it `--mode off`.
+- The first command of a run starts up to a few seconds later.
+- Kanban workers are listed as `kanban:` and the task, runs with `janus -z` as `one-shot`, and chats (with `scope: all`) as `chat`.
+
+`janus doctor` shows the mode and whether the sandbox starts on your computer.
 
 ### Settings for one cron job {#terminal-sandbox-jobs}
 
@@ -382,7 +406,7 @@ janus sandbox list
 janus sandbox revoke "Backup"
 ```
 
-`allow` shows the job and what will be open, and asks before it saves. The settings are kept under `terminal.sandbox.jobs` in `config.yaml` and are added to the general ones. With `--mode enforce`, a job is always sandboxed, also when the general mode is `off`.
+`allow` shows the job and what will be open, and asks before it saves. The settings are kept under `terminal.sandbox.jobs` in `config.yaml` and are added to the general ones. With `--mode enforce`, a job is always sandboxed, also when the general mode is `off`. With `--mode report`, only this job is recorded.
 
 With `--mode off`, the job runs without the sandbox and has full access to your computer. That includes everything it reads and every skill it opens by itself, so use it only for a job you trust completely.
 
@@ -393,7 +417,7 @@ With `--mode off`, the job runs without the sandbox and has full access to your 
 - all files of its skills;
 - `SOUL.md`, and `AGENTS.md` or a similar file in the job's folder.
 
-When any of these changes, also through you or an update of a skill, the job goes back to the general settings and you get one message in your home channel. Without a home channel it goes where the job delivers, and `janus sandbox list` shows it too. Only `--mode enforce` stays. Look at the job, then run `janus sandbox allow` with its name to approve it again; what you allowed before is kept.
+When any of these changes, also through you or an update of a skill, the job goes back to the general settings and you get one message in your home channel. Without a home channel it goes where the job delivers, and `janus sandbox list` shows it too. Only a stricter mode than the general one stays. Look at the job, then run `janus sandbox allow` with its name to approve it again; what you allowed before is kept.
 
 A new Python file beside the script also counts as a change. If you save many scripts, give the job's script a folder of its own inside `~/.janus/scripts`.
 

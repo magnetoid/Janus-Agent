@@ -41,7 +41,6 @@ def test_unattended_scope_leaves_people_alone(home):
 @pytest.mark.parametrize("bad, name", [
     ({"mode": "enforced"}, "mode"),
     ({"mode": True}, "mode"),
-    ({"mode": "report"}, "not available"),
     ({"mode": "enforce", "scope": "cron"}, "scope"),
     ({"mode": "enforce", "jobs": ["a"]}, "jobs"),
     ({"mode": "enforce", "write_roots": "~/Work"}, "write_roots"),
@@ -188,7 +187,7 @@ def test_enforce_in_an_entry_always_counts(now, general):
 
 
 @pytest.mark.parametrize("bad", [
-    {"mode": "report"}, {"mode": "of"}, {"mode": True}, {"roots": []}, {"write_roots": ["~"]},
+    {"mode": "of"}, {"mode": True}, {"roots": []}, {"write_roots": ["~"]},
     {"write_roots": "/w/a"}, {"apple_events": ["x y"]}, {"approved": 3}, "off", None])
 @pytest.mark.parametrize("job", [A, JobRef("b", "f1"), None])
 @pytest.mark.parametrize("general", ["enforce", "off"])

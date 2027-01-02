@@ -88,6 +88,16 @@ def test_sandbox_finding_is_only_fixable_when_docker_is_usable(home, monkeypatch
     assert _one(False).fixable is False
 
 
+@pytest.mark.parametrize("mode, problem, expected", [
+    ("off", "", "headless_backend override)."), ("report", "", "blocks nothing"),
+    ("enforce", "it is missing", "it is missing"), ("enforce", "", None)])
+def test_only_a_working_sandbox_removes_the_finding(home, monkeypatch, mode, problem, expected):
+    monkeypatch.setattr("janus_cli.sandbox.health", lambda _config: (mode, problem))
+    details = [f.detail for f in sp.collect(_BAD, _BAD, home, {})
+               if f.check_id == "terminal.sandbox_off_unattended"]
+    assert (expected is None and not details) or expected in details[0]
+
+
 def test_collect_never_raises_on_garbage(home):
     garbage = {"skills": "nope", "approvals": 7, "platforms": ["x"], "learning": None}
     sp.collect(garbage, garbage, home, {})  # must not raise
