@@ -49,6 +49,106 @@ def entry(path, job="abc123"):
     return yaml.safe_load(path.read_text(encoding="utf-8"))["terminal"]["sandbox"]["jobs"].get(job)
 
 
+TAG = "janus-run-%016x"
+
+
+@pytest.fixture
+def recorded(config_file):
+    """Save a run as the recorder would."""
+    from tools.environments import fence_report
+
+    def save(number, label, gaps=(), **findings):
+        tag = TAG % number
+        fence_report.begin(tag, label)
+        path = fence_report.folder() / f"{tag}.json"
+        fence_report._write(path, {**fence_report._read(path), "state": "done", "findings": findings})
+        for reason in gaps:
+            fence_report.gap(tag, reason)
+    return save
+
+
+def test_report_names_the_folder_and_the_command(recorded, capsys, tmp_path):
+    from janus_constants import get_janus_home
+
+    shop = tmp_path / "shop"
+    (shop / ".git").mkdir(parents=True)
+    (shop / "a b").mkdir()
+    secret = str(get_janus_home() / ".env")
+    recorded(1, "abc123", write={f"{shop}/a b/x": 2, secret: 1})
+    recorded(2, "abc123", write={f"{shop}/y": 3}, read={secret: 4})
+    recorded(3, "kanban:t1", write={f"{shop}/z": 1})
+    assert cli("report") == 0
+    out = capsys.readouterr().out
+    books, kanban = out.split("Books (abc123): 2 runs")[1].split("kanban:t1: 1 run")
+    assert f"{shop}  (5)" in books
+    command = next(line for line in books.splitlines() if "janus sandbox allow" in line)
+    assert f"allow abc123 --write-root {shop}" in command and ".env" not in command
+    assert f"{secret}  (1)" in books and f"{secret}  (4)" in books
+    assert f"- {shop}" in kanban and "sandbox allow" not in kanban
+
+
+def test_report_shows_a_closed_folder_inside_an_open_one(recorded, config_file, capsys, tmp_path):
+    import yaml
+
+    work = tmp_path / "work"
+    (work / "private").mkdir(parents=True)
+    config = yaml.safe_load(config_file.read_text(encoding="utf-8")) or {}
+    section = config.setdefault("terminal", {}).setdefault("sandbox", {})
+    section.update(mode="report", write_roots=[str(work)], read_deny=[str(work / "private")])
+    config_file.write_text(yaml.safe_dump(config), encoding="utf-8")
+    recorded(1, "kanban:t1", write={f"{work}/private/data": 2, f"{work}/open": 1})
+    assert cli("report") == 0
+    out = capsys.readouterr().out
+    assert f"{work}/private/data  (2)" in out.split("no setting opens")[1] and f"{work}/open" not in out
+
+
+def test_report_command_keeps_what_the_job_has(recorded, answer, capsys, tmp_path):
+    assert cli("allow", "abc123", "--write-root", "/w/kept") == 0
+    (tmp_path / "shop/.git").mkdir(parents=True)
+    recorded(1, "abc123", write={f"{tmp_path}/shop/y": 3, "/w/kept/f": 7, "/w/x/f": 7})
+    capsys.readouterr()
+    cli("report", "--job", "Books")
+    out = capsys.readouterr().out
+    assert "--write-root /w/kept" in out and f"--write-root {tmp_path}/shop" in out
+    assert "(7)" not in out  # both are open now
+
+
+def test_report_never_calls_an_unread_run_clean(recorded, capsys):
+    recorded(1, "abc123", gaps=["the system log could not be read"])
+    recorded(2, "d1")
+    cli("report")
+    out = capsys.readouterr().out
+    assert "1 not fully recorded" in out and "unknown: the system log could not be read" in out
+    assert out.count("Nothing would be blocked.") == 1
+
+
+def test_report_is_open_to_a_run_without_a_person(recorded, monkeypatch, capsys):
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False, raising=False)
+    recorded(1, "d1")
+    assert cli("report", "--job", "d1") == 0 and cli("report", "--job", "d2") == 0
+    assert "No run was recorded" in capsys.readouterr().out
+    assert cli("allow", "d1") == 2
+
+
+def test_health_tells_the_mode_and_the_reason(monkeypatch):
+    from tools.environments import fence
+
+    def config(mode):
+        return {"terminal": {"sandbox": {"mode": mode}}}
+
+    monkeypatch.setattr(fence, "check_starts", lambda _policy: None)
+    assert [sandbox.health(config(m)) for m in ("off", "report", "enforce")] == [
+        ("off", ""), ("report", ""), ("enforce", "")]
+
+    def fail(_policy):
+        raise fence.FenceError("rejected")
+
+    monkeypatch.setattr(fence, "check_starts", fail)
+    assert sandbox.health(config("enforce")) == ("enforce", "rejected")
+    assert sandbox.health(config("off")) == ("off", "")
+    assert sandbox.health(config("x"))[0] == "x" and sandbox.health(config("x"))[1]
+
+
 def test_allow_writes_only_the_entry(config_file, answer):
     assert cli("allow", "books", "--mode", "off", "--write-root", "/w/a", "--apple-event", "com.a") == 0
     written = yaml.safe_load(config_file.read_text(encoding="utf-8"))

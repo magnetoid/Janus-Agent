@@ -300,6 +300,13 @@ def collect(
         from tools.environments.headless import resolve_headless_backend
         if backend != "local" or resolve_headless_backend(config):
             return None
+        from janus_cli.sandbox import health
+        mode, problem = health(config)
+        if mode == "enforce" and not problem:
+            return None
+        note = {"off": "", "report": " terminal.sandbox is in mode report, which blocks nothing."}.get(mode, "")
+        if problem:
+            note = f" terminal.sandbox (mode {mode}) does not work here: {problem}."
         try:
             from tools.environments.docker import docker_usable
             can_fix = bool(docker_usable())
@@ -309,7 +316,7 @@ def collect(
             "terminal.sandbox_off_unattended", "MEDIUM",
             "Unattended runs execute on the host",
             f"{', '.join(surfaces)} will run commands directly on this machine "
-            "(terminal.backend: local, no headless_backend override).",
+            f"(terminal.backend: local, no headless_backend override).{note}",
             key="terminal.headless_backend", current=_get(config, "terminal", "headless_backend"),
             safe_value="docker", fixable=can_fix,
             fix_note=("sets terminal.headless_backend: docker" if can_fix

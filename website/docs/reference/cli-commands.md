@@ -535,6 +535,7 @@ What single cron jobs may do beyond the [terminal sandbox](/user-guide/security#
 |------------|-------------|
 | `allow <job>` | Open something for one job, or approve it again after a change. |
 | `list` | Show the settings and whether they still count. |
+| `report` | Show what `mode: enforce` would have blocked, as recorded in [`mode: report`](/user-guide/security#terminal-sandbox-report). `--job <job>` shows one job, `--days <n>` only recent runs. |
 | `revoke <job>` | Remove one job's settings. |
 
 `allow` flags:
@@ -542,6 +543,7 @@ What single cron jobs may do beyond the [terminal sandbox](/user-guide/security#
 | Flag | Description |
 |------|-------------|
 | `--mode off` | Run the job without the sandbox. |
+| `--mode report` | Block nothing, only record what would be blocked. |
 | `--mode enforce` | Always run the job with it. |
 | `--write-root <path>` | A folder the job may write in. Repeat for more. |
 | `--apple-event <app id>` | An app it may control, such as `com.apple.mail`. Repeat for more. |

@@ -52,7 +52,8 @@ def _fenced() -> bool:
     """Inside the terminal sandbox a failure says nothing sure about the script."""
     from tools.environments.fence import host_policy
 
-    return host_policy() is not None
+    policy = host_policy()
+    return policy is not None and not policy.report
 
 
 def failures() -> Dict[str, str]:

@@ -85,8 +85,11 @@ tools/code_execution_tool.py::_is_usable_python	Uses run_as_current under a poli
 tools/computer_use/cua_backend.py::_CuaDriverSession._aenter	Drives the screen through its own toolset, which the owner turns on.
 tools/environments/base.py::_popen_bash	Used by the remote backends only; the local one starts its shell itself.
 tools/environments/docker.py	Runs commands in a container or on another machine; the start here is the client.
-tools/environments/fence.py::fenced_argv	The sandbox itself: checks once that it starts, and asks for the user's folders.
+tools/environments/fence.py::_started_argv	The sandbox itself: checks once that it starts, and asks for the user's folders.
 tools/environments/fence_macos.py::_user_dirs	The sandbox itself: checks once that it starts, and asks for the user's folders.
+tools/environments/fence_report.py::_Follower.seen	Reads the system log for the sandbox's report mode; fixed programs, no text of the agent.
+tools/environments/fence_report.py::_Follower.work	Reads the system log for the sandbox's report mode; fixed programs, no text of the agent.
+tools/environments/fence_report.py::follow	Reads the system log for the sandbox's report mode; fixed programs, no text of the agent.
 tools/environments/singularity.py	Runs commands in a container or on another machine; the start here is the client.
 tools/environments/ssh.py	Runs commands in a container or on another machine; the start here is the client.
 tools/lazy_deps.py::_venv_pip_install	Installs packages from Janus's own list.
