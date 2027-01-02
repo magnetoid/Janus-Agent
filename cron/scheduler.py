@@ -766,6 +766,17 @@ def _normalize_deliver_value(deliver) -> str:
 _ROUTING_TOKENS = frozenset({"all"})
 
 
+def tell_owner(name: str, text: str, adapters=None, loop=None) -> bool:
+    """Send *text* to the first home channel that takes it. True also when none is set."""
+    homes = _expand_routing_tokens("all")
+    if not homes:
+        logger.info("%s", text)
+    return not homes or any(
+        not _deliver_result({"id": name, "name": name, "deliver": home, "wrap_response": False},
+                            text, adapters=adapters, loop=loop)
+        for home in homes)
+
+
 def _expand_routing_tokens(part: str) -> List[str]:
     """Expand a routing-intent token to concrete platform names.
 

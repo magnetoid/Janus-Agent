@@ -19263,6 +19263,20 @@ def _run_planned_stop_watcher(
         stop_event.wait(poll_interval)
 
 
+def _check_models_in_background(adapters, loop) -> None:
+    """Which AI providers still answer (``model_calls.check_hours``), off the ticker thread."""
+    def work() -> None:
+        try:
+            from agent.model_health import maybe_check
+            from cron.scheduler import tell_owner
+
+            maybe_check(lambda text: tell_owner("model-check", text, adapters=adapters, loop=loop))
+        except Exception as exc:
+            logger.warning("The AI models could not be checked: %s", exc)
+
+    threading.Thread(target=work, daemon=True, name="model-check").start()
+
+
 def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, interval: int = 60, paused=None):
     """
     Background thread that ticks the cron scheduler at a regular interval.
@@ -19373,6 +19387,7 @@ def _start_cron_ticker(stop_event: threading.Event, adapters=None, loop=None, in
                 maybe_run_trend()
             except Exception as e:
                 logger.debug("Sleep tick error: %s", e)
+            _check_models_in_background(adapters, loop)
 
         stop_event.wait(timeout=interval)
     logger.info("Cron ticker stopped")

@@ -5,12 +5,18 @@ when a session starts, so turning it on or off never changes a running chat.
 """
 import json
 
-from agent import model_calls
+from agent import model_calls, model_health
 from tools.registry import registry, tool_error
 
 
 def _list_models(args: dict, **_kw) -> str:
     wanted = str(args.get("provider") or "").strip().lower()
+    if args.get("check") is True:
+        try:
+            model_calls.take_call()
+        except model_calls.ModelCallError as exc:
+            return tool_error(str(exc))
+        model_health.check()
     found = model_calls.available()
     shown = {
         kind: {row["provider"]: row["models"] for row in rows
@@ -19,6 +25,7 @@ def _list_models(args: dict, **_kw) -> str:
     }
     return json.dumps({
         "text": shown["text"], "image": shown["image"],
+        "switched_off": model_health.state()["off"],
         "how": "ask_model(model='provider:model', prompt=...) for text, "
                "image_generate(model='provider:model', ...) for an image",
     }, ensure_ascii=False)
@@ -55,10 +62,13 @@ registry.register(
     toolset="model_calls",
     schema={
         "name": "list_models",
-        "description": "List every AI model the user has set up that you can use, for text and for images.",
+        "description": "List every AI model the user has set up that you can use, for text and for images, "
+                       "and the providers that are switched off because they do not answer.",
         "parameters": {
             "type": "object",
-            "properties": {"provider": {"type": "string", "description": "Only this provider."}},
+            "properties": {"provider": {"type": "string", "description": "Only this provider."},
+                           "check": {"type": "boolean", "description": "Ask every provider now whether it "
+                                     "answers. Only when the user wants it or has fixed a key."}},
         },
     },
     handler=_list_models,

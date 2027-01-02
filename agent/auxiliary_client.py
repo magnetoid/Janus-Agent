@@ -4015,7 +4015,13 @@ def _client_cache_key(
     api_mode: Optional[str] = None,
     main_runtime: Optional[Dict[str, Any]] = None,
     is_vision: bool = False,
+    model: Optional[str] = None,
 ) -> tuple:
+    if _normalize_aux_provider(provider) == "copilot" and model:
+        from janus_cli.models import _should_use_copilot_responses_api
+
+        # Its GPT-5 models need another API than the rest, so they cannot share a client.
+        api_mode = api_mode or ("responses" if _should_use_copilot_responses_api(model) else "chat")
     runtime = _normalize_main_runtime(main_runtime)
     runtime_key = tuple(runtime.get(field, "") for field in _MAIN_RUNTIME_FIELDS) if provider == "auto" else ()
     pool_hint = _pool_cache_hint(provider, main_runtime=main_runtime)
@@ -4205,6 +4211,7 @@ def _get_cached_client(
         api_mode=api_mode,
         main_runtime=main_runtime,
         is_vision=is_vision,
+        model=model,
     )
     with _client_cache_lock:
         if cache_key in _client_cache:

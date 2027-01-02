@@ -111,8 +111,13 @@ def _saved_path() -> Path:
 
 
 def available() -> dict[str, list[dict]]:
-    """``{"text": [...], "image": [...]}``, each a provider and its models. Saves a copy."""
-    found = {"text": [row for row in _text_models() if row["models"]], "image": _image_models()}
+    """``{"text": [...], "image": [...]}``, each a provider and its models. Saves a copy.
+
+    Providers that do not answer (``agent.model_health``) are left out of what is returned.
+    """
+    from agent.model_health import usable
+
+    found = {"text": text_rows(), "image": _image_models()}
     try:
         from utils import atomic_json_write
 
@@ -120,7 +125,17 @@ def available() -> dict[str, list[dict]]:
         atomic_json_write(_saved_path(), {"at": int(time.time()), **found})
     except OSError as exc:
         logger.debug("the list of models was not saved: %s", exc)
-    return found
+    return {kind: usable(rows) for kind, rows in found.items()}
+
+
+def text_rows() -> list[dict]:
+    """Every provider with a key or login, also those that do not answer."""
+    return [row for row in _text_models() if row["models"]]
+
+
+def saved_rows() -> dict[str, list[dict]]:
+    saved = _saved()
+    return {kind: saved.get(kind) or [] for kind in ("text", "image")}
 
 
 def _saved() -> dict:
@@ -152,11 +167,13 @@ def _refresh_later() -> None:
 
 def summary(kind: str) -> str:
     """The models of *kind* ("text" or "image") in a few words, from the saved copy."""
+    from agent.model_health import usable
+
     saved = _saved()
     if time.time() - saved.get("at", 0) > _FRESH_S:
         _refresh_later()
     parts = []
-    for row in saved.get(kind) or []:
+    for row in usable(saved.get(kind) or []):
         names = [f"{row['provider']}:{model}" for model in row["models"][:_SUMMARY_MODELS]]
         more = len(row["models"]) - len(names)
         parts.append(", ".join(names) + (f" (+{more} more)" if more > 0 else ""))
@@ -185,15 +202,21 @@ def split(name: str, rows: list[dict]) -> tuple[str, str]:
 
 def image_rows() -> list[dict]:
     """The image providers that work now; cheap enough to ask every time."""
-    return _image_models()
+    from agent.model_health import usable
+
+    return usable(_image_models())
 
 
 def ask(name: str, prompt: str, *, session_id: str = "") -> dict[str, Any]:
     """One question to one model, without tools or history. Raises ``ModelCallError``."""
+    from agent import model_health
     from agent.auxiliary_client import call_llm
     from agent.cost_ledger import record_auxiliary_call
 
-    provider, model = split(name, _saved().get("text") or available()["text"])
+    provider, model = split(name, _saved().get("text") or text_rows())
+    if why := model_health.why_not(provider, model):
+        raise ModelCallError(f"{provider}:{model} is switched off: {why}. Use another one. If the user "
+                             "has fixed it, list_models with check=true asks it again.")
     take_call()
     try:
         response = call_llm(
@@ -202,6 +225,7 @@ def ask(name: str, prompt: str, *, session_id: str = "") -> dict[str, Any]:
     except Exception as exc:
         from agent.redact import redact_sensitive_text
 
+        model_health.note(provider, model, exc)
         raise ModelCallError(
             f"{provider}:{model} did not answer: {redact_sensitive_text(str(exc))[:500]}") from exc
     cost = record_auxiliary_call(response, "model_calls", session_id=session_id, provider=provider)

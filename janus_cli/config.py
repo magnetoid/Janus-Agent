@@ -2384,6 +2384,9 @@ DEFAULT_CONFIG = {
     "model_calls": {
         "enabled": False,
         "max_per_hour": 30,   # calls of one Janus process, images included; 0 = no limit
+        # The gateway asks each provider one tiny question this often. One that refuses is
+        # switched off for these calls until it answers again. 0 = never.
+        "check_hours": 24,
     },
 
     # Consensus / smart model routing. Route each task to the right-cost model:
