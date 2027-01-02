@@ -111,6 +111,26 @@ def test_a_failed_call_switches_it_off_at_once(world):
     assert json.loads(tool._list_models({"check": True}))["switched_off"] == {}
 
 
+def test_a_refused_model_can_be_asked_again_by_name(world):
+    """Its provider works, so no check asks it again; the user may have gained access."""
+    world.answers["a1"] = OLD_MODEL
+    model_health.check()
+    world.answers.clear()
+    assert "answer" in json.loads(tool._ask_model({"model": "a:a1", "prompt": "x"}))
+    assert model_health.state()["gone"] == {}
+
+
+def test_every_question_of_a_check_counts(world, monkeypatch):
+    monkeypatch.setattr(model_calls, "_calls", type(model_calls._calls)())
+    world.settings["max_per_hour"] = 2
+    world.answers["b1"] = BAD_KEY
+    model_health.check()  # the owner's own check has no limit
+    world.asked.clear()
+    out = json.loads(tool._list_models({"check": True}))
+    assert len(world.asked) == 2 and "limit" in out["check_stopped"]
+    assert "b" in out["switched_off"]
+
+
 # ── by itself ────────────────────────────────────────────────────────────
 
 

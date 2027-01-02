@@ -212,10 +212,11 @@ def ask(name: str, prompt: str, *, session_id: str = "") -> dict[str, Any]:
     from agent import model_health
     from agent.auxiliary_client import call_llm
     from agent.cost_ledger import record_auxiliary_call
+    from agent.untrusted_content import fence_untrusted
 
     provider, model = split(name, _saved().get("text") or text_rows())
-    if why := model_health.why_not(provider, model):
-        raise ModelCallError(f"{provider}:{model} is switched off: {why}. Use another one. If the user "
+    if why := model_health.state()["off"].get(provider):
+        raise ModelCallError(f"{provider} is switched off: {why}. Use another one. If the user "
                              "has fixed it, list_models with check=true asks it again.")
     take_call()
     try:
@@ -232,9 +233,10 @@ def ask(name: str, prompt: str, *, session_id: str = "") -> dict[str, Any]:
     text = str(response.choices[0].message.content or "").strip()
     if not text:
         raise ModelCallError(f"{provider}:{model} gave an empty answer")
-    result: dict[str, Any] = {"model": f"{provider}:{model}", "answer": text}
+    model_health.works(provider, model)
+    result: dict[str, Any] = {"model": f"{provider}:{model}", "answer": fence_untrusted(text, source=f"{provider}:{model}")}
     answered: Optional[str] = getattr(response, "model", None)
-    if isinstance(answered, str) and answered and answered != model:
+    if isinstance(answered, str) and answered != model and re.fullmatch(r"[\w./:@-]{1,100}", answered):
         result["answered_by"] = answered
     if cost:
         result["cost_usd"] = round(cost, 6)

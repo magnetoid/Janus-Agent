@@ -11,12 +11,7 @@ from tools.registry import registry, tool_error
 
 def _list_models(args: dict, **_kw) -> str:
     wanted = str(args.get("provider") or "").strip().lower()
-    if args.get("check") is True:
-        try:
-            model_calls.take_call()
-        except model_calls.ModelCallError as exc:
-            return tool_error(str(exc))
-        model_health.check()
+    checked = model_health.check(allow=model_calls.take_call) if args.get("check") is True else {}
     found = model_calls.available()
     shown = {
         kind: {row["provider"]: row["models"] for row in rows
@@ -26,6 +21,7 @@ def _list_models(args: dict, **_kw) -> str:
     return json.dumps({
         "text": shown["text"], "image": shown["image"],
         "switched_off": model_health.state()["off"],
+        **({"check_stopped": checked["stopped"]} if "stopped" in checked else {}),
         "how": "ask_model(model='provider:model', prompt=...) for text, "
                "image_generate(model='provider:model', ...) for an image",
     }, ensure_ascii=False)

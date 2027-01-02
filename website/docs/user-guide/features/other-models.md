@@ -31,7 +31,7 @@ Only the model that was named answers. When it fails, for example because the ac
 
 A key can be set and still be refused or out of credit. While the switch is on, the gateway asks each provider one tiny question a day. You get a message the first time, with everything that works, and again when something changes.
 
-A provider that refuses is switched off: the model is no longer offered it. Your key stays where it is, and the provider comes back by itself once a check gets an answer. A timeout or a busy server does not count as a refusal. Your main model is not affected.
+A provider that refuses is switched off: the model is no longer offered it. Your key stays where it is, and the provider comes back by itself once a check gets an answer. A timeout or a busy server does not count as a refusal. Your main model is not affected. A single model that is refused is only left out of the list; it comes back when it answers after someone asks it by name.
 
 ```bash
 janus models list         # what you have and what is off
@@ -48,7 +48,7 @@ One [OpenRouter key](https://openrouter.ai/keys) adds many makers at once, for t
 ## Cost and privacy
 
 - Each call is paid by the account it goes to: your subscription, or your balance with that provider.
-- `model_calls.max_per_hour` (30) limits the calls of one Janus process, images included. `0` means no limit.
+- `model_calls.max_per_hour` (30) limits the calls of one Janus process, images included. `0` means no limit. The daily check does not count.
 - Text calls are in the cost records of Janus. Images are not.
 - The question goes to another company. The model is told to leave out keys and private data, but nothing enforces that.
 

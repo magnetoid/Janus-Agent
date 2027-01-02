@@ -78,9 +78,14 @@ def note(provider: str, model: str, exc: Exception) -> None:
         logger.debug("the state of %s was not saved: %s", provider, err)
 
 
-def why_not(provider: str, model: str) -> str:
-    now = state()
-    return now["off"].get(provider) or now["gone"].get(f"{provider}:{model}") or ""
+def works(provider: str, model: str) -> None:
+    """*model* answered: list it again if it was left out. Never raises."""
+    name = f"{provider}:{model}"
+    try:
+        if name in state()["gone"]:
+            _change(lambda now: now["gone"].pop(name, None))
+    except Exception as err:
+        logger.debug("the state of %s was not saved: %s", name, err)
 
 
 def usable(rows: list[dict]) -> list[dict]:
@@ -97,7 +102,8 @@ def usable(rows: list[dict]) -> list[dict]:
     return kept
 
 
-def _try(row: dict, every: bool) -> dict[str, Any]:
+def _try(row: dict, every: bool, allow: Callable[[], None]) -> dict[str, Any]:
+    from agent.model_calls import ModelCallError
     from agent.auxiliary_client import call_llm
     from agent.cost_ledger import record_auxiliary_call
 
@@ -105,6 +111,11 @@ def _try(row: dict, every: bool) -> dict[str, Any]:
     found: dict[str, Any] = {"provider": provider, "ok": False, "off": "", "gone": {}, "works": []}
     unclear = 0
     for model in row["models"]:
+        try:
+            allow()
+        except ModelCallError as exc:
+            found["stopped"] = str(exc)
+            break
         try:
             response = call_llm(
                 "model_calls", provider=provider, model=model, allow_fallback=False, timeout=45.0,
@@ -132,8 +143,11 @@ def _try(row: dict, every: bool) -> dict[str, Any]:
     return found
 
 
-def check(*, every_model: bool = False) -> dict[str, Any]:
-    """Ask every provider, or every model, one tiny question and save who answered."""
+def check(*, every_model: bool = False, allow: Callable[[], None] = lambda: None) -> dict[str, Any]:
+    """Ask every provider, or every model, one tiny question and save who answered.
+
+    *allow* runs before each question and may raise ``ModelCallError`` to stop.
+    """
     from agent import model_calls
 
     rows = model_calls.text_rows()
@@ -142,7 +156,7 @@ def check(*, every_model: bool = False) -> dict[str, Any]:
         rows = [{**row, "models": [m for m in row["models"] if f"{row['provider']}:{m}" not in gone]
                  or row["models"]} for row in rows]
     with ThreadPoolExecutor(max_workers=6) as pool:
-        results = list(pool.map(lambda row: _try(row, every_model), rows))
+        results = list(pool.map(lambda row: _try(row, every_model, allow), rows))
 
     def edit(now: dict) -> None:
         before = now["off"]
@@ -162,7 +176,8 @@ def check(*, every_model: bool = False) -> dict[str, Any]:
 
     _change(edit)
     model_calls.available()  # a fresh list for the next chat
-    return state()
+    stopped = next((found["stopped"] for found in results if "stopped" in found), "")
+    return {**state(), **({"stopped": stopped} if stopped else {})}
 
 
 def report() -> str:
