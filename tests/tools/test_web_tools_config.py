@@ -274,6 +274,7 @@ class TestBackendSelection:
             assert _get_backend() == "parallel"
 
 
+@pytest.mark.usefixtures("optional_sdks_mocked")
 class TestParallelClientConfig:
     """Test suite for Parallel client initialization."""
 

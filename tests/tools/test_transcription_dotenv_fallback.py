@@ -178,6 +178,7 @@ class TestTranscribeCallSitesReadDotenv:
         assert result["success"] is True
         assert seen_keys == ["groq-dotenv-key"]
 
+    @pytest.mark.usefixtures("optional_sdks_mocked")
     def test_transcribe_mistral_forwards_dotenv_key(self):
         from tools import transcription_tools as tt
 

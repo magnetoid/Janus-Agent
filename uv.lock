@@ -1678,6 +1678,7 @@ daytona = [
     { name = "daytona" },
 ]
 dev = [
+    { name = "anthropic" },
     { name = "debugpy" },
     { name = "defusedxml" },
     { name = "mcp" },
@@ -1844,6 +1845,7 @@ requires-dist = [
     { name = "httpx", extras = ["socks"], specifier = "==0.28.1" },
     { name = "janus-agent", extras = ["acp"], marker = "extra == 'all'" },
     { name = "janus-agent", extras = ["acp"], marker = "extra == 'termux'" },
+    { name = "janus-agent", extras = ["anthropic"], marker = "extra == 'dev'" },
     { name = "janus-agent", extras = ["cli"], marker = "extra == 'all'" },
     { name = "janus-agent", extras = ["cli"], marker = "extra == 'termux'" },
     { name = "janus-agent", extras = ["cron"], marker = "extra == 'all'" },

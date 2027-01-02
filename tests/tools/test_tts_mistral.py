@@ -5,6 +5,8 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+pytestmark = pytest.mark.usefixtures("optional_sdks_mocked")
+
 
 @pytest.fixture(autouse=True)
 def clean_env(monkeypatch):
