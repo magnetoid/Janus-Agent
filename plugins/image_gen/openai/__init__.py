@@ -31,6 +31,7 @@ from agent.image_gen_provider import (
     DEFAULT_ASPECT_RATIO,
     ImageGenProvider,
     error_response,
+    requested_image_model,
     resolve_aspect_ratio,
     save_b64_image,
     save_url_image,
@@ -95,6 +96,8 @@ def _load_openai_config() -> Dict[str, Any]:
 
 def _resolve_model() -> Tuple[str, Dict[str, Any]]:
     """Decide which tier to use and return ``(model_id, meta)``."""
+    if picked := requested_image_model(_MODELS):
+        return picked, _MODELS[picked]
     env_override = os.environ.get("OPENAI_IMAGE_MODEL")
     if env_override and env_override in _MODELS:
         return env_override, _MODELS[env_override]

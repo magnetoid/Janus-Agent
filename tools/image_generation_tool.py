@@ -395,6 +395,10 @@ def _resolve_fal_model() -> tuple:
     Returns (model_id, metadata_dict). Falls back to DEFAULT_MODEL if the
     configured model is unknown (logged as a warning).
     """
+    from agent.image_gen_provider import requested_image_model
+
+    if picked := requested_image_model(FAL_MODELS):
+        return picked, FAL_MODELS[picked]
     model_id = ""
     try:
         from janus_cli.config import load_config
@@ -896,7 +900,7 @@ if __name__ == "__main__":
 # ---------------------------------------------------------------------------
 from tools.registry import registry, tool_error
 
-IMAGE_GENERATE_SCHEMA = {
+IMAGE_GENERATE_SCHEMA: Dict[str, Any] = {
     "name": "image_generate",
     "description": (
         "Generate high-quality images from text prompts. The underlying "
@@ -966,7 +970,54 @@ def _read_configured_image_provider():
     return None
 
 
-def _dispatch_to_plugin_provider(prompt: str, aspect_ratio: str):
+def _schema_overrides() -> dict:
+    """With ``model_calls`` on, the agent may pick the model."""
+    from agent import model_calls
+
+    if not model_calls.enabled():
+        return {}
+    models = model_calls.summary("image")
+    parameters = dict(IMAGE_GENERATE_SCHEMA["parameters"])
+    parameters["properties"] = {
+        **parameters["properties"],
+        "model": {
+            "type": "string",
+            "description": "Optional provider:model. Without it the user's default is used. "
+                           + (f"Available: {models}." if models else "list_models shows them."),
+        },
+    }
+    return {
+        "description": IMAGE_GENERATE_SCHEMA["description"].replace(
+            "are user-configured and not selectable by the agent.",
+            "are the user's default unless you name another in `model`."),
+        "parameters": parameters,
+    }
+
+
+def _generate_with(name: str, prompt: str, aspect_ratio: str) -> str:
+    """Make the image with the model the agent named, and with no other."""
+    from agent import model_calls
+    from agent.image_gen_provider import image_model
+
+    if not model_calls.enabled():
+        return tool_error("Choosing the image model is turned off (model_calls.enabled). Leave out `model`.")
+    try:
+        rows = model_calls.image_rows()
+        provider, model = model_calls.split(name, rows)
+        listed = next(row["models"] for row in rows if row["provider"] == provider)
+        # OpenRouter's own list is longer than the one kept here.
+        if model not in listed and provider != "openrouter":
+            raise model_calls.ModelCallError(
+                f"{provider} has no image model {model!r}. It has: {', '.join(listed)}")
+        model_calls.take_call()
+    except model_calls.ModelCallError as exc:
+        return tool_error(str(exc))
+    with image_model(model):
+        return _dispatch_to_plugin_provider(prompt, aspect_ratio, provider_name=provider) or tool_error(
+            f"{provider} could not be loaded")
+
+
+def _dispatch_to_plugin_provider(prompt: str, aspect_ratio: str, provider_name: str = ""):
     """Route the call to a plugin-registered provider when one is selected.
 
     Returns a JSON string on dispatch, or ``None`` to fall through to the
@@ -978,12 +1029,13 @@ def _dispatch_to_plugin_provider(prompt: str, aspect_ratio: str):
     pipeline via ``_it`` indirection so behavior is identical to the
     direct call, just routed through the registry).
     """
-    configured = _read_configured_image_provider()
+    configured = provider_name or _read_configured_image_provider()
     if not configured:
         return None
 
-    # Also read configured model so we can pass it to the plugin
-    configured_model = _read_configured_image_model()
+    # Also read configured model so we can pass it to the plugin. It belongs to
+    # the configured provider, not to one the agent named.
+    configured_model = None if provider_name else _read_configured_image_model()
 
     try:
         # Import locally so plugin discovery isn't triggered just by
@@ -1052,6 +1104,10 @@ def _handle_image_generate(args, **kw):
     aspect_ratio = args.get("aspect_ratio", DEFAULT_ASPECT_RATIO)
     task_id = kw.get("task_id")
 
+    if model := str(args.get("model") or "").strip():
+        return _postprocess_image_generate_result(
+            _generate_with(model, prompt, aspect_ratio), task_id=task_id)
+
     # Route to a plugin-registered provider if one is active (and it's
     # not the in-tree FAL path).
     dispatched = _dispatch_to_plugin_provider(prompt, aspect_ratio)
@@ -1072,6 +1128,7 @@ registry.register(
     handler=_handle_image_generate,
     check_fn=check_image_generation_requirements,
     requires_env=[],
+    dynamic_schema_overrides=_schema_overrides,
     is_async=False,   # sync fal_client API to avoid "Event loop is closed" in gateway
     emoji="🎨",
 )

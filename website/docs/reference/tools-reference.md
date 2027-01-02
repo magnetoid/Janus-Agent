@@ -52,6 +52,15 @@ These two tools live in the `browser` toolset but only register when a Chrome De
 |------|-------------|----------------------|
 | `execute_code` | Run a Python script that can call Janus tools programmatically. Use this when you need 3+ tool calls with processing logic between them, need to filter/reduce large tool outputs before they enter your context, need conditional branching (… | — |
 
+## `model_calls` toolset
+
+Hidden until `model_calls.enabled` is on. See [Ask other models](../user-guide/features/other-models.md).
+
+| Tool | Description | Requires environment |
+|------|-------------|----------------------|
+| `list_models` | List every AI model you have set up, for text and for images. | — |
+| `ask_model` | Ask one of them a question and get its answer. | — |
+
 ## `consensus` toolset
 
 | Tool | Description | Requires environment |

@@ -2378,6 +2378,14 @@ DEFAULT_CONFIG = {
         "profiles": {},
     },
 
+    # Let the model in use ask any other model that is set up (tools list_models
+    # and ask_model), and pick the model for image_generate. Turning it on or off
+    # counts from the next chat. Calls are paid by the provider's own account.
+    "model_calls": {
+        "enabled": False,
+        "max_per_hour": 30,   # calls of one Janus process, images included; 0 = no limit
+    },
+
     # Consensus / smart model routing. Route each task to the right-cost model:
     # the cheapest model that can do simple work, a balanced model for the
     # middle, and — for the hardest problems — an ENSEMBLE of the strongest
